@@ -4964,48 +4964,64 @@ private struct NodeMarkdownTOCPanelView: View {
         expandMode == .l1 && searchQuery.isEmpty && heading.level == 1 && hasChildren(in: heading)
     }
 
-    private func shouldSelectAfterTap(_ heading: NodeMarkdownHeading) -> Bool {
-        guard showChevron(for: heading) else { return true }
+    private func toggleChildren(of heading: NodeMarkdownHeading) {
         if expandedL1NodeIDs.contains(heading.nodeID) {
             expandedL1NodeIDs.remove(heading.nodeID)
         } else {
             expandedL1NodeIDs.insert(heading.nodeID)
         }
-        return false
     }
 
     @ViewBuilder
     private func headingRow(_ heading: NodeMarkdownHeading) -> some View {
-        let row = Button {
-            guard shouldSelectAfterTap(heading) else { return }
-            onSelect(heading)
-        } label: {
-            HStack(spacing: 6) {
-                if showChevron(for: heading) {
-                    Image(systemName: expandedL1NodeIDs.contains(heading.nodeID) ? "chevron.down" : "chevron.right")
+        let canReorder = allowsReordering && heading.level <= 3 && searchQuery.isEmpty
+        let row = HStack(spacing: 0) {
+            if showChevron(for: heading) {
+                let isExpanded = expandedL1NodeIDs.contains(heading.nodeID)
+                Button {
+                    toggleChildren(of: heading)
+                } label: {
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(.secondary)
-                } else {
-                    Spacer()
-                        .frame(width: 10, height: 10)
+                        .frame(width: 24, height: 28)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isExpanded ? "收起子目录" : "展开子目录")
+            }
+
+            Button {
+                onSelect(heading)
+            } label: {
                 Text(heading.title)
                     .font(.system(size: 12, weight: .regular, design: .monospaced))
                     .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, 6 + CGFloat(max(0, heading.level - 1)) * 10)
+                    .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+                    .contentShape(Rectangle())
             }
-            .padding(.vertical, 3)
-            .padding(.leading, CGFloat(max(0, heading.level - 1)) * 10)
-            .background(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(dropTargetNodeID == heading.nodeID ? Color.accentColor.opacity(0.18) : Color.clear)
-            )
-        }
-        .buttonStyle(.plain)
+            .buttonStyle(.plain)
 
-        if allowsReordering, heading.level <= 3, searchQuery.isEmpty {
+            if canReorder {
+                Image(systemName: "line.3.horizontal")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 24, height: 28)
+                    .contentShape(Rectangle())
+                    .help("拖动调整目录顺序")
+                    .accessibilityLabel("拖动调整目录顺序")
+                    .draggable(heading.nodeID.uuidString)
+            }
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(dropTargetNodeID == heading.nodeID ? Color.accentColor.opacity(0.18) : Color.clear)
+        )
+
+        if canReorder {
             row
-                .draggable(heading.nodeID.uuidString)
+                .contentShape(Rectangle())
                 .dropDestination(for: String.self) { items, _ in
                     guard let rawID = items.first,
                           let sourceID = UUID(uuidString: rawID) else { return false }
