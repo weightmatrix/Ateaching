@@ -40,7 +40,6 @@ struct TeachingHomeView: View {
     @State private var isRunningStudentBackup = false
     @State private var pendingInitializationStudentIDs: Set<UUID> = []
     @State private var lessonPlanCreateToken = 0
-    @State private var lessonPlanSettingsToken = 0
     @State private var workbookToggleMultiSelectToken = 0
     @State private var workbookCreateToken = 0
     @State private var syncPrepareToken = 0
@@ -96,6 +95,9 @@ struct TeachingHomeView: View {
                let requestedAt = event.userInfo?["requestedAt"] as? Date {
                 markSharedReflection(url, requestedAt: requestedAt)
             }
+        }
+        .onChange(of: selectedCourseStudent?.id) { _, currentID in
+            if currentID == nil { Task { await syncScheduleRoster() } }
         }
         .onChange(of: students) { _, _ in
             guard !isApplyingStudentSnapshot else { return }
@@ -190,13 +192,6 @@ struct TeachingHomeView: View {
     @ViewBuilder
     private var topActionButtons: some View {
         if selectedPage == .lessonPlan {
-            Button {
-                lessonPlanSettingsToken += 1
-            } label: {
-                actionLabel("设置", systemImage: "slider.horizontal.3")
-            }
-            .appGlassButtonStyle()
-
             Button {
                 lessonPlanCreateToken += 1
             } label: {
@@ -300,8 +295,7 @@ struct TeachingHomeView: View {
             LessonPlanManagementView(
                 showRootBackButton: false,
                 showTopActionButtons: false,
-                externalCreateToken: lessonPlanCreateToken,
-                externalSettingsToken: lessonPlanSettingsToken
+                externalCreateToken: lessonPlanCreateToken
             )
         case .students:
             studentsPanel

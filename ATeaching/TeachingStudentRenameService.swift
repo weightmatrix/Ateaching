@@ -39,6 +39,8 @@ enum TeachingStudentRenameService {
         case invalidName
         case duplicateName(String)
         case studentNotFound
+        case nameChanged
+        case cloudConflict
         case activeSession
         case activeBackgroundJob
         case archiveFolderMissing(String)
@@ -58,6 +60,10 @@ enum TeachingStudentRenameService {
                 return "学生姓名“\(name)”已经存在。"
             case .studentNotFound:
                 return "未找到目标学生。"
+            case .nameChanged:
+                return "学生姓名已变更，请刷新后重试。"
+            case .cloudConflict:
+                return "学生设置存在 iCloud 冲突，暂不能迁移档案。"
             case .activeSession:
                 return "正在上课或编辑随堂笔记，请先关闭当前会话再改名。"
             case .activeBackgroundJob:
@@ -85,7 +91,7 @@ enum TeachingStudentRenameService {
     }
 
     static func renameStudent(
-        studentID: UUID, from oldName: String, to newName: String, scheduleIdentity: ScheduleIdentity? = nil
+        studentID: UUID, from oldName: String, to newName: String, scheduleIdentity: ScheduleIdentity? = nil, requireUnchangedName: Bool = false
     ) async throws {
         let requestedOldName = oldName.trimmingCharacters(in: .whitespacesAndNewlines)
         let newName = newName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -98,6 +104,7 @@ enum TeachingStudentRenameService {
 
         let fileManager = FileManager.default
         let oldSnapshot = try TeachingStudentSettingsStore.loadSnapshot(fileManager: fileManager)
+        guard !oldSnapshot.hasCloudConflict else { throw RenameError.cloudConflict }
         guard let studentIndex = oldSnapshot.students.firstIndex(where: { $0.id == studentID }) else {
             throw RenameError.studentNotFound
         }
@@ -107,6 +114,9 @@ enum TeachingStudentRenameService {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let oldName = persistedOldName.isEmpty ? requestedOldName : persistedOldName
         guard !oldName.isEmpty else { throw RenameError.emptyName }
+        if requireUnchangedName, oldName != requestedOldName {
+            throw RenameError.nameChanged
+        }
         let newID = scheduleIdentity?.studentID ?? studentID
         if let scheduleIdentity,
            oldSnapshot.students.contains(where: {

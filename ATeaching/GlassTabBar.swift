@@ -322,6 +322,15 @@ struct ProjectUsageSettingsView: View {
                     TeachingScheduleConnectionView()
                 }
             }
+            AppSettingsCard(title: "教案", systemImage: "book.closed") {
+                AppSettingsNavigationRow(
+                    title: "教案设置",
+                    subtitle: "设置教案路径和最近访问目录",
+                    systemImage: "slider.horizontal.3"
+                ) {
+                    TeachingLessonPlanSystemSettingsView()
+                }
+            }
             AppSettingsCard(title: "导航栏", systemImage: "square.grid.2x2") {
                 AppSettingsNavigationRow(
                     title: "常用栏",

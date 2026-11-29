@@ -1412,9 +1412,16 @@ struct TeachingCoursePageView: View {
             do {
                 let scheduleConnection: TeachingScheduleConnection?
                 if let teacherID = student.scheduleTeacherID, student.scheduleStudentID != nil {
-                    guard let connection = TeachingScheduleConnection.load(),
-                          try await connection.roster().teacherID == teacherID else {
+                    guard let connection = TeachingScheduleConnection.load() else {
                         throw TeachingScheduleStudentSync.failure("请先连接这位学生对应的排课教师账号。")
+                    }
+                    let roster = try await connection.roster()
+                    guard roster.teacherID == teacherID else {
+                        throw TeachingScheduleStudentSync.failure("请先连接这位学生对应的排课教师账号。")
+                    }
+                    guard let remote = roster.students.first(where: { $0.id == student.scheduleStudentID }),
+                          !remote.recycled, remote.name == student.name else {
+                        throw TeachingScheduleStudentSync.failure("排课端学生已变更，请返回学生列表同步后重试。")
                     }
                     scheduleConnection = connection
                 } else {
@@ -1423,16 +1430,30 @@ struct TeachingCoursePageView: View {
                 try await TeachingStudentRenameService.renameStudent(
                     studentID: student.id,
                     from: student.name,
-                    to: nextName
+                    to: nextName,
+                    requireUnchangedName: true
                 )
                 if let scheduleConnection, let id = student.scheduleStudentID {
                     do {
-                        try await scheduleConnection.writeStudent(id: id, method: "PATCH", fields: ["name": nextName])
-                    } catch {
-                        try await TeachingStudentRenameService.renameStudent(
-                            studentID: student.id, from: nextName, to: student.name
+                        try await scheduleConnection.writeStudent(
+                            id: id, method: "PATCH", fields: ["name": nextName, "expected_name": student.name]
                         )
-                        throw error
+                    } catch {
+                        let remote = try? await scheduleConnection.roster()
+                        if remote?.students.first(where: { $0.id == id })?.name != nextName {
+                            do {
+                                try await TeachingStudentRenameService.renameStudent(
+                                    studentID: student.id, from: nextName, to: student.name,
+                                    requireUnchangedName: true
+                                )
+                            } catch let rollbackError {
+                                NotificationCenter.default.post(name: .teachingStudentsDidChange, object: student.id)
+                                throw TeachingScheduleStudentSync.failure(
+                                    "排课改名失败，授课回退也未完成：\(rollbackError.localizedDescription)"
+                                )
+                            }
+                            throw error
+                        }
                     }
                 }
                 await MainActor.run {

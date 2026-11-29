@@ -2,61 +2,40 @@ import SwiftUI
 
 // MARK: - 教案系统设置面板 - v1 - 管理教案路径偏好与最近访问记录并持久化到快照
 struct TeachingLessonPlanSystemSettingsView: View {
-    @Environment(\.dismiss) private var dismiss
-
     @State private var settings = TeachingLessonPlanSystemSettings()
     @State private var recentFoldersInput = ""
     @State private var statusMessage = ""
     @State private var didLoad = false
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section("教案路径偏好") {
-                    TextField("教案根相对路径（可选）", text: binding(for: \.rootRelativePath), axis: .vertical)
-                        .lineLimit(1...3)
-                }
+        AppSettingsPage(title: "教案设置", subtitle: "管理教案路径和最近访问目录") {
+            AppSettingsCard(title: "教案路径偏好", systemImage: "folder") {
+                TextField("教案根相对路径（可选）", text: binding(for: \.rootRelativePath), axis: .vertical)
+                    .lineLimit(1...3)
+            }
 
-                Section("最近访问教案目录") {
-                    TextField("目录ID（逗号分隔）", text: $recentFoldersInput, axis: .vertical)
-                        .lineLimit(2...4)
-                    if !settings.recentLessonPlanFolderIDs.isEmpty {
-                        Text("当前：\(settings.recentLessonPlanFolderIDs.joined(separator: "、"))")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                    Button("清空最近访问") {
-                        settings.recentLessonPlanFolderIDs.removeAll()
-                        recentFoldersInput = ""
-                    }
+            AppSettingsCard(title: "最近访问教案目录", systemImage: "clock") {
+                TextField("目录ID（逗号分隔）", text: $recentFoldersInput, axis: .vertical)
+                    .lineLimit(2...4)
+                if !settings.recentLessonPlanFolderIDs.isEmpty {
+                    Text("当前：\(settings.recentLessonPlanFolderIDs.joined(separator: "、"))")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
+                Button("清空最近访问") {
+                    settings.recentLessonPlanFolderIDs.removeAll()
+                    recentFoldersInput = ""
+                }
+            }
 
-                if !statusMessage.isEmpty {
-                    Section {
-                        Text(statusMessage)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .navigationTitle("教案设置")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") {
-                        dismiss()
-                    }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
-                        save()
-                    }
-                }
-            }
-            .task {
-                guard !didLoad else { return }
-                didLoad = true
-                load()
-            }
+            Button("保存") { save() }
+                .appGlassButtonStyle(.prominent)
+            AppSettingsStatusMessage(message: statusMessage)
+        }
+        .task {
+            guard !didLoad else { return }
+            didLoad = true
+            load()
         }
     }
 

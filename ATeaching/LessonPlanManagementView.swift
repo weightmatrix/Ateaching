@@ -5,18 +5,15 @@ struct LessonPlanManagementView: View {
     let showRootBackButton: Bool
     let showTopActionButtons: Bool
     let externalCreateToken: Int
-    let externalSettingsToken: Int
 
     init(
         showRootBackButton: Bool = true,
         showTopActionButtons: Bool = true,
-        externalCreateToken: Int = 0,
-        externalSettingsToken: Int = 0
+        externalCreateToken: Int = 0
     ) {
         self.showRootBackButton = showRootBackButton
         self.showTopActionButtons = showTopActionButtons
         self.externalCreateToken = externalCreateToken
-        self.externalSettingsToken = externalSettingsToken
     }
 
     private struct NodeNavigationTarget: Identifiable, Hashable {
@@ -38,7 +35,6 @@ struct LessonPlanManagementView: View {
     @State private var showCreateChapterAlert = false
     @State private var chapterName = ""
     @State private var nodeNavigationTarget: NodeNavigationTarget?
-    @State private var showLessonPlanSystemSettings = false
     @State private var renameTarget: ArchiveEntry?
     @State private var renameName = ""
     @State private var showRenameInput = false
@@ -160,16 +156,9 @@ struct LessonPlanManagementView: View {
         .navigationDestination(item: $nodeNavigationTarget) { target in
             NodeMarkdownEditorView(fileURL: URL(fileURLWithPath: target.id))
         }
-        .sheet(isPresented: $showLessonPlanSystemSettings) {
-            TeachingLessonPlanSystemSettingsView()
-        }
         .onChange(of: externalCreateToken) { _, _ in
             guard !showTopActionButtons else { return }
             openCreatePrompt()
-        }
-        .onChange(of: externalSettingsToken) { _, _ in
-            guard !showTopActionButtons else { return }
-            showLessonPlanSystemSettings = true
         }
     }
 
@@ -254,14 +243,6 @@ struct LessonPlanManagementView: View {
                 }
                 .appGlassButtonStyle()
                 .help("刷新")
-
-                Button {
-                    showLessonPlanSystemSettings = true
-                } label: {
-                    Image(systemName: "slider.horizontal.3")
-                }
-                .appGlassButtonStyle()
-                .help("教案设置")
             }
         }
         .padding(.horizontal, 16)

@@ -244,19 +244,27 @@ enum TeachingScheduleStudentSync {
                 changed = false
             }
         }
+        var failures: [String] = []
         for remote in roster.students where !remote.recycled {
-            let local = snapshot.students.first {
-                $0.scheduleTeacherID == roster.teacherID && $0.scheduleStudentID == remote.id
-            }
-            if let local {
-                if local.name != remote.name || local.scheduleColorHex != remote.color {
-                    try await adopt(remote, teacherID: roster.teacherID, localID: local.id)
-                } else {
-                    try applyRemoteProfile(remote, localID: local.id)
+            do {
+                let local = snapshot.students.first {
+                    $0.scheduleTeacherID == roster.teacherID && $0.scheduleStudentID == remote.id
                 }
-            } else if UserDefaults.standard.bool(forKey: initializationKey(roster.teacherID)) {
-                try await adopt(remote, teacherID: roster.teacherID, localID: nil)
+                if let local {
+                    if local.name != remote.name || local.scheduleColorHex != remote.color {
+                        try await adopt(remote, teacherID: roster.teacherID, localID: local.id)
+                    } else {
+                        try applyRemoteProfile(remote, localID: local.id)
+                    }
+                } else if UserDefaults.standard.bool(forKey: initializationKey(roster.teacherID)) {
+                    try await adopt(remote, teacherID: roster.teacherID, localID: nil)
+                }
+            } catch {
+                failures.append("\(remote.name)：\(error.localizedDescription)")
             }
+        }
+        if !failures.isEmpty {
+            throw failure(failures.joined(separator: "；"))
         }
     }
 
