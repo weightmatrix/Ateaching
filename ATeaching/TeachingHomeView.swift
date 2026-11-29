@@ -17,7 +17,7 @@ struct TeachingHomeView: View {
     @State private var statusMessage = ""
     @State private var scheduleRoster: TeachingScheduleRoster?
     @State private var scheduleSyncRunning = false
-    @AppStorage("teaching.schedule.exportedCourses") private var exportedScheduleCourses = ""
+    @AppStorage("teaching.reflectionTasks") private var reflectionTaskData = Data()
     @State private var students: [TeachingStudentItem] = []
     @State private var loadedStudentsBaseline: [TeachingStudentItem] = []
     @State private var hasLoadedStudentsSnapshot = false
@@ -83,9 +83,16 @@ struct TeachingHomeView: View {
         .onReceive(NotificationCenter.default.publisher(for: .teachingScheduleConnectionChanged)) { _ in
             Task { await syncScheduleRoster() }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .teachingReflectionTaskStarted)) { event in
+            if let studentID = event.object as? UUID {
+                var tasks = reflectionTasks
+                tasks[studentID] = TeachingReflectionTask()
+                saveReflectionTasks(tasks)
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .teachingReflectionImageExported)) { event in
             if let url = event.object as? URL, let requestedAt = event.userInfo?["requestedAt"] as? Date {
-                markSharedScheduleReflection(url, requestedAt: requestedAt)
+                markSharedReflection(url, requestedAt: requestedAt)
             }
         }
         .onChange(of: students) { _, _ in
@@ -133,11 +140,11 @@ struct TeachingHomeView: View {
             NavigationStack {
                 SingleListDocumentEditorView(
                     fileURL: document.fileURL,
-                    showsReflectionSiblingNavigation: document.scheduleExportKey == nil,
+                    showsReflectionSiblingNavigation: document.reflectionTaskID == nil,
                     navigationTitleOverride: document.title,
                     onClose: { presentedHomeStudentDocument = nil },
-                    onSaveCourseExport: document.scheduleExportKey.map { key in
-                        { markScheduleExport(key) }
+                    onSaveCourseExport: document.reflectionTaskID.map { taskID in
+                        { completeReflection(taskID) }
                     }
                 )
             }
@@ -352,6 +359,7 @@ struct TeachingHomeView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             } else {
+                let tasks = reflectionTasks
                 let columns = [GridItem(.adaptive(minimum: 220, maximum: 320), spacing: 14, alignment: .top)]
                 ScrollView {
                     LazyVGrid(columns: columns, spacing: 14) {
@@ -375,7 +383,7 @@ struct TeachingHomeView: View {
                                         .fixedSize(horizontal: false, vertical: true)
                                         .layoutPriority(1)
                                         .frame(maxWidth: .infinity, alignment: .leading)
-                                    if latestScheduleCourse(for: student) != nil {
+                                    if tasks[student.id] != nil {
                                         Color.clear.frame(width: 30, height: 30)
                                     }
                                 }
@@ -396,12 +404,10 @@ struct TeachingHomeView: View {
                             .accessibilityLabel(student.name)
                             .help(student.name)
                             .overlay(alignment: .trailing) {
-                                if let course = latestScheduleCourse(for: student),
-                                   let roster = scheduleRoster {
-                                    let key = scheduleExportKey(teacher: roster.teacherID, course: course.id)
-                                    let done = exportedScheduleCourses.split(separator: ",").contains(Substring(key))
+                                if let task = tasks[student.id] {
+                                    let done = task.isComplete
                                     Button {
-                                        openScheduleReflection(student: student, course: course, key: key)
+                                        openReflection(student: student, task: task)
                                     } label: {
                                         TeachingReflectionBrushMark(isComplete: done)
                                             .frame(width: 30, height: 30)
@@ -409,10 +415,13 @@ struct TeachingHomeView: View {
                                     }
                                     .buttonStyle(.plain)
                                     .padding(.trailing, 14)
-                                    .accessibilityLabel(done ? "上一节课反已导出" : "导出上一节课反")
+                                    .accessibilityLabel(done ? "课反已完成" : "打开待完成课反")
                                 }
                             }
                             .contextMenu {
+                                if let task = tasks[student.id], !task.isComplete {
+                                    Button("标为完成") { completeReflection(task.id) }
+                                }
                                 Button("学生信息") {
                                     openStudentInformation(student)
                                 }
@@ -477,49 +486,36 @@ struct TeachingHomeView: View {
         }
     }
 
-    private func latestScheduleCourse(for student: TeachingStudentItem) -> TeachingScheduleRoster.Course? {
-        guard let roster = scheduleRoster, student.scheduleTeacherID == roster.teacherID,
-              let id = student.scheduleStudentID else { return nil }
-        return roster.latestCourses[id.uuidString.lowercased()]
+    private var reflectionTasks: [UUID: TeachingReflectionTask] {
+        (try? JSONDecoder().decode([UUID: TeachingReflectionTask].self, from: reflectionTaskData)) ?? [:]
     }
 
-    private func scheduleExportKey(teacher: UUID, course: UUID) -> String {
-        "\(teacher.uuidString):\(course.uuidString)"
-    }
-
-    private func markScheduleExport(_ key: String) {
-        var keys = Set(exportedScheduleCourses.split(separator: ",").map(String.init))
-        keys.insert(key)
-        exportedScheduleCourses = keys.sorted().joined(separator: ",")
-    }
-
-    private func scheduleDate(_ value: String) -> Date? {
-        let formatter = ISO8601DateFormatter()
-        if let date = formatter.date(from: value) { return date }
-        formatter.formatOptions.insert(.withFractionalSeconds)
-        return formatter.date(from: value)
-    }
-
-    private func markSharedScheduleReflection(_ url: URL, requestedAt: Date) {
-        guard let roster = scheduleRoster,
-              let student = students.first(where: { $0.name == url.deletingLastPathComponent().lastPathComponent }),
-              let course = latestScheduleCourse(for: student),
-              let date = scheduleDate(course.start),
-              let ended = scheduleDate(course.end), ended <= requestedAt,
-              let expected = try? TeachingCourseWorkflowService.expectedClassInfoFileURL(student: student, on: date),
-              url.standardizedFileURL == expected.standardizedFileURL else { return }
-        markScheduleExport(scheduleExportKey(teacher: roster.teacherID, course: course.id))
-    }
-
-    private func openScheduleReflection(student: TeachingStudentItem, course: TeachingScheduleRoster.Course, key: String) {
-        guard let date = scheduleDate(course.start) else {
-            statusMessage = "排课课程时间无法读取。"
-            return
+    private func saveReflectionTasks(_ tasks: [UUID: TeachingReflectionTask]) {
+        if let data = try? JSONEncoder().encode(tasks) {
+            reflectionTaskData = data
         }
+    }
+
+    private func completeReflection(_ taskID: UUID) {
+        var tasks = reflectionTasks
+        guard let studentID = tasks.first(where: { $0.value.id == taskID })?.key else { return }
+        tasks[studentID]?.isComplete = true
+        saveReflectionTasks(tasks)
+    }
+
+    private func markSharedReflection(_ url: URL, requestedAt: Date) {
+        guard let student = students.first(where: { $0.name == url.deletingLastPathComponent().lastPathComponent }),
+              let task = reflectionTasks[student.id], task.startedAt <= requestedAt,
+              let expected = try? TeachingCourseWorkflowService.expectedClassInfoFileURL(student: student, on: task.startedAt),
+              url.standardizedFileURL == expected.standardizedFileURL else { return }
+        completeReflection(task.id)
+    }
+
+    private func openReflection(student: TeachingStudentItem, task: TeachingReflectionTask) {
         do {
-            let file = try TeachingCourseWorkflowService.classInfoFileURL(student: student, on: date)
+            let file = try TeachingCourseWorkflowService.classInfoFileURL(student: student, on: task.startedAt)
             presentedHomeStudentDocument = TeachingHomeStudentDocument(
-                title: "上一节课反", fileURL: file, scheduleExportKey: key
+                title: "课反", fileURL: file, reflectionTaskID: task.id
             )
         } catch {
             statusMessage = error.localizedDescription
@@ -764,34 +760,73 @@ struct TeachingHomeView: View {
 
     private func runStudentRestore(_ entries: [TeachingStudentBackupEntry]) {
         guard !isRunningStudentBackup, !entries.isEmpty else { return }
-        guard entries.allSatisfy({ $0.student.scheduleTeacherID == nil }) else {
-            statusMessage = "联动学生请从排课网回收站恢复。"
-            return
-        }
         isRunningStudentBackup = true
         statusMessage = "正在恢复学生..."
         Task(priority: .userInitiated) {
+            defer { isRunningStudentBackup = false }
             do {
-                let result = try TeachingStudentBackupService.restoreBackups(entries)
-                await MainActor.run {
-                    let existingIDs = Set(students.map(\.id))
-                    students.append(contentsOf: result.restoredStudents.filter { !existingIDs.contains($0.id) })
-                    saveStudentsToSettings()
-                    for student in result.restoredStudents {
-                        if let profile = result.restoredProfiles[student.id] {
-                            try? TeachingStudentSettingsStore.saveStudentProfile(profile, studentID: student.id)
-                        }
+                let linked = entries.filter { $0.student.scheduleTeacherID != nil }
+                let connection: TeachingScheduleConnection?
+                if linked.isEmpty {
+                    connection = nil
+                } else {
+                    guard let active = TeachingScheduleConnection.load() else {
+                        throw TeachingScheduleStudentSync.failure("请先打开对应教师账号的排课联动。")
                     }
-                    isRunningStudentBackup = false
-                    statusMessage = result.skippedNames.isEmpty
-                        ? "恢复完成：\(result.restoredStudents.count) 人。"
-                        : "恢复完成：\(result.restoredStudents.count) 人；跳过重名：\(result.skippedNames.joined(separator: "、"))"
+                    let roster = try await active.roster()
+                    guard linked.allSatisfy({
+                        $0.student.scheduleTeacherID == roster.teacherID && $0.student.scheduleStudentID != nil
+                    }) else {
+                        throw TeachingScheduleStudentSync.failure("选中的备份属于其他教师账号。")
+                    }
+                    connection = active
+                }
+
+                var restoredCount = 0
+                var failures: [String] = []
+                for entry in entries {
+                    do {
+                        let snapshot = try TeachingStudentSettingsStore.loadSnapshot()
+                        guard !snapshot.hasCloudConflict else {
+                            throw TeachingScheduleStudentSync.failure("学生设置存在 iCloud 冲突。")
+                        }
+                        guard !snapshot.students.contains(where: { $0.id == entry.student.id }) else {
+                            throw TeachingScheduleStudentSync.failure("学生档案已存在。")
+                        }
+                        let destination = try ArchiveStorage.ensureArchiveRoot()
+                            .appendingPathComponent("学生", isDirectory: true)
+                            .appendingPathComponent(entry.student.name, isDirectory: true)
+                        guard !FileManager.default.fileExists(atPath: destination.path) else {
+                            throw TeachingScheduleStudentSync.failure("已有同名档案。")
+                        }
+                        if let connection, entry.student.scheduleTeacherID != nil, let id = entry.student.scheduleStudentID {
+                            try await connection.writeStudent(id: id, method: "POST")
+                        }
+                        let result = try TeachingStudentBackupService.restoreBackups([entry]) { student, profile in
+                            var current = try TeachingStudentSettingsStore.loadSnapshot()
+                            guard !current.hasCloudConflict,
+                                  !current.students.contains(where: { $0.id == student.id }) else {
+                                throw TeachingScheduleStudentSync.failure("学生设置已变更，请重试。")
+                            }
+                            current.students.append(student)
+                            current.studentProfiles[student.id.uuidString] = profile
+                            try TeachingStudentSettingsStore.saveSnapshot(current)
+                        }
+                        guard !result.restoredStudents.isEmpty else {
+                            throw TeachingScheduleStudentSync.failure("本地档案未能恢复。")
+                        }
+                        restoredCount += 1
+                    } catch {
+                        failures.append("\(entry.student.name)（\(error.localizedDescription)）")
+                    }
+                }
+                loadStudentsFromSettings()
+                statusMessage = "恢复完成：\(restoredCount) 人。"
+                if !failures.isEmpty {
+                    statusMessage += "未恢复：\(failures.joined(separator: "、"))"
                 }
             } catch {
-                await MainActor.run {
-                    isRunningStudentBackup = false
-                    statusMessage = "恢复失败：\(error.localizedDescription)"
-                }
+                statusMessage = "恢复失败：\(error.localizedDescription)"
             }
         }
     }
@@ -924,6 +959,7 @@ private struct TeachingReflectionBrushMark: View {
 
     var body: some View {
         Canvas { context, _ in
+            let ink: Color = isComplete ? .green : .orange
             let box = Path { path in
                 path.move(to: CGPoint(x: 5, y: 6))
                 path.addQuadCurve(to: CGPoint(x: 24, y: 5), control: CGPoint(x: 14, y: 4))
@@ -932,7 +968,7 @@ private struct TeachingReflectionBrushMark: View {
                 path.addQuadCurve(to: CGPoint(x: 5, y: 6), control: CGPoint(x: 4, y: 16))
                 path.closeSubpath()
             }
-            context.stroke(box, with: .color(.primary), style: StrokeStyle(lineWidth: 3, lineJoin: .round))
+            context.stroke(box, with: .color(ink), style: StrokeStyle(lineWidth: 3, lineJoin: .round))
 
             if isComplete {
                 let check = Path { path in
@@ -944,18 +980,24 @@ private struct TeachingReflectionBrushMark: View {
                     path.addQuadCurve(to: CGPoint(x: 7, y: 14), control: CGPoint(x: 8, y: 18))
                     path.closeSubpath()
                 }
-                context.fill(check, with: .color(.primary))
+                context.fill(check, with: .color(ink))
             }
         }
         .accessibilityHidden(true)
     }
 }
 
+private struct TeachingReflectionTask: Codable {
+    var id = UUID()
+    var startedAt = Date()
+    var isComplete = false
+}
+
 private struct TeachingHomeStudentDocument: Identifiable {
     let id = UUID()
     let title: String
     let fileURL: URL
-    var scheduleExportKey: String? = nil
+    var reflectionTaskID: UUID? = nil
 }
 
 nonisolated struct TeachingStudentItem: Identifiable, Equatable, Codable {

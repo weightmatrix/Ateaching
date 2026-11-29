@@ -1,6 +1,7 @@
 import SwiftUI
 
 extension Notification.Name {
+    static let teachingReflectionTaskStarted = Notification.Name("ATeaching.reflectionTaskStarted")
     static let teachingReflectionImageExported = Notification.Name("ATeaching.reflectionImageExported")
     static let teachingScheduleConnectionChanged = Notification.Name("ATeaching.scheduleConnectionChanged")
 }
@@ -21,18 +22,6 @@ struct TeachingScheduleRoster: Decodable {
         }
     }
 
-    struct Course: Decodable {
-        let id: UUID
-        let start: String
-        let end: String
-
-        enum CodingKeys: String, CodingKey {
-            case id = "uuid"
-            case start = "start_time"
-            case end = "end_time"
-        }
-    }
-
     struct Manager: Decodable, Identifiable {
         let id: UUID
         let name: String
@@ -46,12 +35,10 @@ struct TeachingScheduleRoster: Decodable {
     let teacherID: UUID
     let managers: [Manager]
     let students: [Student]
-    let latestCourses: [String: Course]
 
     enum CodingKeys: String, CodingKey {
         case teacherID = "teacher_id"
         case students, managers
-        case latestCourses = "latest_courses"
     }
 }
 
