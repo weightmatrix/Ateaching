@@ -5,14 +5,12 @@ struct TeachingStudentsSubpageView: View {
     @Binding var students: [TeachingStudentItem]
     @Binding var draggingStudentID: UUID?
     let isRunningStudentBackup: Bool
-    let showProfileOverrideAction: Bool
     let onAdd: () -> Void
     let onBackup: () -> Void
     let onRestore: () -> Void
     let onSettings: () -> Void
     let onRefresh: () -> Void
-    let onUpdateIcon: (UUID, String) -> Void
-    let onUpdateColor: (UUID, TeachingStudentColor) -> Void
+    let onBackupStudent: (TeachingStudentItem) -> Void
     let onConfigureProfile: (TeachingStudentItem) -> Void
 
     var body: some View {
@@ -21,32 +19,23 @@ struct TeachingStudentsSubpageView: View {
                 .font(.headline)
 
             HStack(spacing: 10) {
-                Button(action: onAdd) {
-                    Label("添加", systemImage: "person.badge.plus")
-                }
-                .appGlassButtonStyle(.prominent)
-
-                Button(action: onBackup) {
-                    Label("备份", systemImage: "externaldrive.badge.icloud")
-                }
-                .appGlassButtonStyle()
-                .disabled(isRunningStudentBackup || students.isEmpty)
-
-                Button(action: onRestore) {
-                    Label("恢复", systemImage: "arrow.uturn.backward.circle")
-                }
-                .appGlassButtonStyle()
-                .disabled(isRunningStudentBackup)
-
-                Button(action: onSettings) {
+                Menu {
+                    Button("添加学生", action: onAdd)
+                    Button("学生系统设置", action: onSettings)
+                    Button("从档案刷新", action: onRefresh)
+                } label: {
                     Label("设置", systemImage: "slider.horizontal.3")
                 }
-                .appGlassButtonStyle()
+                .appGlassControlChrome()
 
-                Button(action: onRefresh) {
-                    Label("刷新", systemImage: "arrow.clockwise")
+                Menu {
+                    Button("备份学生", action: onBackup).disabled(students.isEmpty)
+                    Button("恢复学生", action: onRestore)
+                } label: {
+                    Label("备份", systemImage: "archivebox")
                 }
-                .appGlassButtonStyle()
+                .appGlassControlChrome()
+                .disabled(isRunningStudentBackup)
 
                 Spacer()
             }
@@ -99,38 +88,17 @@ struct TeachingStudentsSubpageView: View {
                 )
         )
         .contextMenu {
-            Menu("更换图标") {
-                ForEach(TeachingStudentItem.supportedIcons, id: \.self) { iconName in
-                    Button {
-                        onUpdateIcon(student.id, iconName)
-                    } label: {
-                        Label(TeachingStudentItem.displayName(forIcon: iconName), systemImage: iconName)
-                    }
-                }
+            Button {
+                onConfigureProfile(student)
+            } label: {
+                Label("设置", systemImage: "slider.horizontal.3")
             }
-
-            if student.scheduleStudentID == nil {
-                Menu("更换颜色") {
-                    ForEach(TeachingStudentColor.allCases) { color in
-                        Button {
-                            onUpdateColor(student.id, color)
-                        } label: {
-                            HStack {
-                                Circle()
-                                    .fill(color.value)
-                                    .frame(width: 10, height: 10)
-                                Text(color.displayName)
-                            }
-                        }
-                    }
-                }
+            Button {
+                onBackupStudent(student)
+            } label: {
+                Label("备份", systemImage: "archivebox")
             }
-
-            if showProfileOverrideAction {
-                Button("初始化/配置") {
-                    onConfigureProfile(student)
-                }
-            }
+            .disabled(isRunningStudentBackup)
         }
     }
 }

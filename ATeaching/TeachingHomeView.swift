@@ -27,7 +27,6 @@ struct TeachingHomeView: View {
     @State private var didLoadStudents = false
     @State private var isApplyingStudentSnapshot = false
     @State private var studentSettingsRetryTask: Task<Void, Never>?
-    @State private var featureFlags = TeachingFeatureFlags()
     @State private var showStudentSystemSettings = false
     @State private var showAddStudentSheet = false
     @State private var editingProfileStudent: TeachingStudentItem?
@@ -36,6 +35,7 @@ struct TeachingHomeView: View {
     @State private var selectedCourseInitialMode: TeachingCoursePageView.CourseMode = .teaching
     @State private var presentedHomeStudentDocument: TeachingHomeStudentDocument?
     @State private var showStudentBackupSheet = false
+    @State private var backupStudent: TeachingStudentItem?
     @State private var showStudentRestoreSheet = false
     @State private var isRunningStudentBackup = false
     @State private var pendingInitializationStudentIDs: Set<UUID> = []
@@ -125,13 +125,21 @@ struct TeachingHomeView: View {
             }
         }
         .sheet(item: $editingProfileStudent) { student in
-            TeachingStudentProfileSettingsView(student: student)
+            NavigationStack {
+                TeachingStudentProfileSettingsView(student: student)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("关闭") { editingProfileStudent = nil }
+                        }
+                    }
+            }
+            .singleListAdaptivePresentation()
         }
         .sheet(isPresented: $showDiagnosticsSheet) {
             TeachingSystemDiagnosticsView()
         }
         .sheet(isPresented: $showStudentBackupSheet) {
-            TeachingStudentBackupSheet(students: students) { selectedIDs in
+            TeachingStudentBackupSheet(students: backupStudent.map { [$0] } ?? students) { selectedIDs in
                 runStudentBackup(selectedIDs: selectedIDs)
             }
         }
@@ -467,21 +475,22 @@ struct TeachingHomeView: View {
                                     Label("更改图标", systemImage: "person.crop.circle")
                                 }
 
-                                if student.scheduleStudentID == nil {
-                                    Menu {
-                                        ForEach(TeachingStudentColor.allCases) { color in
-                                            Button {
-                                                updateStudent(student.id) { item in
-                                                    item.color = color
-                                                    item.scheduleColorHex = nil
-                                                }
-                                            } label: {
-                                                Text(color.displayName)
-                                            }
+                                Menu {
+                                    ForEach(TeachingScheduleStudentColors.presets, id: \.self) { hex in
+                                        Button {
+                                            changeStudentColor(student, hex: hex)
+                                        } label: {
+                                            Label(hex, systemImage: (student.scheduleColorHex == hex) ? "checkmark.circle.fill" : "circle.fill")
+                                                .foregroundStyle(TeachingScheduleStudentColors.color(hex) ?? .primary)
                                         }
-                                    } label: {
-                                        Label("更改颜色", systemImage: "paintpalette")
                                     }
+                                } label: {
+                                    Label("改颜色", systemImage: "paintpalette")
+                                }
+                                Button {
+                                    editingProfileStudent = student
+                                } label: {
+                                    Label("设置", systemImage: "slider.horizontal.3")
                                 }
                             }
                         }
@@ -589,11 +598,11 @@ struct TeachingHomeView: View {
             students: $students,
             draggingStudentID: $draggingStudentID,
             isRunningStudentBackup: isRunningStudentBackup,
-            showProfileOverrideAction: featureFlags.enableStudentProfileOverride,
             onAdd: {
                 showAddStudentSheet = true
             },
             onBackup: {
+                backupStudent = nil
                 showStudentBackupSheet = true
             },
             onRestore: {
@@ -602,24 +611,38 @@ struct TeachingHomeView: View {
             onSettings: {
                 showStudentSystemSettings = true
             },
-            onRefresh: {
-                refreshStudentsFromArchive()
-            },
-            onUpdateIcon: { studentID, iconName in
-                if let student = students.first(where: { $0.id == studentID }) {
-                    changeStudentIcon(student, icon: iconName)
-                }
-            },
-            onUpdateColor: { studentID, color in
-                updateStudent(studentID) { item in
-                    item.color = color
-                    item.scheduleColorHex = nil
-                }
+            onRefresh: { refreshStudentsFromArchive() },
+            onBackupStudent: { student in
+                backupStudent = student
+                showStudentBackupSheet = true
             },
             onConfigureProfile: { student in
                 editingProfileStudent = student
             }
         )
+    }
+
+    private func changeStudentColor(_ student: TeachingStudentItem, hex: String) {
+        guard let id = student.scheduleStudentID, let teacher = student.scheduleTeacherID else {
+            updateStudent(student.id) { $0.scheduleColorHex = hex }
+            return
+        }
+        Task {
+            do {
+                guard let connection = TeachingScheduleConnection.load(),
+                      try await connection.roster().teacherID == teacher else {
+                    throw TeachingScheduleStudentSync.failure("请打开对应教师账号的排课联动。")
+                }
+                try await connection.writeStudent(id: id, method: "PATCH", fields: ["color": hex])
+                var snapshot = try TeachingStudentSettingsStore.loadSnapshot()
+                guard let index = snapshot.students.firstIndex(where: { $0.id == student.id }) else { return }
+                snapshot.students[index].scheduleColorHex = hex
+                try TeachingStudentSettingsStore.saveSnapshot(snapshot)
+                loadStudentsFromSettings()
+            } catch {
+                statusMessage = "改颜色失败：\(error.localizedDescription)"
+            }
+        }
     }
 
     private func changeStudentIcon(_ student: TeachingStudentItem, icon: String) {
@@ -697,7 +720,6 @@ struct TeachingHomeView: View {
             hasLoadedStudentsSnapshot = true
             loadedStudentsBaseline = snapshot.students
             students = snapshot.students
-            featureFlags = snapshot.featureFlags
         } catch {
             statusMessage = error.localizedDescription
             scheduleStudentSettingsRetryIfNeeded(for: error)

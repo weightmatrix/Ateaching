@@ -13,10 +13,27 @@ struct TeachingScheduleRoster: Decodable {
         let color: String
         let recycled: Bool
         let teachingProfile: TeachingScheduleProfile?
+        let grade: Int?
+        let managerID: UUID?
+        let institutionName: String?
+        let defaultPrice: String?
+        let chargePrice: String?
+        let remainingHours: String?
+        let paymentTiming: String?
+        let linkedOnlineUsername: String?
+        let linkedStudentUsername: String?
 
         enum CodingKeys: String, CodingKey {
             case id = "uuid"
-            case name, color
+            case name, color, grade
+            case managerID = "academic_manager"
+            case institutionName = "institution_name"
+            case defaultPrice = "default_price"
+            case chargePrice = "charge_price"
+            case remainingHours = "remaining_hours"
+            case paymentTiming = "payment_timing"
+            case linkedOnlineUsername = "linked_online_username"
+            case linkedStudentUsername = "linked_student_username"
             case recycled = "is_recycled"
             case teachingProfile = "teaching_profile"
         }
@@ -25,10 +42,13 @@ struct TeachingScheduleRoster: Decodable {
     struct Manager: Decodable, Identifiable {
         let id: UUID
         let name: String
+        let institution: UUID?
+        let institutionName: String?
 
         enum CodingKeys: String, CodingKey {
             case id = "uuid"
-            case name
+            case name, institution
+            case institutionName = "institution_name"
         }
     }
 
@@ -84,10 +104,11 @@ extension TeachingScheduleConnection {
         return try JSONDecoder().decode(TeachingScheduleRoster.self, from: data)
     }
 
-    func writeStudent(id: UUID, method: String, fields: [String: String]? = nil, profile: TeachingScheduleProfile? = nil) async throws {
+    func writeStudent(id: UUID, method: String, fields: [String: String]? = nil, profile: TeachingScheduleProfile? = nil, clearedFields: [String] = []) async throws {
         let url = resource.appendingPathComponent("students", isDirectory: true)
             .appendingPathComponent(id.uuidString.lowercased(), isDirectory: true)
         var payload: [String: Any] = fields ?? [:]
+        for field in clearedFields { payload[field] = NSNull() }
         if let profile {
             payload["teaching_profile"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(profile))
         }
