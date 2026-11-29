@@ -96,7 +96,7 @@ struct TeachingStudentMappingSectionsView<T: TeachingStudentMappingSettings>: Vi
                     .foregroundStyle(.secondary)
             }
 
-            Picker("教辅模板（可选）", selection: TeachingStudentSelectionBindings.optionalString(settings: $settings, keyPath: \.workbookFileID)) {
+            Picker("教辅模板", selection: TeachingStudentSelectionBindings.optionalString(settings: $settings, keyPath: \.workbookFileID)) {
                 Text("不选择").tag(Optional<String>.none)
                 ForEach(selectionData.checklistTemplates) { template in
                     Text(template.title).tag(Optional(template.id))
@@ -104,10 +104,14 @@ struct TeachingStudentMappingSectionsView<T: TeachingStudentMappingSettings>: Vi
             }
             .pickerStyle(.menu)
 
-            Text(settings.syncBaseFolderPath ?? "未选择")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .lineLimit(titles.syncPathLineLimit)
+            if let path = settings.syncBaseFolderPath {
+                Text(URL(fileURLWithPath: path).lastPathComponent)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(titles.syncPathLineLimit)
+                    .truncationMode(.middle)
+                    .help(path)
+            }
             HStack {
                 Button("选择文件夹") {
                     showSyncFolderPicker = true

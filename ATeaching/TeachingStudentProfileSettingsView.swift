@@ -9,6 +9,8 @@ struct TeachingStudentProfileSettingsView: View {
     @State private var currentStudent: TeachingStudentItem?
     @State private var name = ""
     @State private var icon = "person.fill"
+    @State private var chosenColor: String?
+    @State private var usedLocalColors: Set<String> = []
     @State private var roster: TeachingScheduleRoster?
     @State private var loadingLinkedFields = false
     @State private var remote: TeachingScheduleRoster.Student?
@@ -16,7 +18,6 @@ struct TeachingStudentProfileSettingsView: View {
     @State private var grade: Int?
     @State private var defaultPrice = ""
     @State private var chargePrice = ""
-    @State private var remainingHours = ""
     @State private var payment = "postpaid"
 
     @State private var settings = TeachingStudentProfileSettings()
@@ -29,108 +30,160 @@ struct TeachingStudentProfileSettingsView: View {
 
     var body: some View {
         Form {
-                Section("学生") {
-                    TextField("学生姓名", text: $name)
-                    Picker("学生图标", selection: $icon) {
-                        ForEach(TeachingStudentItem.supportedIcons, id: \.self) { option in
-                            Label(TeachingStudentItem.displayName(forIcon: option), systemImage: option).tag(option)
-                        }
+            Section("学生") {
+                TextField("学生姓名", text: $name)
+                Picker("学生图标", selection: $icon) {
+                    ForEach(TeachingStudentItem.supportedIcons, id: \.self) { option in
+                        Label(TeachingStudentItem.displayName(forIcon: option), systemImage: option).tag(option)
                     }
                 }
+            }
 
-                TeachingStudentMappingSectionsView(
-                    settings: $settings,
-                    selectionData: selectionData,
-                    showSyncFolderPicker: $showSyncFolderPicker,
-                    titles: TeachingStudentMappingSectionTitles(
-                        studentInfo: "学生信息",
-                        classInfo: "上课信息",
-                        lessonPlanAndSync: "教案、教辅、文件夹",
-                        studentNameField: "姓名栏",
-                        syncPathLineLimit: 1...3
-                    )
+            Section("学生颜色") {
+                colorControls
+                    .disabled(student.scheduleStudentID != nil && remote == nil)
+            }
+
+            TeachingStudentMappingSectionsView(
+                settings: $settings,
+                selectionData: selectionData,
+                showSyncFolderPicker: $showSyncFolderPicker,
+                titles: TeachingStudentMappingSectionTitles(
+                    studentInfo: "学生信息",
+                    classInfo: "上课信息",
+                    lessonPlanAndSync: "教案、教辅、文件夹",
+                    studentNameField: "姓名栏",
+                    syncPathLineLimit: 1...3
                 )
+            )
 
-                if let roster {
-                    Section("排课设置") {
-                        Picker("学管", selection: $managerID) {
-                            Text("未选择").tag(UUID?.none)
-                            ForEach(roster.managers) { manager in
-                                Text(manager.name).tag(Optional(manager.id))
+            if let roster {
+                Section("排课设置") {
+                    Picker("学管", selection: $managerID) {
+                        Text("未选择").tag(UUID?.none)
+                        ForEach(roster.managers) { manager in
+                            Text(manager.name).tag(Optional(manager.id))
+                        }
+                    }
+                    if let institution = roster.managers.first(where: { $0.id == managerID })?.institutionName ?? remote?.institutionName {
+                        LabeledContent("机构", value: institution)
+                    }
+                    Picker("年级", selection: $grade) {
+                        Text("未指定").tag(Int?.none)
+                        ForEach(1...12, id: \.self) { value in
+                            Text("\(value) 年级").tag(Optional(value))
+                        }
+                    }
+                    TextField("教师费用／小时", text: $defaultPrice)
+                    TextField("收费／小时", text: $chargePrice)
+                    if let guardian = remote?.linkedOnlineUsername, !guardian.isEmpty {
+                        LabeledContent("家长账号", value: guardian)
+                    }
+                    if let account = remote?.linkedStudentUsername, !account.isEmpty {
+                        LabeledContent("学生账号", value: account)
+                    }
+                    Picker("付款方式", selection: $payment) {
+                        Text("现付").tag("prepaid")
+                        Text("后付").tag("postpaid")
+                    }
+                }
+            }
+
+            TeachingStatusMessageSection(message: statusMessage)
+
+            Section {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) { settingsActions }
+                    VStack(alignment: .leading, spacing: 8) { settingsActions }
+                }
+                .disabled(saving || !didLoad || (loadingLinkedFields && remote == nil))
+            }
+        }
+        .formStyle(.grouped)
+        .font(.system(size: 14))
+        .scrollContentBackground(.hidden)
+        .navigationTitle("学生设置")
+        .task {
+            guard !didLoad else { return }
+            await load()
+            didLoad = true
+        }
+        .fileImporter(
+            isPresented: $showSyncFolderPicker,
+            allowedContentTypes: [.folder],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                if let folderURL = urls.first {
+                    let canonicalURL = TeachingSecurityScopedAccess.canonicalFolderURL(folderURL)
+                    settings.syncBaseFolderPath = canonicalURL.path
+                    do {
+                        try TeachingSecurityScopedAccess.storeBookmark(for: folderURL)
+                    } catch {
+                        statusMessage = "目录授权保存失败：\(error.localizedDescription)"
+                    }
+                }
+            case .failure(let error):
+                statusMessage = "目录选择失败：\(error.localizedDescription)"
+            }
+        }
+        .onChange(of: settings.studentInfoTemplateID) { _, _ in
+            guard selectionDataReady else { return }
+            TeachingStudentSelectionSupport.sanitizeSelections(&settings, using: selectionData)
+        }
+        .onChange(of: settings.classInfoTemplateID) { _, _ in
+            guard selectionDataReady else { return }
+            TeachingStudentSelectionSupport.sanitizeSelections(&settings, using: selectionData)
+            }
+    }
+
+    @ViewBuilder
+    private var settingsActions: some View {
+        Button("保存") { Task { await save() } }
+            .appGlassButtonStyle(.prominent)
+        Button("恢复默认") { Task { await resetOverride() } }
+        Button("重跑建档") { Task { await save(provision: true) } }
+    }
+
+    private var colorControls: some View {
+        let activeHex = chosenColor ?? remote?.color ?? currentStudent?.scheduleColorHex ?? student.scheduleColorHex
+        let preview = activeHex.flatMap(TeachingScheduleStudentColors.color) ?? student.displayColor
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                Circle().fill(preview).frame(width: 19, height: 19)
+                Text("当前选择")
+                Spacer(minLength: 8)
+                Button("自动选色", systemImage: "wand.and.stars") {
+                    let linkedColors = roster?.students.filter { !$0.recycled && $0.id != student.scheduleStudentID }.map(\.color)
+                    chosenColor = TeachingScheduleStudentColors.next(used: Set(linkedColors ?? Array(usedLocalColors)))
+                }
+                .buttonStyle(.borderless)
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 28), spacing: 8)], alignment: .leading, spacing: 8) {
+                ForEach(TeachingScheduleStudentColors.presets, id: \.self) { hex in
+                    let selected = activeHex?.uppercased() == hex
+                    Button {
+                        chosenColor = hex
+                    } label: {
+                        ZStack {
+                            Circle().fill(TeachingScheduleStudentColors.color(hex) ?? .clear)
+                            if selected {
+                                Image(systemName: "checkmark").font(.caption.bold()).foregroundStyle(.white)
                             }
                         }
-                        if let institution = roster.managers.first(where: { $0.id == managerID })?.institutionName ?? remote?.institutionName {
-                            LabeledContent("机构", value: institution)
-                        }
-                        Picker("年级", selection: $grade) {
-                            Text("未指定").tag(Int?.none)
-                            ForEach(1...12, id: \.self) { value in
-                                Text("\(value) 年级").tag(Optional(value))
-                            }
-                        }
-                        TextField("教师费用（每小时）", text: $defaultPrice)
-                        TextField("收费价格（每小时）", text: $chargePrice)
-                        TextField("剩余课时", text: $remainingHours)
-                        if let guardian = remote?.linkedOnlineUsername, !guardian.isEmpty {
-                            LabeledContent("家长账号", value: guardian)
-                        }
-                        if let account = remote?.linkedStudentUsername, !account.isEmpty {
-                            LabeledContent("学生账号", value: account)
-                        }
-                        Picker("付款方式", selection: $payment) {
-                            Text("现付").tag("prepaid")
-                            Text("后付").tag("postpaid")
-                        }
+                        .frame(width: 25, height: 25)
                     }
-                }
-
-                TeachingStatusMessageSection(message: statusMessage)
-
-                Section {
-                    HStack {
-                        Button("保存") { Task { await save() } }
-                            .appGlassButtonStyle(.prominent)
-                        Button("恢复默认") { Task { await resetOverride() } }
-                        Button("重跑建档") { Task { await save(provision: true) } }
-                    }
-                    .disabled(saving || !didLoad || (loadingLinkedFields && remote == nil))
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(hex)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
-            .scrollContentBackground(.hidden)
-            .navigationTitle("学生设置")
-            .task {
-                guard !didLoad else { return }
-                await load()
-                didLoad = true
-            }
-            .fileImporter(
-                isPresented: $showSyncFolderPicker,
-                allowedContentTypes: [.folder],
-                allowsMultipleSelection: false
-            ) { result in
-                switch result {
-                case .success(let urls):
-                    if let folderURL = urls.first {
-                        let canonicalURL = TeachingSecurityScopedAccess.canonicalFolderURL(folderURL)
-                        settings.syncBaseFolderPath = canonicalURL.path
-                        do {
-                            try TeachingSecurityScopedAccess.storeBookmark(for: folderURL)
-                        } catch {
-                            statusMessage = "目录授权保存失败：\(error.localizedDescription)"
-                        }
-                    }
-                case .failure(let error):
-                    statusMessage = "目录选择失败：\(error.localizedDescription)"
-                }
-            }
-            .onChange(of: settings.studentInfoTemplateID) { _, _ in
-                guard selectionDataReady else { return }
-                TeachingStudentSelectionSupport.sanitizeSelections(&settings, using: selectionData)
-            }
-            .onChange(of: settings.classInfoTemplateID) { _, _ in
-                guard selectionDataReady else { return }
-                TeachingStudentSelectionSupport.sanitizeSelections(&settings, using: selectionData)
-            }
+            ColorPicker("自定义颜色", selection: Binding(
+                get: { preview },
+                set: { chosenColor = statisticsHex(from: $0).uppercased() }
+            ), supportsOpacity: false)
+        }
     }
 
     private func load() async {
@@ -138,6 +191,7 @@ struct TeachingStudentProfileSettingsView: View {
         icon = student.iconName
         currentStudent = student
         do {
+            usedLocalColors = Set(try TeachingStudentSettingsStore.loadStudents().filter { $0.id != student.id }.compactMap(\.scheduleColorHex))
             if let loaded = try TeachingStudentSettingsStore.loadStudentProfile(studentID: student.id) {
                 settings = loaded
             } else {
@@ -160,7 +214,6 @@ struct TeachingStudentProfileSettingsView: View {
                 grade = remote.grade
                 defaultPrice = remote.defaultPrice ?? ""
                 chargePrice = remote.chargePrice ?? ""
-                remainingHours = remote.remainingHours ?? ""
                 payment = remote.paymentTiming ?? "postpaid"
             }
         } catch {
@@ -196,6 +249,7 @@ struct TeachingStudentProfileSettingsView: View {
                 }
                 var fields: [String: String] = [:]
                 var cleared: [String] = []
+                if let chosenColor, chosenColor != remote.color { fields["color"] = chosenColor }
                 if payment != remote.paymentTiming { fields["payment_timing"] = payment }
                 if grade != remote.grade {
                     if let grade { fields["grade"] = String(grade) } else { cleared.append("grade") }
@@ -210,8 +264,7 @@ struct TeachingStudentProfileSettingsView: View {
                 }
                 for (field, text, original) in [
                     ("default_price", defaultPrice, remote.defaultPrice),
-                    ("charge_price", chargePrice, remote.chargePrice),
-                    ("remaining_hours", remainingHours, remote.remainingHours)
+                    ("charge_price", chargePrice, remote.chargePrice)
                 ] {
                     let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard value != (original ?? "") else { continue }
@@ -224,7 +277,14 @@ struct TeachingStudentProfileSettingsView: View {
                     }
                 }
             }
-            try await TeachingScheduleStudentSync.saveProfile(settings, for: current, icon: icon)
+            try await TeachingScheduleStudentSync.saveProfile(settings, for: current, icon: icon, color: chosenColor)
+            if let chosenColor {
+                current.scheduleColorHex = chosenColor
+                currentStudent = current
+                if remote == nil || remote?.color == chosenColor {
+                    self.chosenColor = nil
+                }
+            }
             if provision {
                 try TeachingStudentProvisioningService.provisionArchiveSkeleton(
                     for: current, defaultSettings: TeachingStudentSettingsStore.loadStudentSystemSettings(),

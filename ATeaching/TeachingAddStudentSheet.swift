@@ -262,8 +262,9 @@ struct TeachingAddStudentSheet: View {
     }
 
     private var effectiveColor: String {
-        selectedColor ?? TeachingScheduleStudentColors.next(
-            used: Set(existingStudents.compactMap(\.scheduleColorHex))
+        let linkedColors = scheduleRoster?.students.filter { !$0.recycled }.map(\.color)
+        return selectedColor ?? TeachingScheduleStudentColors.next(
+            used: Set(linkedColors ?? existingStudents.compactMap(\.scheduleColorHex))
         )
     }
 

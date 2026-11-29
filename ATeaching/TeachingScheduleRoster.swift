@@ -18,7 +18,6 @@ struct TeachingScheduleRoster: Decodable {
         let institutionName: String?
         let defaultPrice: String?
         let chargePrice: String?
-        let remainingHours: String?
         let paymentTiming: String?
         let linkedOnlineUsername: String?
         let linkedStudentUsername: String?
@@ -30,7 +29,6 @@ struct TeachingScheduleRoster: Decodable {
             case institutionName = "institution_name"
             case defaultPrice = "default_price"
             case chargePrice = "charge_price"
-            case remainingHours = "remaining_hours"
             case paymentTiming = "payment_timing"
             case linkedOnlineUsername = "linked_online_username"
             case linkedStudentUsername = "linked_student_username"
@@ -194,18 +192,22 @@ enum TeachingScheduleStudentSync {
     }
 
     private static func applyRemoteProfile(_ remote: TeachingScheduleRoster.Student, localID: UUID) throws {
-        guard let teaching = remote.teachingProfile, teaching.iconName != nil else { return }
         var snapshot = try TeachingStudentSettingsStore.loadSnapshot()
-        guard let index = snapshot.students.firstIndex(where: { $0.id == localID }),
-              snapshot.students[index].scheduleProfile != teaching else { return }
-        if let icon = teaching.iconName, TeachingStudentItem.supportedIcons.contains(icon) {
-            snapshot.students[index].iconName = icon
+        guard let index = snapshot.students.firstIndex(where: { $0.id == localID }) else { return }
+        let colorChanged = snapshot.students[index].scheduleColorHex != remote.color
+        let profile = remote.teachingProfile.flatMap { $0.iconName == nil ? nil : $0 }
+        guard colorChanged || (profile != nil && snapshot.students[index].scheduleProfile != profile) else { return }
+        snapshot.students[index].scheduleColorHex = remote.color
+        if let teaching = profile, snapshot.students[index].scheduleProfile != teaching {
+            if let icon = teaching.iconName, TeachingStudentItem.supportedIcons.contains(icon) {
+                snapshot.students[index].iconName = icon
+            }
+            var settings = snapshot.studentProfiles[localID.uuidString] ?? TeachingStudentProfileSettings()
+            teaching.apply(to: &settings)
+            TeachingStudentSelectionSupport.sanitizeSelections(&settings, using: try TeachingStudentSelectionSupport.loadSelectionData())
+            snapshot.studentProfiles[localID.uuidString] = settings
+            snapshot.students[index].scheduleProfile = teaching
         }
-        var profile = snapshot.studentProfiles[localID.uuidString] ?? TeachingStudentProfileSettings()
-        teaching.apply(to: &profile)
-        TeachingStudentSelectionSupport.sanitizeSelections(&profile, using: try TeachingStudentSelectionSupport.loadSelectionData())
-        snapshot.studentProfiles[localID.uuidString] = profile
-        snapshot.students[index].scheduleProfile = teaching
         try TeachingStudentSettingsStore.saveSnapshot(snapshot)
         NotificationCenter.default.post(name: .teachingStudentsDidChange, object: nil)
     }
@@ -273,7 +275,7 @@ enum TeachingScheduleStudentSync {
                     $0.scheduleTeacherID == roster.teacherID && $0.scheduleStudentID == remote.id
                 }
                 if let local {
-                    if local.name != remote.name || local.scheduleColorHex != remote.color {
+                    if local.name != remote.name {
                         try await adopt(remote, teacherID: roster.teacherID, localID: local.id)
                     } else {
                         try applyRemoteProfile(remote, localID: local.id)
@@ -290,7 +292,7 @@ enum TeachingScheduleStudentSync {
         }
     }
 
-    static func saveProfile(_ profile: TeachingStudentProfileSettings, for student: TeachingStudentItem, icon: String? = nil) async throws {
+    static func saveProfile(_ profile: TeachingStudentProfileSettings, for student: TeachingStudentItem, icon: String? = nil, color: String? = nil) async throws {
         let selectedIcon = icon ?? student.iconName
         let teaching = TeachingScheduleProfile(iconName: selectedIcon, settings: profile)
         if let id = student.scheduleStudentID, let teacher = student.scheduleTeacherID,
@@ -306,6 +308,7 @@ enum TeachingScheduleStudentSync {
         }
         snapshot.studentProfiles[student.id.uuidString] = profile
         snapshot.students[index].iconName = selectedIcon
+        if let color { snapshot.students[index].scheduleColorHex = color }
         if student.scheduleStudentID != nil { snapshot.students[index].scheduleProfile = teaching }
         try TeachingStudentSettingsStore.saveSnapshot(snapshot)
         NotificationCenter.default.post(name: .teachingStudentsDidChange, object: nil)
