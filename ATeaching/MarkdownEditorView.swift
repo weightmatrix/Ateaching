@@ -26,11 +26,12 @@ enum MarkdownRenderMode: String, CaseIterable, Identifiable {
     case instant = "Markdown旧管道"
     case source = "源码模式"
     case web = "Web渲染"
+    case immersive = "沉浸编辑"
 
     var id: String { rawValue }
 
     static var visibleCases: [MarkdownRenderMode] {
-        [.dual, .textKit2Plain, .source, .web]
+        [.dual, .textKit2Plain, .source, .web, .immersive]
     }
 }
 
@@ -927,6 +928,22 @@ struct MarkdownEditorView: View {
                         activeSearchRange: activeSearchRange,
                         commitBridge: textKit2CommitBridge
                     )
+                case .immersive:
+                    #if os(macOS)
+                    let epoch = viewportBridge.modeEpoch
+                    ImmersiveMarkdownEditor(
+                        source: $markdownSource, targetOffset: $targetUTF16Offset, style: documentStyle,
+                        activeSearchRange: activeSearchRange, commitBridge: textKit2CommitBridge,
+                        directory: fileURL.deletingLastPathComponent(), initialLine: viewportBridge.sourceLine ?? 0,
+                        onScroll: { viewportBridge.publish(source: .web, sourceLine: $0, epoch: epoch) }
+                    )
+                    #else
+                    ImmersiveMarkdownEditor(
+                        source: $markdownSource, targetOffset: $targetUTF16Offset, style: documentStyle,
+                        activeSearchRange: activeSearchRange, commitBridge: textKit2CommitBridge,
+                        directory: fileURL.deletingLastPathComponent(), initialLine: 0, onScroll: { _ in }
+                    )
+                    #endif
                 case .web:
                     MarkdownWebRenderModeView(
                         markdownText: markdownText,

@@ -1,0 +1,53 @@
+:root { color-scheme: light; --paper: #fff; --ink: #222; --muted: #697078; --line: #d5d9df; --shade: #eef1f5; }
+:root.dark { color-scheme: dark; --paper: #1e1e1e; --ink: #eee; --muted: #a6aeb7; --line: #51565c; --shade: #30343a; }
+html, body, main, .cm-editor { height: 100%; margin: 0; }
+body { background: var(--paper); color: var(--ink); }
+.cm-editor .cm-scroller { font-family: var(--body-font, monospace); font-size: var(--body-size, 15px); line-height: 1.62; }
+.cm-editor .cm-content { padding: 12px 0 3rem; color: var(--body-color, var(--ink)); caret-color: var(--ink); }
+.cm-editor .cm-line { padding-inline: 12px; }
+.cm-editor.cm-focused { outline: none; }
+.cm-editor .cm-gutters { background: var(--paper); color: var(--muted); border-color: var(--line); }
+.cm-editor .cm-activeLine, .cm-editor .cm-activeLineGutter { background: transparent; }
+.cm-editor .cm-selectionBackground { background: #759ae255 !important; }
+.cm-editor .cm-cursor { border-color: var(--ink); }
+.cm-editor .md-heading { font-weight: 650; }
+.cm-editor .md-h1 { font-family: var(--h1-font, inherit); font-size: var(--h1-size, inherit); color: var(--h1-color, inherit); padding-inline-start: calc(12px + var(--indent, 0px) * 0); }
+.cm-editor .md-h2 { font-family: var(--h2-font, inherit); font-size: var(--h2-size, inherit); color: var(--h2-color, inherit); padding-inline-start: calc(12px + var(--indent, 0px) * 1); }
+.cm-editor .md-h3 { font-family: var(--h3-font, inherit); font-size: var(--h3-size, inherit); color: var(--h3-color, inherit); padding-inline-start: calc(12px + var(--indent, 0px) * 2); }
+.cm-editor .md-h4 { font-family: var(--h4-font, inherit); font-size: var(--h4-size, inherit); color: var(--h4-color, inherit); padding-inline-start: calc(12px + var(--indent, 0px) * 3); }
+.cm-editor .md-h5 { font-family: var(--h5-font, inherit); font-size: var(--h5-size, inherit); color: var(--h5-color, inherit); padding-inline-start: calc(12px + var(--indent, 0px) * 4); }
+.cm-editor .md-h6 { font-family: var(--h6-font, inherit); font-size: var(--h6-size, inherit); color: var(--h6-color, inherit); padding-inline-start: calc(12px + var(--indent, 0px) * 5); }
+.md-emphasis { font-style: italic; }
+.md-strong { font-weight: 700; }
+.md-strike { text-decoration: line-through; }
+.md-code { font-family: monospace; background: var(--shade); border-radius: 4px; }
+.md-link { color: #3979cd; text-decoration: underline; }
+.cm-editor .md-quote { color: var(--comment-color, var(--muted)); font-family: var(--comment-font, inherit); font-size: var(--comment-size, inherit); border-inline-start: 2px solid var(--line); }
+.cm-editor .md-rule, .cm-editor .md-setext-rule { border-bottom: 1px solid var(--line); }
+.cm-editor .md-table-header { background: var(--shade); font-weight: 650; }
+.cm-editor .md-table-row { background: color-mix(in srgb, var(--paper), var(--shade) 35%); }
+.md-table-cell { display: inline-block; vertical-align: top; width: 16ch; padding: .15em .6em; border-inline-end: 1px solid var(--line); overflow-wrap: anywhere; }
+.cm-editor .md-formula-closed { font-size: 1px; line-height: 1px; }
+.formula { display: inline-block; padding-inline: .15em; }
+.formula .katex-display { margin: .25em 0; }
+.native-search { background: #ffd65a88; }
+
+.md-image { max-width: 100%; max-height: 32rem; vertical-align: middle; }
+
+.md-highlight { background: #f2cb6366; border-radius: 2px; }
+.md-underline { text-decoration: underline; }
+.md-footnote { vertical-align: super; font-size: .8em; color: var(--muted); }
+
+.md-align-left { text-align: left; }
+.md-align-center { text-align: center; }
+.md-align-right { text-align: right; }
+.md-empty-cell { min-height: 1em; }
+.cm-editor .md-table-rule { font-size: 1px; line-height: 1px; border-top: 1px solid var(--line); }
+
+.formula-active { margin-inline-start: .5em; border-inline-start: 1px solid var(--line); padding-inline-start: .55em; }
+
+.md-diagram { display: inline-block; max-width: 100%; white-space: pre-wrap; }
+.md-diagram svg { display: block; max-width: 100%; height: auto; }
+
+.cm-editor .md-table-header, .cm-editor .md-table-row { white-space: pre; }
+.md-table-cell { box-sizing: border-box; }

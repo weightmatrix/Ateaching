@@ -1,3 +1,11 @@
+## 普通 Markdown 沉浸编辑（1.2611300032 / 1029）
+
+普通 Markdown 的沉浸编辑模式使用随应用打包的 CodeMirror 6、Lezer 和 KaTeX。原文留在编辑器状态中，标记显隐、表格列和公式使用可视区域内的装饰。Mermaid 图在首次进入视口时调用应用已有的离线资源。WebKit 将 UTF-16 编辑增量交给 Swift，保存沿用 Markdown 编辑页原有流程。图片通过专用 URL scheme 读取文档目录内的本地位图。
+
+维护前端资源时，在 `Tools/ImmersiveMarkdown` 运行 `npm ci` 和 `npm run build`。提交生成的资源和第三方许可文本，应用运行时无需 Node.js。
+
+用 `swiftc Tools/ImmersiveMarkdown/Smoke.swift -o /tmp/ateaching-immersive-smoke` 编译 WebKit 冒烟工具，再提供资源页及 Mermaid 脚本路径运行。
+
 ## 学生设置配色与布局（1.2611292254 / 1028）
 
 学生设置使用分组表单，并接入排课预制色、自动选色与自定义颜色。联动学生使用排课颜色作为初值，保存时同步颜色。教师表单不编辑剩余课时。

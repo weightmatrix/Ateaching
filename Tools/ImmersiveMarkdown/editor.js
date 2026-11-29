@@ -1,0 +1,511 @@
+import {EditorView, Decoration, ViewPlugin, WidgetType, keymap} from "@codemirror/view"
+import {EditorState, StateEffect, StateField, Transaction} from "@codemirror/state"
+import {foldService, foldKeymap, foldedRanges, unfoldEffect, syntaxTree} from "@codemirror/language"
+import {markdown} from "@codemirror/lang-markdown"
+import {GFM} from "@lezer/markdown"
+import {basicSetup} from "codemirror"
+import katex from "katex"
+import "katex/dist/katex.min.css"
+import "./editor.css"
+
+const formula = {
+  defineNodes: ["InlineFormula", {name: "DisplayFormula", block: true}],
+  parseInline: [{
+    name: "InlineFormula",
+    before: "Escape",
+    parse(cx, next, pos) {
+      if (next !== 36 && next !== 92) return -1
+      const char = String.fromCharCode(next)
+      const rest = cx.slice(pos, Math.min(cx.end, pos + 8192))
+      const match = char === "$"
+        ? /^(\$\$?)(?!\s|\$)((?:\\.|[^$\n])+?)\1(?!\$)/.exec(rest)
+        : char === "\\" ? /^(?:\\\((.+?)\\\)|\\\[(.+?)\\\])/.exec(rest) : null
+      return match ? cx.addElement(cx.elt("InlineFormula", pos, pos + match[0].length)) : -1
+    }
+  }],
+  parseBlock: [{
+    name: "DisplayFormula",
+    before: "FencedCode",
+    parse(cx, line) {
+      const open = line.text.slice(line.pos).trim()
+      if (open !== "$$" && open !== "\\[") return false
+      const close = open === "$$" ? "$$" : "\\]"
+      const from = cx.lineStart + line.pos
+      let to = from + open.length
+      while (cx.nextLine()) {
+        to = cx.lineStart + line.text.length
+        if (line.text.slice(line.pos).trim() === close) {
+          cx.nextLine()
+          break
+        }
+      }
+      cx.addElement(cx.elt("DisplayFormula", from, to))
+      return true
+    }
+  }]
+}
+
+const teachingInline = {
+  defineNodes: ["Highlight", "Underline", "InlineHTMLStrong", "InlineHTMLEmphasis", "InlineHTMLCode", "InlineHTMLStrike", "WikiLink", "FootnoteReference", "TeachingMark", "TeachingImage"],
+  parseInline: [{
+    name: "TeachingInline",
+    before: "HTMLTag",
+    parse(cx, next, pos) {
+      if (next !== 60 && next !== 61 && next !== 91) return -1
+      const rest = cx.slice(pos, Math.min(cx.end, pos + 4096))
+      if (next === 60) {
+        const image = /^<img\b[^<>]+>/i.exec(rest)
+        if (image) return cx.addElement(cx.elt("TeachingImage", pos, pos + image[0].length))
+      }
+      const match = next === 61 ? /^(==)([^=\n]+)(==)/.exec(rest)
+        : next === 91 ? /^(\[\[)([^\]\n]+)(\]\])/.exec(rest) ?? /^(\[\^)([^\]\n]+)(\])(?!:)/.exec(rest)
+        : /^(<(u|mark|b|strong|i|em|code|s|del)>)([^<>\n]+)(<\/\2>)/i.exec(rest)
+      if (!match) return -1
+      const names = {u: "Underline", mark: "Highlight", b: "InlineHTMLStrong", strong: "InlineHTMLStrong",
+        i: "InlineHTMLEmphasis", em: "InlineHTMLEmphasis", code: "InlineHTMLCode", s: "InlineHTMLStrike", del: "InlineHTMLStrike"}
+      const name = next === 61 ? "Highlight" : next === 60 ? names[match[2].toLowerCase()]
+        : match[1] === "[[" ? "WikiLink" : "FootnoteReference"
+      const end = pos + match[0].length
+      return cx.addElement(cx.elt(name, pos, end, [
+        cx.elt("TeachingMark", pos, pos + match[1].length),
+        cx.elt("TeachingMark", end - match.at(-1).length, end)
+      ]))
+    }
+  }]
+}
+
+const updateSearch = StateEffect.define()
+const nativeSearch = StateField.define({
+  create: () => Decoration.none,
+  update(value, tr) {
+    let result = value.map(tr.changes)
+    for (const effect of tr.effects) if (effect.is(updateSearch)) {
+      const [from, to] = effect.value
+      result = from >= 0 && to > from && to <= tr.newDoc.length
+        ? Decoration.set([Decoration.mark({class: "native-search"}).range(from, to)]) : Decoration.none
+    }
+    return result
+  },
+  provide: field => EditorView.decorations.from(field)
+})
+
+const formulaCache = new Map()
+
+class FormulaWidget extends WidgetType {
+  constructor(source, isPreview = false) { super(); this.source = source; this.isPreview = isPreview }
+  eq(other) { return this.source === other.source && this.isPreview === other.isPreview }
+  toDOM(view) {
+    const dom = document.createElement("span")
+    dom.className = this.isPreview ? "formula formula-active" : "formula"
+    const source = this.source.trim()
+    const edge = source.startsWith("$$") || source.startsWith("\\") ? 2 : 1
+    if (source.length <= 8192) {
+      try {
+        let html = formulaCache.get(source)
+        if (!html) {
+          html = katex.renderToString(source.slice(edge, -edge).trim(), {
+            displayMode: source.startsWith("$$") || source.startsWith("\\["),
+            throwOnError: true, trust: false, maxExpand: 300, maxSize: 20
+          })
+          if (formulaCache.size >= 128) formulaCache.delete(formulaCache.keys().next().value)
+          formulaCache.set(source, html)
+        }
+        dom.innerHTML = html
+        dom.title = source
+        if (!this.isPreview) dom.addEventListener("pointerdown", event => {
+          if (event.button !== 0 || event.shiftKey) return
+          const from = view.posAtDOM(dom)
+          if (view.state.sliceDoc(from, from + this.source.length) !== this.source) return
+          event.preventDefault()
+          view.focus()
+          view.dispatch({selection: {anchor: from + edge}})
+        })
+        return dom
+      } catch {}
+    }
+    dom.textContent = source
+    return dom
+  }
+  ignoreEvent() { return false }
+}
+
+let diagramURL
+let diagramLibrary
+let diagramID = 0
+function loadDiagrams() {
+  if (!diagramLibrary) diagramLibrary = new Promise((resolve, reject) => {
+    if (!diagramURL) { reject(new Error("Missing diagram resource")); return }
+    const script = document.createElement("script")
+    script.src = diagramURL
+    script.onload = () => {
+      if (!window.mermaid) { reject(new Error("Missing diagram renderer")); return }
+      window.mermaid.initialize({startOnLoad: false, securityLevel: "strict", suppressErrorRendering: true})
+      resolve(window.mermaid)
+    }
+    script.onerror = reject
+    document.head.append(script)
+  })
+  return diagramLibrary
+}
+
+class DiagramWidget extends WidgetType {
+  constructor(source) { super(); this.source = source }
+  eq(other) { return this.source === other.source }
+  toDOM() {
+    const dom = document.createElement("span")
+    dom.className = "md-diagram"
+    dom.textContent = "Mermaid"
+    loadDiagrams().then(renderer => {
+      if (!dom.isConnected) return null
+      return renderer.render("immersive-diagram-" + ++diagramID, this.source)
+    }).then(result => {
+      if (result && dom.isConnected) dom.innerHTML = result.svg
+    }).catch(() => { dom.textContent = this.source })
+    return dom
+  }
+  ignoreEvent() { return false }
+}
+
+class ImageWidget extends WidgetType {
+  constructor(src, alt, width) { super(); this.src = src; this.alt = alt; this.width = width }
+  eq(other) { return this.src === other.src && this.alt === other.alt && this.width === other.width }
+  toDOM() {
+    const image = document.createElement("img")
+    image.className = "md-image"
+    image.alt = this.alt
+    image.draggable = false
+    if (this.width) image.width = this.width
+    image.src = "ateaching-md-image://relative/?path=" + encodeURIComponent(this.src)
+    return image
+  }
+  ignoreEvent() { return false }
+}
+
+class TaskWidget extends WidgetType {
+  constructor(checked) { super(); this.checked = checked }
+  eq(other) { return this.checked === other.checked }
+  toDOM(view) {
+    const box = document.createElement("input")
+    box.type = "checkbox"
+    box.checked = this.checked
+    box.setAttribute("aria-label", "切换任务完成状态")
+    box.addEventListener("change", () => {
+      const from = view.posAtDOM(box)
+      if (!/^\[[xX ]\]$/.test(view.state.sliceDoc(from, from + 3))) {
+        box.checked = this.checked
+        return
+      }
+      view.dispatch({changes: {from: from + 1, to: from + 2, insert: box.checked ? "x" : " "}})
+    })
+    return box
+  }
+}
+
+class EmptyCellWidget extends WidgetType {
+  toDOM() {
+    const span = document.createElement("span")
+    span.className = "md-table-cell md-empty-cell"
+    span.setAttribute("aria-hidden", "true")
+    return span
+  }
+}
+
+const emptyCell = Decoration.widget({widget: new EmptyCellWidget(), side: -1})
+const hidden = Decoration.replace({})
+const markers = new Set(["HeaderMark", "EmphasisMark", "StrikethroughMark", "CodeMark", "LinkMark", "QuoteMark", "TeachingMark"])
+const spanStyles = {
+  Emphasis: "md-emphasis", StrongEmphasis: "md-strong", Strikethrough: "md-strike",
+  InlineCode: "md-code", Link: "md-link", Autolink: "md-link", URL: "md-link",
+  CodeText: "md-code", TaskMarker: "md-task", Highlight: "md-highlight", Underline: "md-underline",
+  InlineHTMLStrong: "md-strong", InlineHTMLEmphasis: "md-emphasis", InlineHTMLCode: "md-code",
+  InlineHTMLStrike: "md-strike", WikiLink: "md-link", FootnoteReference: "md-footnote"
+}
+const headingLevel = name => /^(?:ATX|Setext)Heading([1-6])$/.exec(name)?.[1] * 1 || 0
+
+const preview = ViewPlugin.fromClass(class {
+  constructor(view) { this.decorations = this.compute(view) }
+  update(update) {
+    if (update.docChanged || update.selectionSet || update.viewportChanged ||
+        syntaxTree(update.startState) !== syntaxTree(update.state) ||
+        update.view.composing !== this.composing) {
+      this.decorations = this.compute(update.view)
+    }
+  }
+  compute(view) {
+    this.composing = view.composing
+    const {state} = view
+    const activeLines = state.selection.ranges.map(range => {
+      const first = state.doc.lineAt(range.from)
+      const last = state.doc.lineAt(range.to)
+      return {from: first.from, to: last.to}
+    })
+    const editing = (from, to) => activeLines.some(line => from <= line.to && to >= line.from)
+    const result = []
+    const seen = new Set()
+    const tableAlignments = new Map()
+    const decorateRow = (row, from, to) => {
+      const table = row.parent
+      if (!table) return
+      if (!tableAlignments.has(table.from)) {
+        const rule = table.getChild("TableDelimiter")
+        const separators = rule && state.sliceDoc(rule.from, rule.to).trim().replace(/^\||\|$/g, "").split("|")
+        tableAlignments.set(table.from, (separators || []).map(raw => {
+          const column = raw.trim()
+          return column.endsWith(":") ? column.startsWith(":") ? "center" : "right" : "left"
+        }))
+      }
+      const alignment = tableAlignments.get(table.from)
+      const text = state.sliceDoc(from, to)
+      const pipes = row.getChildren("TableDelimiter").map(pipe => pipe.from)
+      if (!text.startsWith("|")) pipes.unshift(from - 1)
+      if (!text.endsWith("|")) pipes.push(to)
+      const cells = row.getChildren("TableCell")
+      let cellIndex = 0
+      for (let column = 0; column < Math.max(pipes.length - 1, alignment.length); column++) {
+        const start = pipes[column] === undefined ? to : pipes[column] + 1
+        const end = pipes[column + 1] ?? to
+        const cell = cells[cellIndex]
+        if (cell && cell.from >= start && cell.to <= end) {
+          const className = "md-table-cell md-align-" + (alignment[column] || "left")
+          result.push(Decoration.mark({class: className}).range(cell.from, cell.to))
+          cellIndex++
+        } else {
+          result.push(emptyCell.range(end))
+        }
+      }
+    }
+    const lineClass = (from, name) => {
+      const line = state.doc.lineAt(from)
+      const id = line.from + name
+      if (!seen.has(id)) {
+        seen.add(id)
+        result.push(Decoration.line({class: name}).range(line.from))
+      }
+    }
+    for (const visible of view.visibleRanges) syntaxTree(state).iterate({
+      from: visible.from, to: visible.to,
+      enter: node => {
+        const {from, to, name} = node
+        const level = headingLevel(name)
+        if (level) {
+          lineClass(from, "md-heading md-h" + level)
+          if (name.startsWith("Setext") && state.doc.lineAt(from).number !== state.doc.lineAt(to).number)
+            lineClass(to, editing(from, to) ? "md-source-marker" : "md-setext-rule")
+        }
+        if (name === "QuoteMark") lineClass(from, "md-quote")
+        if (name === "TableHeader" || name === "TableRow") {
+          lineClass(from, name === "TableHeader" ? "md-table-header" : "md-table-row")
+          if (!editing(from, to)) decorateRow(node.node, from, to)
+        }
+        if (name === "TableDelimiter" && !editing(from, to)) {
+          if (node.node.parent?.name === "Table") lineClass(from, "md-table-rule")
+          result.push(hidden.range(from, to))
+        }
+        if (!editing(from, to) && from >= visible.from && to <= visible.to) {
+          if (name === "Image" || name === "TeachingImage" || name === "HTMLBlock") {
+            const url = node.node.getChild("URL")
+            const raw = state.sliceDoc(from, to)
+            const attribute = name === "Image" ? null : /^<img\b[^<>]*?\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)')[^<>]*>\s*$/i.exec(raw)
+            const source = url ? state.sliceDoc(url.from, url.to).replace(/^<|>$/g, "") : attribute && (attribute[1] ?? attribute[2])
+            if (source && !/^(?:[a-z][a-z0-9+.-]*:|[\/])/i.test(source) && !raw.includes("\n")) {
+              const alt = name === "Image" ? state.sliceDoc(from + 2, node.node.getChildren("LinkMark")[1]?.from ?? to) : "课件图片"
+              const width = attribute ? Math.min(2000, Number(/\bwidth\s*=\s*["']?(\d+)/i.exec(raw)?.[1]) || 0) : 0
+              result.push(Decoration.replace({widget: new ImageWidget(source, alt, width)}).range(from, to))
+              return false
+            }
+          }
+          if (name === "TaskMarker") {
+            result.push(Decoration.replace({widget: new TaskWidget(/x/i.test(state.sliceDoc(from, to)))}).range(from, to))
+            return false
+          }
+        }
+        if (name === "InlineFormula" && from >= visible.from && to <= visible.to) {
+          const active = editing(from, to)
+          const widget = new FormulaWidget(state.sliceDoc(from, to), active)
+          if (active) {
+            if (!view.composing) result.push(Decoration.widget({widget, side: 1}).range(to))
+          } else {
+            result.push(Decoration.replace({widget}).range(from, to))
+          }
+          return false
+        }
+        if (name === "FencedCode" && !editing(from, to) && to - from <= 8192 && diagramURL) {
+          const info = node.node.getChild("CodeInfo")
+          const text = node.node.getChild("CodeText")
+          const fences = node.node.getChildren("CodeMark")
+          if (info && text && fences.length === 2 && state.sliceDoc(info.from, info.to).trim() === "mermaid") {
+            const first = state.doc.lineAt(from), last = state.doc.lineAt(to)
+            for (let number = Math.max(first.number, state.doc.lineAt(visible.from).number);
+                 number <= Math.min(last.number, state.doc.lineAt(visible.to).number); number++) {
+              const line = state.doc.line(number)
+              if (number === first.number) {
+                const widget = new DiagramWidget(state.sliceDoc(text.from, text.to))
+                result.push(Decoration.replace({widget}).range(from, line.to))
+              } else {
+                lineClass(line.from, "md-formula-closed")
+                if (line.length) result.push(hidden.range(line.from, line.to))
+              }
+            }
+            return false
+          }
+        }
+        if (name === "DisplayFormula") {
+          const first = state.doc.lineAt(from), last = state.doc.lineAt(to)
+          if (!editing(from, to) && to - from <= 8192 && /(?:\$\$|\\\])\s*$/.test(state.sliceDoc(first.to, to))) {
+            for (let n = Math.max(first.number, state.doc.lineAt(visible.from).number);
+                 n <= Math.min(last.number, state.doc.lineAt(visible.to).number); n++) {
+              const line = state.doc.line(n)
+              if (n === first.number) {
+                const widget = new FormulaWidget(state.sliceDoc(from, to))
+                result.push(Decoration.replace({widget}).range(from, line.to))
+              } else {
+                lineClass(line.from, "md-formula-closed")
+                if (line.length) result.push(hidden.range(line.from, line.to))
+              }
+            }
+            return false
+          }
+          if (!view.composing && editing(from, to) && to <= visible.to && to - from <= 8192) {
+            const source = state.sliceDoc(from, to)
+            if (/(?:\$\$|\\\])\s*$/.test(state.sliceDoc(first.to, to))) {
+              const widget = new FormulaWidget(source, true)
+              result.push(Decoration.widget({widget, side: 1}).range(to))
+            }
+          }
+          lineClass(from, "md-source-marker")
+        }
+        if (name === "HorizontalRule" && !editing(from, to)) {
+          lineClass(from, "md-rule")
+          result.push(hidden.range(from, to))
+          return false
+        }
+        const style = spanStyles[name]
+        if (style && from < to) result.push(Decoration.mark({class: style}).range(from, to))
+        if (from >= visible.from && to <= visible.to && from < to && !editing(from, to)) {
+          const parent = node.node.parent?.name
+          if (markers.has(name) ||
+              (parent === "Link" && (name === "URL" || name === "LinkTitle" || name === "LinkLabel")) ||
+              (name === "CodeInfo" && parent === "FencedCode")) {
+            let end = to
+            if (name === "HeaderMark" || name === "QuoteMark")
+              while (state.sliceDoc(end, end + 1) === " ") end++
+            result.push(hidden.range(from, end))
+          }
+        }
+      }
+    })
+    return Decoration.set(result, true)
+  }
+}, {decorations: plugin => plugin.decorations})
+
+const headingsFold = foldService.of((state, from, to) => {
+  const tree = syntaxTree(state)
+  let node = tree.resolveInner(from, 1)
+  while (node.parent && !headingLevel(node.name)) node = node.parent
+  const level = headingLevel(node.name)
+  if (!level || state.doc.lineAt(node.from).from !== from) return null
+  let end = tree.length
+  for (let sibling = node.nextSibling; sibling; sibling = sibling.nextSibling) {
+    const nextLevel = headingLevel(sibling.name)
+    if (nextLevel && nextLevel <= level) {
+      end = Math.max(to, state.doc.lineAt(sibling.from).from - 1)
+      break
+    }
+  }
+  return end > to ? {from: to, to: end} : null
+})
+
+const followLink = EditorView.domEventHandlers({
+  click(event, view) {
+    if (event.button !== 0 || (!event.metaKey && !event.ctrlKey)) return false
+    const pos = view.posAtCoords({x: event.clientX, y: event.clientY})
+    if (pos == null) return false
+    const tree = syntaxTree(view.state)
+    let link = tree.resolveInner(pos, 1)
+    while (link.parent && !["Link", "Autolink", "URL"].includes(link.name)) link = link.parent
+    const target = link.name === "URL" ? link : link.getChild("URL")
+    if (!target) return false
+    const url = view.state.sliceDoc(target.from, target.to).replace(/^<|>$/g, "")
+    if (!/^https?:\/\//i.test(url)) return false
+    send({kind: "link", epoch, url})
+    return true
+  }
+})
+
+const host = window.webkit?.messageHandlers?.immersive
+const send = payload => host?.postMessage(payload)
+const remote = Transaction.remote
+let editor
+let epoch = 0
+let lastScrollLine
+let scrollFrame
+function scheduleScroll() {
+  if (!scrollFrame) scrollFrame = requestAnimationFrame(() => {
+    scrollFrame = undefined
+    sendScroll()
+  })
+}
+function sendScroll() {
+  if (!editor) return
+  const top = editor.lineBlockAtHeight(Math.max(0, editor.scrollDOM.scrollTop - editor.documentPadding.top))
+  const line = editor.state.doc.lineAt(top.from).number - 1
+  if (line === lastScrollLine) return
+  lastScrollLine = line
+  send({kind: "scroll", epoch, line})
+}
+
+window.immersive = {
+  open(text, nextEpoch, line, bundledDiagramURL) {
+    diagramURL = bundledDiagramURL
+    epoch = nextEpoch
+    lastScrollLine = undefined
+    editor?.destroy()
+    editor = new EditorView({
+      doc: text,
+      parent: document.querySelector("main"),
+      extensions: [
+        EditorState.lineSeparator.of("\n"),
+        basicSetup, markdown({extensions: [GFM, formula, teachingInline]}),
+        EditorView.lineWrapping, headingsFold, keymap.of(foldKeymap),
+        nativeSearch, preview, followLink,
+        EditorView.domEventObservers({scroll: scheduleScroll}),
+        EditorView.contentAttributes.of({"aria-label": "Markdown 沉浸编辑", spellcheck: "false"}),
+        EditorView.updateListener.of(update => {
+          if (update.docChanged && !update.transactions.some(tr => tr.annotation(remote))) {
+            const changes = []
+            update.changes.iterChanges((from, to, _a, _b, insert) => changes.push([from, to, insert.toString()]))
+            send({kind: "edit", epoch, changes})
+          }
+          if (update.viewportChanged) scheduleScroll()
+        })
+      ]
+    })
+    if (line > 0) {
+      const anchor = editor.state.doc.line(Math.min(line + 1, editor.state.doc.lines)).from
+      editor.dispatch({effects: EditorView.scrollIntoView(anchor, {y: "start"})})
+    }
+    sendScroll()
+  },
+  style(properties, dark) {
+    document.documentElement.classList.toggle("dark", dark)
+    const css = document.documentElement.style
+    for (let i = css.length - 1; i >= 0; i--) {
+      const key = css.item(i)
+      if (key.startsWith("--")) css.removeProperty(key)
+    }
+    for (const [key, value] of Object.entries(properties))
+      document.documentElement.style.setProperty(key, value)
+  },
+  reveal(offset, start, end) {
+    if (!editor) return
+    const anchor = Math.min(Math.max(0, offset), editor.state.doc.length)
+    const effects = [updateSearch.of([start, end]), EditorView.scrollIntoView(anchor, {y: "center"})]
+    foldedRanges(editor.state).between(anchor, anchor, (from, to) => effects.push(unfoldEffect.of({from, to})))
+    editor.dispatch({
+      selection: {anchor},
+      effects
+    })
+  },
+  highlight(from, to) { editor?.dispatch({effects: updateSearch.of([from, to])}) }
+}
+send({kind: "ready"})
