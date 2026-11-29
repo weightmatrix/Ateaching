@@ -16,7 +16,9 @@ struct TeachingHomeView: View {
 
     @State private var statusMessage = ""
     @State private var scheduleRoster: TeachingScheduleRoster?
+    @Environment(\.scenePhase) private var scenePhase
     @State private var scheduleSyncRunning = false
+    @State private var scheduleSyncRequested = false
     @AppStorage(TeachingReflectionTrackingPreference.key) private var isReflectionTrackingEnabled = false
     @AppStorage("teaching.reflectionTasks") private var reflectionTaskData = Data()
     @State private var students: [TeachingStudentItem] = []
@@ -73,7 +75,8 @@ struct TeachingHomeView: View {
             didLoadStudents = true
             loadStudentsFromSettings()
         }
-        .task {
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
             while !Task.isCancelled {
                 await syncScheduleRoster()
                 do { try await Task.sleep(for: .seconds(30)) }
@@ -97,6 +100,9 @@ struct TeachingHomeView: View {
             }
         }
         .onChange(of: selectedCourseStudent?.id) { _, currentID in
+            if currentID == nil { Task { await syncScheduleRoster() } }
+        }
+        .onChange(of: editingProfileStudent?.id) { _, currentID in
             if currentID == nil { Task { await syncScheduleRoster() } }
         }
         .onChange(of: students) { _, _ in
@@ -573,22 +579,35 @@ struct TeachingHomeView: View {
     }
 
     private func syncScheduleRoster() async {
+        guard scenePhase == .active else { return }
+        scheduleSyncRequested = true
         guard !scheduleSyncRunning else { return }
-        guard let connection = TeachingScheduleConnection.load() else {
-            scheduleRoster = nil
-            return
-        }
         scheduleSyncRunning = true
-        defer { scheduleSyncRunning = false }
-        do {
-            let roster = try await connection.roster()
-            guard !Task.isCancelled, TeachingScheduleConnection.load()?.code == connection.code else { return }
-            scheduleRoster = roster
-            guard selectedCourseStudent == nil, !showAddStudentSheet, !isRunningStudentBackup else { return }
-            try await TeachingScheduleStudentSync.pull(roster)
-        } catch {
-            if !Task.isCancelled, scheduleRoster != nil {
-                statusMessage = "排课联动：\(error.localizedDescription)"
+        defer {
+            scheduleSyncRunning = false
+            if scheduleSyncRequested, scenePhase == .active {
+                Task { await syncScheduleRoster() }
+            }
+        }
+        while scheduleSyncRequested, !Task.isCancelled, scenePhase == .active {
+            scheduleSyncRequested = false
+            guard let connection = TeachingScheduleConnection.load() else {
+                scheduleRoster = nil
+                return
+            }
+            do {
+                let roster = try await connection.roster()
+                guard !Task.isCancelled, scenePhase == .active,
+                      TeachingScheduleConnection.load()?.code == connection.code else { return }
+                scheduleRoster = roster
+                guard selectedCourseStudent == nil, editingProfileStudent == nil,
+                      !showAddStudentSheet, !isRunningStudentBackup else { continue }
+                try await TeachingScheduleStudentSync.pull(roster)
+                if statusMessage.hasPrefix("排课联动：") { statusMessage = "" }
+            } catch {
+                if !Task.isCancelled, scheduleRoster != nil {
+                    statusMessage = "排课联动：\(error.localizedDescription)"
+                }
             }
         }
     }

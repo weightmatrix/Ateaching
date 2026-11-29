@@ -162,7 +162,8 @@ enum TeachingScheduleStudentSync {
             }
             try await TeachingStudentRenameService.renameStudent(
                 studentID: target.id, from: target.name, to: cleanName,
-                scheduleIdentity: .init(studentID: remote.id, teacherID: teacherID, color: remote.color)
+                scheduleIdentity: .init(studentID: remote.id, teacherID: teacherID, color: remote.color),
+                requireUnchangedName: true
             )
             try applyRemoteProfile(remote, localID: remote.id)
             NotificationCenter.default.post(name: .teachingStudentsDidChange, object: nil)
