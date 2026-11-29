@@ -1,5 +1,6 @@
 import SwiftUI
 import Combine
+import OSLog
 #if os(macOS)
 import AppKit
 #else
@@ -8,6 +9,12 @@ import UIKit
 
 @MainActor
 final class TeachingCloudSyncStatus: NSObject, ObservableObject {
+    private static let scanLogger = Logger(subsystem: "Han.ATeaching", category: "CloudSync.Scan")
+
+    enum CheckSource: String {
+        case manual, startup, foreground, timer, initialGather, metadataUpdate
+    }
+
     static let shared = TeachingCloudSyncStatus()
     @Published private(set) var message = "尚未检查 iCloud"
     @Published private(set) var checkedAt: Date?
@@ -30,16 +37,16 @@ final class TeachingCloudSyncStatus: NSObject, ObservableObject {
         let event = UIApplication.willEnterForegroundNotification
         #endif
         foregroundObserver = NotificationCenter.default.addObserver(forName: event, object: nil, queue: .main) { _ in
-            Task { @MainActor in TeachingCloudSyncStatus.shared.check() }
+            Task { @MainActor in TeachingCloudSyncStatus.shared.check(source: .foreground) }
         }
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { _ in
             Task { @MainActor in
                 let status = TeachingCloudSyncStatus.shared
-                status.check()
+                status.check(source: .timer)
                 status.retryPending()
             }
         }
-        check()
+        check(source: .startup)
         retryPending()
     }
 
@@ -52,7 +59,7 @@ final class TeachingCloudSyncStatus: NSObject, ObservableObject {
         }
     }
 
-    func check() {
+    func check(source: CheckSource = .manual) {
         guard !isChecking else { return }
         isChecking = true
         requestedDownloads.removeAll()
@@ -71,7 +78,7 @@ final class TeachingCloudSyncStatus: NSObject, ObservableObject {
                     NotificationCenter.default.addObserver(self, selector: #selector(updated), name: .NSMetadataQueryDidUpdate, object: q)
                     query = q
                     guard q.start() else { query = nil; throw TeachingCloudFileAccess.AccessError.coordination }
-                } else { inspect(requestDownload: true) }
+                } else { inspect(requestDownload: true, source: source) }
                 timeout?.cancel()
                 timeout = Task {
                     try? await Task.sleep(for: .seconds(15))
@@ -88,7 +95,10 @@ final class TeachingCloudSyncStatus: NSObject, ObservableObject {
         }
     }
 
-    @objc private func updated(_ notification: Notification) { inspect(requestDownload: isChecking) }
+    @objc private func updated(_ notification: Notification) {
+        let source: CheckSource = notification.name == .NSMetadataQueryDidFinishGathering ? .initialGather : .metadataUpdate
+        inspect(requestDownload: isChecking, source: source)
+    }
 
     private func refreshLatest(_ url: URL) {
         guard resolvingPaths.insert(url.path).inserted else { return }
@@ -104,38 +114,70 @@ final class TeachingCloudSyncStatus: NSObject, ObservableObject {
         }
     }
 
-    private func inspect(requestDownload: Bool) {
+    private func inspect(requestDownload: Bool, source: CheckSource) {
         guard let query else { return }
-        query.disableUpdates()
-        defer { query.enableUpdates() }
+        let started = DispatchTime.now().uptimeNanoseconds
+        var elapsedByStep: [String: UInt64] = [:]
+        var slowest = (step: "", nanoseconds: UInt64(0), item: 0)
+        var itemNumber = 0
+
+        func measure<T>(_ step: String, _ work: () throws -> T) rethrows -> T {
+            let began = DispatchTime.now().uptimeNanoseconds
+            defer {
+                let elapsed = DispatchTime.now().uptimeNanoseconds - began
+                elapsedByStep[step, default: 0] += elapsed
+                if elapsed > slowest.nanoseconds { slowest = (step, elapsed, itemNumber) }
+            }
+            return try work()
+        }
+
+        func attribute(_ key: String, of item: NSMetadataItem) -> Any? {
+            measure(key) { item.value(forAttribute: key) }
+        }
+
+        var resultCount = 0
+        measure("disableUpdates") { query.disableUpdates() }
+        defer {
+            itemNumber = 0
+            measure("enableUpdates") { query.enableUpdates() }
+            let elapsedMs = (DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
+            if elapsedMs >= 200 {
+                let stepTotals = elapsedByStep.sorted { $0.value > $1.value }.map { "\($0.key)=\($0.value / 1_000_000)" }.joined(separator: " ")
+                Self.scanLogger.notice("slow scan source=\(source.rawValue, privacy: .public) total_ms=\(elapsedMs, privacy: .public) items=\(resultCount, privacy: .public) slowest_step=\(slowest.step, privacy: .public) slowest_ms=\(slowest.nanoseconds / 1_000_000, privacy: .public) slowest_item=\(slowest.item, privacy: .public) step_totals_ms=\(stepTotals, privacy: .public)")
+            }
+        }
         var pending = 0, uploading = 0, uploaded = 0, errors: [String] = [], details: [String] = []
-        for case let item as NSMetadataItem in query.results {
-            guard let url = item.value(forAttribute: NSMetadataItemURLKey) as? URL else { continue }
+        let results = measure("results") { query.results }
+        resultCount = results.count
+        for case let item as NSMetadataItem in results {
+            itemNumber += 1
+            guard let url = attribute(NSMetadataItemURLKey, of: item) as? URL else { continue }
             let name = url.lastPathComponent
             // Only editable business data; skip images, export PDFs and backup packages.
             guard ["json", "csv", "md", "markdown"].contains(url.pathExtension.lowercased()) || name == "setting-students" else { continue }
-            let status = item.value(forAttribute: NSMetadataUbiquitousItemDownloadingStatusKey) as? String
-            let error = (item.value(forAttribute: NSMetadataUbiquitousItemDownloadingErrorKey) as? NSError)
-                ?? (item.value(forAttribute: NSMetadataUbiquitousItemUploadingErrorKey) as? NSError)
+            let status = attribute(NSMetadataUbiquitousItemDownloadingStatusKey, of: item) as? String
+            let error = (attribute(NSMetadataUbiquitousItemDownloadingErrorKey, of: item) as? NSError)
+                ?? (attribute(NSMetadataUbiquitousItemUploadingErrorKey, of: item) as? NSError)
             if let error { errors.append("\(name)：\(error.localizedDescription)") }
             if status != NSMetadataUbiquitousItemDownloadingStatusCurrent { pending += 1 }
             if status != NSMetadataUbiquitousItemDownloadingStatusCurrent && requestedDownloads.insert(url.path).inserted {
-                do { try FileManager.default.startDownloadingUbiquitousItem(at: url) }
+                do { try measure("startDownload") { try FileManager.default.startDownloadingUbiquitousItem(at: url) } }
                 catch { errors.append("\(name)：\(error.localizedDescription)") }
             }
             if status == NSMetadataUbiquitousItemDownloadingStatusCurrent { requestedDownloads.remove(url.path) }
-            let isUploaded = (item.value(forAttribute: NSMetadataUbiquitousItemIsUploadedKey) as? NSNumber)?.boolValue == true
+            let isUploaded = (attribute(NSMetadataUbiquitousItemIsUploadedKey, of: item) as? NSNumber)?.boolValue == true
             if isUploaded { uploaded += 1 }
             else { uploading += 1 }
-            let date = item.value(forAttribute: NSMetadataItemFSContentChangeDateKey) as? Date
-            let fingerprint = "\(date?.timeIntervalSince1970 ?? 0)|\(status ?? "unknown")|\(String(describing: item.value(forAttribute: NSMetadataItemFSSizeKey)))|\(String(describing: item.value(forAttribute: NSMetadataUbiquitousItemHasUnresolvedConflictsKey)))"
+            let date = attribute(NSMetadataItemFSContentChangeDateKey, of: item) as? Date
+            let fingerprint = "\(date?.timeIntervalSince1970 ?? 0)|\(status ?? "unknown")|\(String(describing: attribute(NSMetadataItemFSSizeKey, of: item)))|\(String(describing: attribute(NSMetadataUbiquitousItemHasUnresolvedConflictsKey, of: item)))"
             let previous = fingerprints.updateValue(fingerprint, forKey: url.path)
             if previous != fingerprint && status == NSMetadataUbiquitousItemDownloadingStatusCurrent {
                 refreshLatest(url)
             }
             details.append("\(name)：\(status == NSMetadataUbiquitousItemDownloadingStatusCurrent ? "本机当前" : "待下载")，\(isUploaded ? "iCloud 标记已上传" : "尚未确认上传")")
         }
-        files = details.sorted()
+        itemNumber = 0
+        files = measure("sortDetails") { details.sorted() }
         checkedAt = Date()
         if !errors.isEmpty {
             message = errors.prefix(5).joined(separator: "\n")
