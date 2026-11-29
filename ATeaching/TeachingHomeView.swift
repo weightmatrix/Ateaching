@@ -423,12 +423,11 @@ struct TeachingHomeView: View {
                                     .padding(.trailing, 14)
                                 }
                             }
-                            .modifier(TeachingStudentCardMenu { dismiss in
+                            .contextMenu {
                                 if isReflectionTrackingEnabled {
                                     let isPending = tasks[student.id]?.isComplete == false
                                     Button {
                                         markReflectionComplete(for: student.id)
-                                        dismiss()
                                     } label: {
                                         Label("标为完成", systemImage: "checkmark.square")
                                     }
@@ -436,7 +435,6 @@ struct TeachingHomeView: View {
 
                                     Button {
                                         reopenReflection(for: student.id)
-                                        dismiss()
                                     } label: {
                                         Label("标为未完成", systemImage: "square")
                                     }
@@ -446,14 +444,12 @@ struct TeachingHomeView: View {
 
                                 Button {
                                     openStudentInformation(student)
-                                    dismiss()
                                 } label: {
                                     Label("学生信息", systemImage: "person.text.rectangle")
                                 }
 
                                 Button {
                                     openLatestClassInformation(student)
-                                    dismiss()
                                 } label: {
                                     Label("上课记录", systemImage: "clock")
                                 }
@@ -463,7 +459,6 @@ struct TeachingHomeView: View {
                                     ForEach(TeachingStudentItem.supportedIcons, id: \.self) { iconName in
                                         Button {
                                             changeStudentIcon(student, icon: iconName)
-                                            dismiss()
                                         } label: {
                                             Label(TeachingStudentItem.displayName(forIcon: iconName), systemImage: iconName)
                                         }
@@ -480,7 +475,6 @@ struct TeachingHomeView: View {
                                                     item.color = color
                                                     item.scheduleColorHex = nil
                                                 }
-                                                dismiss()
                                             } label: {
                                                 Text(color.displayName)
                                             }
@@ -489,7 +483,7 @@ struct TeachingHomeView: View {
                                         Label("更改颜色", systemImage: "paintpalette")
                                     }
                                 }
-                            })
+                            }
                         }
                     }
                 }
