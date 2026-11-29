@@ -6,7 +6,9 @@ struct TeachingScheduleWebView: View {
     @State private var failure: String?
 
     var body: some View {
-        ScheduleWebSurface { failure = $0 }
+        GeometryReader { geometry in
+            ScheduleWebSurface(pageZoom: min(1, max(0.55, geometry.size.width / 1060))) { failure = $0 }
+        }
             .id(reloadID)
             .overlay {
                 if let failure {
@@ -26,12 +28,14 @@ struct TeachingScheduleWebView: View {
 }
 
 private struct ScheduleWebSurface {
+    let pageZoom: CGFloat
     let onFailure: (String?) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(onFailure: onFailure) }
 
     func makeWebView(coordinator: Coordinator) -> WKWebView {
         let view = WKWebView()
+        view.pageZoom = pageZoom
         view.navigationDelegate = coordinator
         view.uiDelegate = coordinator
         view.load(URLRequest(url: URL(string: "https://zhibenwang.com/app/")!))
@@ -100,7 +104,11 @@ extension ScheduleWebSurface: NSViewRepresentable {
         makeWebView(coordinator: context.coordinator)
     }
 
-    func updateNSView(_ nsView: WKWebView, context: Context) {}
+    func updateNSView(_ nsView: WKWebView, context: Context) {
+        if abs(nsView.pageZoom - pageZoom) > 0.005 {
+            nsView.pageZoom = pageZoom
+        }
+    }
 }
 #else
 extension ScheduleWebSurface: UIViewRepresentable {
@@ -108,6 +116,10 @@ extension ScheduleWebSurface: UIViewRepresentable {
         makeWebView(coordinator: context.coordinator)
     }
 
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    func updateUIView(_ uiView: WKWebView, context: Context) {
+        if abs(uiView.pageZoom - pageZoom) > 0.005 {
+            uiView.pageZoom = pageZoom
+        }
+    }
 }
 #endif

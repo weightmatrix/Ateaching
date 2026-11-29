@@ -19,15 +19,21 @@ struct AppGlassButtonStyle: ButtonStyle {
     }
 
     func makeBody(configuration: Configuration) -> some View {
+        chrome(configuration.label, isPressed: configuration.isPressed)
+            .scaleEffect(configuration.isPressed ? 0.97 : 1.0)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+
+    fileprivate func chrome<Label: View>(_ label: Label, isPressed: Bool = false) -> some View {
         let shape = RoundedRectangle(cornerRadius: designStyle.cornerRadius, style: .continuous)
-        configuration.label
+        return label
             .font(.system(size: 13, weight: designStyle == .minimal ? .medium : .semibold))
             .fontDesign(designStyle.isOrnamental ? .serif : .default)
             .padding(.horizontal, designStyle.isOrnamental ? 24 : (designStyle == .minimal ? 10 : 12))
             .padding(.vertical, designStyle == .minimal ? 7 : 8)
             .frame(minHeight: 36)
             .foregroundStyle(foregroundColor)
-            .background(buttonBackground(isPressed: configuration.isPressed))
+            .background(buttonBackground(isPressed: isPressed))
             .overlay {
                 if designStyle.isOrnamental {
                     VictorianOrnateFrame(compact: true)
@@ -35,8 +41,6 @@ struct AppGlassButtonStyle: ButtonStyle {
             }
             .clipShape(shape)
             .contentShape(shape)
-            .scaleEffect(configuration.isPressed ? 0.97 : 1.0)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 
     private var foregroundColor: Color {
@@ -104,32 +108,10 @@ extension View {
 
     @ViewBuilder
     func appGlassControlChrome(_ tier: AppButtonTier = .regular) -> some View {
-        let cornerRadius = 12.0
-        let tint: Color = {
-            switch tier {
-            case .regular: return .secondary.opacity(0.20)
-            case .prominent: return appHighlightBlue.opacity(0.86)
-            case .danger: return .secondary.opacity(0.20)
-            }
-        }()
-
-        if #available(iOS 26.0, macOS 26.0, tvOS 26.0, visionOS 26.0, *) {
-            self
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .frame(minHeight: 36)
-                .glassEffect(.regular.interactive(true), in: .rect(cornerRadius: cornerRadius))
-                .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        } else {
-            self
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .frame(minHeight: 36)
-                .background(
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .fill(tint)
-                )
-                .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        }
+        #if os(macOS)
+        AppGlassButtonStyle(tier: tier).chrome(self.menuStyle(.borderlessButton))
+        #else
+        AppGlassButtonStyle(tier: tier).chrome(self.buttonStyle(.plain))
+        #endif
     }
 }

@@ -429,48 +429,73 @@ struct TeachingHomeView: View {
                                     .padding(.trailing, 14)
                                 }
                             }
-                            .contextMenu {
-                                if let task = tasks[student.id], !task.isComplete {
-                                    Button("标为完成") { completeReflection(task.id) }
+                            .modifier(TeachingStudentCardMenu { dismiss in
+                                if isReflectionTrackingEnabled {
+                                    let isPending = tasks[student.id]?.isComplete == false
+                                    Button {
+                                        markReflectionComplete(for: student.id)
+                                        dismiss()
+                                    } label: {
+                                        Label("标为完成", systemImage: "checkmark.square")
+                                    }
+                                    .disabled(!isPending)
+
+                                    Button {
+                                        reopenReflection(for: student.id)
+                                        dismiss()
+                                    } label: {
+                                        Label("标为未完成", systemImage: "square")
+                                    }
+                                    .disabled(isPending)
+                                    Divider()
                                 }
-                                Button("学生信息") {
+
+                                Button {
                                     openStudentInformation(student)
+                                    dismiss()
+                                } label: {
+                                    Label("学生信息", systemImage: "person.text.rectangle")
                                 }
 
-                                Button("上课记录") {
+                                Button {
                                     openLatestClassInformation(student)
+                                    dismiss()
+                                } label: {
+                                    Label("上课记录", systemImage: "clock")
                                 }
 
-                                Menu("更改图标") {
+                                Divider()
+                                Menu {
                                     ForEach(TeachingStudentItem.supportedIcons, id: \.self) { iconName in
                                         Button {
                                             changeStudentIcon(student, icon: iconName)
+                                            dismiss()
                                         } label: {
                                             Label(TeachingStudentItem.displayName(forIcon: iconName), systemImage: iconName)
                                         }
                                     }
+                                } label: {
+                                    Label("更改图标", systemImage: "person.crop.circle")
                                 }
 
                                 if student.scheduleStudentID == nil {
-                                    Menu("更改颜色") {
+                                    Menu {
                                         ForEach(TeachingStudentColor.allCases) { color in
                                             Button {
                                                 updateStudent(student.id) { item in
                                                     item.color = color
                                                     item.scheduleColorHex = nil
                                                 }
+                                                dismiss()
                                             } label: {
-                                                HStack {
-                                                    Circle()
-                                                        .fill(color.value)
-                                                        .frame(width: 10, height: 10)
-                                                    Text(color.displayName)
-                                                }
+                                                Text(color.displayName)
                                             }
                                         }
+                                    } label: {
+                                        Label("更改颜色", systemImage: "paintpalette")
                                     }
                                 }
-                            }
+                            })
                         }
                     }
                 }
@@ -505,6 +530,22 @@ struct TeachingHomeView: View {
         if let data = try? JSONEncoder().encode(tasks) {
             reflectionTaskData = data
         }
+    }
+
+    private func markReflectionComplete(for studentID: UUID) {
+        if let task = reflectionTasks[studentID] {
+            completeReflection(task.id)
+        }
+    }
+
+    private func reopenReflection(for studentID: UUID) {
+        guard isReflectionTrackingEnabled else { return }
+        var tasks = reflectionTasks
+        var task = tasks[studentID] ?? TeachingReflectionTask()
+        task.id = UUID()
+        task.isComplete = false
+        tasks[studentID] = task
+        saveReflectionTasks(tasks)
     }
 
     private func completeReflection(_ taskID: UUID) {

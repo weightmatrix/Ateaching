@@ -73,6 +73,7 @@ struct LessonPlanManagementView: View {
                                 .foregroundStyle(.tertiary)
                         }
                     }
+                    .listRowBackground(Color.clear)
                     .contentShape(Rectangle())
                     .onTapGesture {
                         openEntry(entry)
@@ -88,6 +89,7 @@ struct LessonPlanManagementView: View {
                     }
                 }
                 .listStyle(.plain)
+                .scrollContentBackground(.hidden)
             }
             if !statusMessage.isEmpty {
                 Text(statusMessage)
