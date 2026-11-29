@@ -17,6 +17,7 @@ struct TeachingHomeView: View {
     @State private var statusMessage = ""
     @State private var scheduleRoster: TeachingScheduleRoster?
     @State private var scheduleSyncRunning = false
+    @AppStorage(TeachingReflectionTrackingPreference.key) private var isReflectionTrackingEnabled = false
     @AppStorage("teaching.reflectionTasks") private var reflectionTaskData = Data()
     @State private var students: [TeachingStudentItem] = []
     @State private var loadedStudentsBaseline: [TeachingStudentItem] = []
@@ -84,14 +85,15 @@ struct TeachingHomeView: View {
             Task { await syncScheduleRoster() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .teachingReflectionTaskStarted)) { event in
-            if let studentID = event.object as? UUID {
+            if isReflectionTrackingEnabled, let studentID = event.object as? UUID {
                 var tasks = reflectionTasks
                 tasks[studentID] = TeachingReflectionTask()
                 saveReflectionTasks(tasks)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .teachingReflectionImageExported)) { event in
-            if let url = event.object as? URL, let requestedAt = event.userInfo?["requestedAt"] as? Date {
+            if isReflectionTrackingEnabled, let url = event.object as? URL,
+               let requestedAt = event.userInfo?["requestedAt"] as? Date {
                 markSharedReflection(url, requestedAt: requestedAt)
             }
         }
@@ -359,7 +361,7 @@ struct TeachingHomeView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             } else {
-                let tasks = reflectionTasks
+                let tasks = isReflectionTrackingEnabled ? reflectionTasks : [:]
                 let columns = [GridItem(.adaptive(minimum: 220, maximum: 320), spacing: 14, alignment: .top)]
                 ScrollView {
                     LazyVGrid(columns: columns, spacing: 14) {
@@ -383,7 +385,7 @@ struct TeachingHomeView: View {
                                         .fixedSize(horizontal: false, vertical: true)
                                         .layoutPriority(1)
                                         .frame(maxWidth: .infinity, alignment: .leading)
-                                    if tasks[student.id] != nil {
+                                    if isReflectionTrackingEnabled {
                                         Color.clear.frame(width: 30, height: 30)
                                     }
                                 }
@@ -402,20 +404,29 @@ struct TeachingHomeView: View {
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(student.name)
+                            .accessibilityValue(isReflectionTrackingEnabled && tasks[student.id] == nil ? "课反已完成" : "")
                             .help(student.name)
                             .overlay(alignment: .trailing) {
-                                if let task = tasks[student.id] {
-                                    let done = task.isComplete
-                                    Button {
-                                        openReflection(student: student, task: task)
-                                    } label: {
-                                        TeachingReflectionBrushMark(isComplete: done)
-                                            .frame(width: 30, height: 30)
-                                            .contentShape(Rectangle())
+                                if isReflectionTrackingEnabled {
+                                    Group {
+                                        if let task = tasks[student.id] {
+                                            Button {
+                                                openReflection(student: student, task: task)
+                                            } label: {
+                                                TeachingReflectionBrushMark(isComplete: task.isComplete)
+                                                    .frame(width: 30, height: 30)
+                                                    .contentShape(Rectangle())
+                                            }
+                                            .buttonStyle(.plain)
+                                            .accessibilityLabel(task.isComplete ? "课反已完成" : "打开待完成课反")
+                                        } else {
+                                            TeachingReflectionBrushMark(isComplete: true)
+                                                .frame(width: 30, height: 30)
+                                                .allowsHitTesting(false)
+                                                .accessibilityHidden(true)
+                                        }
                                     }
-                                    .buttonStyle(.plain)
                                     .padding(.trailing, 14)
-                                    .accessibilityLabel(done ? "课反已完成" : "打开待完成课反")
                                 }
                             }
                             .contextMenu {
@@ -497,6 +508,7 @@ struct TeachingHomeView: View {
     }
 
     private func completeReflection(_ taskID: UUID) {
+        guard isReflectionTrackingEnabled else { return }
         var tasks = reflectionTasks
         guard let studentID = tasks.first(where: { $0.value.id == taskID })?.key else { return }
         tasks[studentID]?.isComplete = true

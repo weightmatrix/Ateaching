@@ -187,6 +187,15 @@ struct AppDisplaySettingsView: View {
                     AppBackgroundSettingsView()
                 }
             }
+            AppSettingsCard(title: "课反", systemImage: "checkmark.square") {
+                AppSettingsNavigationRow(
+                    title: "课反跟踪",
+                    subtitle: "管理授课卡片的课反状态",
+                    systemImage: "checkmark.square"
+                ) {
+                    TeachingReflectionTrackingSettingsView()
+                }
+            }
             AppSettingsStatusMessage(message: statusMessage)
         }
         .onChange(of: settings) { _, _ in save() }
@@ -198,6 +207,22 @@ struct AppDisplaySettingsView: View {
             statusMessage = "已应用"
         } catch {
             statusMessage = error.localizedDescription
+        }
+    }
+}
+
+enum TeachingReflectionTrackingPreference {
+    static let key = "teaching.reflectionTrackingEnabled"
+}
+
+private struct TeachingReflectionTrackingSettingsView: View {
+    @AppStorage(TeachingReflectionTrackingPreference.key) private var isEnabled = false
+
+    var body: some View {
+        AppSettingsPage(title: "课反跟踪", subtitle: "在授课卡片显示课反完成状态") {
+            AppSettingsCard(title: "课反跟踪", systemImage: "checkmark.square") {
+                Toggle("开启课反跟踪", isOn: $isEnabled)
+            }
         }
     }
 }
