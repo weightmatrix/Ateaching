@@ -696,6 +696,53 @@ function sendScroll() {
   send({kind: "scroll", epoch, line})
 }
 
+// Capture only offsets and viewport geometry. Avoid layout reads during hit testing.
+function installClickDiagnostics(view, sourceEpoch) {
+  if (!host || view.state.doc.length < 100_000) return null
+  let click
+  let sequence = 0
+  const snapshot = () => {
+    const {anchor, head} = view.state.selection.main
+    const {from, to} = view.viewport
+    return [anchor, head, from, to, Math.round(view.scrollDOM.scrollTop)]
+  }
+  view.dom.addEventListener("pointerdown", event => {
+    if (event.button !== 0 || !view.contentDOM.contains(event.target)) return
+    const trace = {
+      id: ++sequence, before: snapshot(), transactions: [],
+      point: [Math.round(event.clientX), Math.round(event.clientY)],
+      modifiers: Number(event.shiftKey) | Number(event.metaKey) * 2 | Number(event.altKey) * 4 | Number(event.ctrlKey) * 8
+    }
+    click = trace
+    const owner = view.dom.ownerDocument
+    const release = up => {
+      if (up.pointerId === event.pointerId) {
+        trace.up = snapshot()
+        owner.removeEventListener("pointerup", release, true)
+      }
+    }
+    owner.addEventListener("pointerup", release, true)
+    setTimeout(() => {
+      owner.removeEventListener("pointerup", release, true)
+      if (editor !== view || epoch !== sourceEpoch) return
+      send({kind: "clickTrace", epoch, ...trace, after: snapshot()})
+      if (click === trace) click = undefined
+    }, 300)
+  }, true)
+  return {
+    transaction(update) {
+      if (!click || click.transactions.length >= 8 || (!update.selectionSet && !update.viewportChanged)) return
+      click.transactions.push({
+        event: update.transactions[0]?.annotation(Transaction.userEvent) ?? "",
+        scroll: update.transactions.some(tr => tr.scrollIntoView),
+        state: snapshot()
+      })
+    },
+    reveal(anchor) { if (click) click.reveal = anchor }
+  }
+}
+
+let clickDiagnostics
 window.immersive = {
   quickInput: configureQuickInput,
   requestMenu(x, y) {
@@ -730,6 +777,7 @@ window.immersive = {
     lastScrollLine = undefined
     menuSelection = undefined
     editor?.destroy()
+    clickDiagnostics = null
     editor = new EditorView({
       doc: text,
       parent: document.querySelector("main"),
@@ -749,6 +797,7 @@ window.immersive = {
         }),
         EditorView.contentAttributes.of({"aria-label": "Markdown 沉浸编辑", spellcheck: "false"}),
         EditorView.updateListener.of(update => {
+          clickDiagnostics?.transaction(update)
           if ((update.docChanged || update.selectionSet) &&
               !update.transactions.some(tr => tr.isUserEvent("input.type.compose"))) inputRevision++
           if (update.docChanged && !update.transactions.some(tr => tr.annotation(remote))) {
@@ -760,6 +809,7 @@ window.immersive = {
         })
       ]
     })
+    clickDiagnostics = installClickDiagnostics(editor, epoch)
     if (nativeMenu) {
       const preventSelectionChange = event => {
         if (event.button === 2 || (event.button === 0 && event.ctrlKey)) {
@@ -815,6 +865,7 @@ window.immersive = {
   reveal(offset, start, end) {
     if (!editor) return
     const anchor = Math.min(Math.max(0, offset), editor.state.doc.length)
+    clickDiagnostics?.reveal(anchor)
     const effects = [updateSearch.of([start, end]), EditorView.scrollIntoView(anchor, {y: "center"})]
     foldedRanges(editor.state).between(anchor, anchor, (from, to) => effects.push(unfoldEffect.of({from, to})))
     editor.dispatch({

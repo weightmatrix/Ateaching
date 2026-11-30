@@ -278,6 +278,23 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 pasteMobileImage(encoded)
             }
             #endif
+            if kind == "clickTrace",
+               let id = data["id"] as? Int,
+               let before = data["before"] as? [Int], before.count == 5,
+               let after = data["after"] as? [Int], after.count == 5 {
+                let up = (data["up"] as? [Int] ?? []).prefix(5)
+                let point = (data["point"] as? [Int] ?? []).prefix(2)
+                let reveal = data["reveal"] as? Int ?? -1
+                let transactions = (data["transactions"] as? [[String: Any]] ?? []).prefix(8).compactMap { entry -> String? in
+                    guard let state = entry["state"] as? [Int], state.count == 5 else { return nil }
+                    let event = (entry["event"] as? String ?? "").prefix(32)
+                    return "\(event):\(entry["scroll"] as? Bool == true ? 1 : 0):\(state)"
+                }.joined(separator: "|")
+                TeachingDebugLogStore.append(
+                    "epoch=\(epoch) click=\(id) length=\(editableSource.length) xy=\(Array(point)) modifiers=\(data["modifiers"] as? Int ?? 0) before=\(before) up=\(Array(up)) after=\(after) reveal=\(reveal) events=\(transactions)",
+                    category: "Markdown.ImmersiveClick", force: true
+                )
+            }
             if kind == "scroll", let line = data["line"] as? Int {
                 viewportLine = line
                 parent.onScroll(line)
