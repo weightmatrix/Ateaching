@@ -451,12 +451,7 @@ struct TeachingHomeView: View {
                                 selectedCourseStudent = student
                             } label: {
                                 HStack(spacing: 8) {
-                                    Image(systemName: student.iconName)
-                                        .font(.system(size: usesIconNavigation ? 16 : 21, weight: .semibold))
-                                        .foregroundStyle(student.displayColor)
-                                        .frame(width: usesIconNavigation ? 34 : 46, height: usesIconNavigation ? 34 : 46)
-                                        .background(student.displayColor.opacity(0.13), in: Circle())
-                                        .padding(.trailing, usesIconNavigation ? 2 : 6)
+                                    studentAvatar(iconName: student.iconName, color: student.displayColor)
                                     Text(student.name)
                                         .font(.system(size: 15, weight: .semibold))
                                         .foregroundStyle(.primary)
@@ -584,6 +579,28 @@ struct TeachingHomeView: View {
         .padding(.vertical, 8)
         .frame(maxWidth: isFloatingLight ? 880 : (isSoftGold ? 1100 : .infinity), alignment: .leading)
         .frame(maxWidth: .infinity, alignment: isFloatingLight ? .top : .topLeading)
+    }
+
+    @ViewBuilder
+    private func studentAvatar(iconName: String, color: Color) -> some View {
+        if isFloatingLight {
+            let symbol = iconName.hasSuffix(".fill") ? String(iconName.dropLast(5)) : iconName
+            Image(systemName: symbol)
+                .symbolRenderingMode(.monochrome)
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(.primary)
+                .frame(width: 32, height: 32)
+                .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 9))
+                .padding(.trailing, 2)
+                .accessibilityHidden(true)
+        } else {
+            Image(systemName: iconName)
+                .font(.system(size: usesIconNavigation ? 16 : 21, weight: .semibold))
+                .foregroundStyle(color)
+                .frame(width: usesIconNavigation ? 34 : 46, height: usesIconNavigation ? 34 : 46)
+                .background(color.opacity(0.13), in: Circle())
+                .padding(.trailing, usesIconNavigation ? 2 : 6)
+        }
     }
 
     private func coursePage(for student: TeachingStudentItem) -> some View {
