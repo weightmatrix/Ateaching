@@ -110,17 +110,18 @@ struct ContentView: View {
                             .foregroundStyle(.white)
                             .frame(width: isSoftGold ? 28 : 34, height: isSoftGold ? 28 : 34)
                             .background(isSoftGold ? design.accent : Color.accentColor, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("李知本")
-                                .font(.system(size: 15, weight: .semibold))
-                            if !isSoftGold {
+                        if !isSoftGold {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("李知本")
+                                    .font(.system(size: 15, weight: .semibold))
                                 Text("授课系统")
                                     .font(.system(size: 11))
                                     .foregroundStyle(.secondary)
                             }
                         }
                     }
-                    .padding(.horizontal, 12)
+                    .frame(width: isSoftGold ? 44 : nil)
+                    .padding(.horizontal, isSoftGold ? 0 : 12)
                     .padding(.bottom, 18)
 
                     ForEach(TeachingTab.allCases.filter { frequentTabEnabled || $0 != .frequent }, id: \.self) { tab in
@@ -131,13 +132,15 @@ struct ContentView: View {
                                 Image(systemName: tab.systemImage)
                                     .font(.system(size: 15, weight: .medium))
                                     .frame(width: 22)
-                                Text(tab.title)
-                                    .font(.system(size: 14, weight: selectedTab == tab ? .semibold : .regular))
-                                Spacer()
+                                if !isSoftGold {
+                                    Text(tab.title)
+                                        .font(.system(size: 14, weight: selectedTab == tab ? .semibold : .regular))
+                                    Spacer()
+                                }
                             }
                             .foregroundStyle(isSoftGold ? (selectedTab == tab ? Color.primary : .secondary) : (selectedTab == tab ? tab.accentColor : .primary))
-                            .padding(.horizontal, 12)
-                            .frame(height: 38)
+                            .padding(.horizontal, isSoftGold ? 0 : 12)
+                            .frame(width: isSoftGold ? 44 : nil, height: 38)
                             .background(
                                 RoundedRectangle(cornerRadius: 9, style: .continuous)
                                     .fill(selectedTab == tab ? (isSoftGold ? design.accent : tab.accentColor).opacity(isSoftGold ? 0.13 : 0.14) : .clear)
@@ -145,11 +148,15 @@ struct ContentView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .help(tab.title)
+                        .accessibilityLabel(tab.title)
+                        .accessibilityAddTraits(selectedTab == tab ? .isSelected : [])
                     }
                     Spacer()
                 }
-                .padding(14)
-                .frame(width: isSoftGold ? 172 : 205)
+                .padding(.horizontal, isSoftGold ? 8 : 14)
+                .padding(.vertical, 14)
+                .frame(width: isSoftGold ? 60 : 205)
                 .background {
                     if isSoftGold {
                         AppBackgroundVisualStyle.pageBackground

@@ -282,33 +282,26 @@ struct TeachingHomeView: View {
                 statusMessage = ""
             }
         } label: {
-            Group {
-                if isSoftGold {
-                    Text(title)
-                        .font(.system(size: 14, weight: selectedPage == page ? .semibold : .medium))
-                        .fixedSize(horizontal: true, vertical: false)
-                } else {
-                    actionLabel(title, systemImage: systemImage)
+            actionLabel(title, systemImage: systemImage)
+                .font(isSoftGold ? .system(size: 17, weight: selectedPage == page ? .semibold : .medium) : nil)
+                .foregroundStyle(selectedPage == page ? (isSoftGold ? Color.primary : .accentColor) : .secondary)
+                .padding(.horizontal, isSoftGold ? 0 : 12)
+                .frame(width: isSoftGold ? 44 : nil, height: isSoftGold ? 38 : 32)
+                .background {
+                    if !isSoftGold && selectedPage == page {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.accentColor.opacity(0.14))
+                    }
                 }
-            }
-            .foregroundStyle(selectedPage == page ? (isSoftGold ? Color.primary : .accentColor) : .secondary)
-            .padding(.horizontal, 12)
-            .frame(height: isSoftGold ? 38 : 32)
-            .background {
-                if !isSoftGold && selectedPage == page {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.accentColor.opacity(0.14))
+                .overlay(alignment: .bottom) {
+                    if isSoftGold && selectedPage == page {
+                        Capsule().fill(designStyle.accent)
+                            .frame(height: 2)
+                            .padding(.horizontal, 10)
+                            .allowsHitTesting(false)
+                    }
                 }
-            }
-            .overlay(alignment: .bottom) {
-                if isSoftGold && selectedPage == page {
-                    Capsule().fill(designStyle.accent)
-                        .frame(height: 2)
-                        .padding(.horizontal, 10)
-                        .allowsHitTesting(false)
-                }
-            }
-            .contentShape(Rectangle())
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .help(title)
