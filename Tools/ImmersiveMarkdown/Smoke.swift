@@ -76,6 +76,7 @@ import WebKit
                 try await checkMarkdownBlocks()
                 try await checkHeadingAndListStyles()
                 try await checkActiveListAlignment()
+                try await checkHierarchyTabAndMarkerColor()
                 try await checkHTMLAndQuickInput()
                 try await checkImageAndMenu()
                 try await checkImageDeletion()
@@ -301,6 +302,34 @@ import WebKit
             exit(15)
         }
         print("PASS: table columns align, CJK and unbroken Latin wrap on wide and narrow windows, source row wraps")
+    }
+
+    private func checkHierarchyTabAndMarkerColor() async throws {
+        let source = "###### 标题\n\n1. 正文"
+        let response = try await view.callAsyncJavaScript("""
+        window.immersive.open(source, 10, 0);
+        window.immersive.style({'--body-color':'rgb(21, 22, 23)', '--list-marker-color':'rgb(180, 20, 30)'}, false);
+        const input = document.querySelector('.cm-content');
+        input.focus();
+        const tab = shiftKey => input.dispatchEvent(new KeyboardEvent('keydown', {
+          key:'Tab', keyCode:9, shiftKey, bubbles:true, cancelable:true
+        }));
+        window.immersive.reveal(source.indexOf('标题'), -1, -1);
+        tab(false);
+        const demoted = input.querySelector('.md-list-source')?.textContent === '- ';
+        tab(true);
+        const restored = input.querySelector('.md-h6')?.textContent.includes('标题');
+        window.immersive.reveal(source.indexOf('正文'), -1, -1);
+        const token = input.querySelector('.md-list-source-symbol');
+        return [demoted, restored,
+          getComputedStyle(token).color === 'rgb(180, 20, 30)' &&
+          getComputedStyle(token.closest('.md-list-source')).color === 'rgb(21, 22, 23)'];
+        """, arguments: ["source": source], contentWorld: .page)
+        guard (response as? [Bool]) == [true, true, true] else {
+            print("Hierarchy Tab and marker color:", response ?? "nil")
+            exit(16)
+        }
+        print("PASS: WebKit Tab key bindings and isolated number color")
     }
 
     private func checkMarkdownBlocks() async throws {

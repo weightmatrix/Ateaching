@@ -7,6 +7,7 @@ import {basicSetup} from "codemirror"
 import katex from "katex"
 import "katex/dist/katex.min.css"
 import "./editor.css"
+import {hierarchyTab} from "./hierarchy.js"
 import {configureQuickInput, quickInput, finishQuickInputComposition} from "./quick-input.js"
 
 const formula = {
@@ -470,7 +471,10 @@ const preview = ViewPlugin.fromClass(class {
                 style: "--list-hang:calc(" + indent + "ch + " + width + "em);--list-marker-width:" + width + "em;--list-indent:" + indent + "ch"
               }}).range(line.from))
               if (indent) result.push(Decoration.mark({class: "md-list-indent"}).range(line.from, from))
-              if (active) result.push(Decoration.mark({class: markerClass + " md-list-source"}).range(from, end))
+              if (active) {
+                result.push(Decoration.mark({class: "md-list-marker md-list-source"}).range(from, end))
+                result.push(Decoration.mark({class: ordered ? "md-list-source-symbol md-list-number" : "md-list-source-symbol md-list-bullet"}).range(from, to))
+              }
             }
             if (!active) {
               const widget = new TextWidget(label, markerClass)
@@ -721,7 +725,7 @@ window.immersive = {
       extensions: [
         EditorState.lineSeparator.of("\n"),
         basicSetup, markdown({extensions: [GFM, formula, teachingInline]}),
-        EditorView.lineWrapping, headingsFold, keymap.of(foldKeymap),
+        EditorView.lineWrapping, headingsFold, keymap.of([{key: "Tab", run: hierarchyTab(false), shift: hierarchyTab(true)}, ...foldKeymap]),
         nativeSearch, preview, followLink, quickInput, protectImageLinks,
         EditorView.domEventObservers({
           scroll: scheduleScroll,

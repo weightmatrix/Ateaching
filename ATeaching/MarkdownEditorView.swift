@@ -30,8 +30,17 @@ enum MarkdownRenderMode: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    var menuTitle: String {
+        switch self {
+        case .source: return "源码编辑"
+        case .dual: return "双区域编辑"
+        case .textKit2Plain: return "层级源码编辑"
+        default: return rawValue
+        }
+    }
+
     static var visibleCases: [MarkdownRenderMode] {
-        [.dual, .textKit2Plain, .source, .web, .immersive]
+        [.immersive, .source, .web, .dual, .textKit2Plain]
     }
 }
 
@@ -827,6 +836,7 @@ struct MarkdownEditorView: View {
     @State private var pendingSaveAfterExternalChangeChoice = false
 
     @State private var renderMode: MarkdownRenderMode = .dual
+    @Environment(\.colorScheme) private var currentColorScheme
     @State private var preferredScheme: ColorScheme?
 
     @State private var searchText = ""
@@ -1285,7 +1295,7 @@ struct MarkdownEditorView: View {
         Button {
             toggleColorScheme()
         } label: {
-            Image(systemName: preferredScheme == .dark ? "moon.stars.fill" : "sun.max.fill")
+            Image(systemName: (preferredScheme ?? currentColorScheme) == .dark ? "moon.stars.fill" : "sun.max.fill")
         }
         .appGlassButtonStyle()
         .help("深浅切换")
@@ -1336,7 +1346,7 @@ struct MarkdownEditorView: View {
                     renderMode = mode
                 } label: {
                     HStack {
-                        Text(mode.rawValue)
+                        Text(mode.menuTitle)
                         if renderMode == mode {
                             Image(systemName: "checkmark")
                         }
@@ -1557,7 +1567,7 @@ struct MarkdownEditorView: View {
     }
 
     private func toggleColorScheme() {
-        if preferredScheme == .light {
+        if (preferredScheme ?? currentColorScheme) == .light {
             preferredScheme = .dark
         } else {
             preferredScheme = .light
@@ -2676,6 +2686,7 @@ struct MarkdownTextKit2PlainModeView: View {
 
 // MARK: - Web渲染模式视图 - v2 - 以只读Web视图渲染Markdown并映射文档样式
 struct MarkdownWebRenderModeView: View {
+    @Environment(\.colorScheme) private var colorScheme
     let markdownText: String
     let preferredScheme: ColorScheme?
     let documentStyle: MarkdownDocumentStyle
@@ -2697,7 +2708,7 @@ struct MarkdownWebRenderModeView: View {
         #if os(macOS)
         MarkdownWebView(
             markdownText: markdownText,
-            preferredScheme: preferredScheme,
+            preferredScheme: preferredScheme ?? colorScheme,
             documentStyle: documentStyle,
             scrollSyncBridge: viewportBridge
         )
@@ -2706,7 +2717,7 @@ struct MarkdownWebRenderModeView: View {
         #else
         MarkdownWebView(
             markdownText: markdownText,
-            preferredScheme: preferredScheme,
+            preferredScheme: preferredScheme ?? colorScheme,
             documentStyle: documentStyle,
             scrollSyncBridge: nil
         )
@@ -4129,7 +4140,7 @@ func markdownWebBootstrapHTML(style: MarkdownDocumentStyle, preferredScheme: Col
       <meta charset="utf-8" />
       <meta name="viewport" content="width=device-width, initial-scale=1.0" />
       <style>
-      :root { color-scheme: light dark; }
+      :root { color-scheme: \(preferredScheme == .dark ? "dark" : "light"); }
       body { margin: 0; padding: 0; background: \(background); }
       #md-root {
         padding: 18px;

@@ -37,7 +37,7 @@ function expand(doc, selection) {
 }
 
 export const quickInput = EditorState.transactionFilter.of(tr => {
-  if (!tr.docChanged || !tr.isUserEvent("input") || tr.isUserEvent("input.type.compose") || tr.isUserEvent("input.quick") || tr.isUserEvent("input.image")) return tr
+  if (!tr.docChanged || !tr.isUserEvent("input") || tr.isUserEvent("input.type.compose") || tr.isUserEvent("input.quick") || tr.isUserEvent("input.image") || tr.isUserEvent("input.hierarchy")) return tr
   const expansion = expand(tr.newDoc, tr.newSelection)
   return expansion ? [tr, {...expansion, sequential: true}] : tr
 })
