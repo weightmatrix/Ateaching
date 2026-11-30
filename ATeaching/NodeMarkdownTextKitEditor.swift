@@ -251,7 +251,7 @@ private struct NodeMarkdownTextKitRepresentable: NSViewRepresentable {
         }
         textView.onRequestCutNodePackage = { [weak coordinator = context.coordinator, weak textView] in
             guard let coordinator, let textView else { return }
-            guard let rowIndex = coordinator.currentRowIndex(in: textView) else { return }
+            guard let rowIndex = coordinator.currentRowIndex(in: textView, location: textView.packageMenuLocation) else { return }
             coordinator.prepareStructuralFocusForExternalOperation(
                 at: rowIndex,
                 in: textView,
@@ -261,7 +261,7 @@ private struct NodeMarkdownTextKitRepresentable: NSViewRepresentable {
         }
         textView.onRequestPasteNodePackage = { [weak coordinator = context.coordinator, weak textView] in
             guard let coordinator, let textView else { return }
-            guard let rowIndex = coordinator.currentRowIndex(in: textView) else { return }
+            guard let rowIndex = coordinator.currentRowIndex(in: textView, location: textView.packageMenuLocation) else { return }
             coordinator.prepareStructuralFocusForExternalOperation(
                 at: rowIndex,
                 in: textView,
@@ -4392,11 +4392,11 @@ private struct NodeMarkdownTextKitRepresentable: NSViewRepresentable {
             }
         }
 
-        func currentRowIndex(in textView: NSTextView) -> Int? {
+        func currentRowIndex(in textView: NSTextView, location: Int? = nil) -> Int? {
             let nsText = textView.string as NSString
             if nsText.length == 0 { return nil }
             let selection = textView.selectedRange()
-            let safeLocation = max(0, min(selection.location, nsText.length))
+            let safeLocation = max(0, min(location ?? selection.location, nsText.length))
             if let index = lineIndexForLocation(safeLocation) {
                 return index
             }
@@ -4774,6 +4774,7 @@ private final class NodeMarkdownStyledTextView: NSTextView, NSLayoutManagerDeleg
     var onRequestDeleteNodePackage: (() -> Void)?
     var onRequestCutNodePackage: (() -> Void)?
     var onRequestPasteNodePackage: (() -> Void)?
+    var packageMenuLocation: Int?
     var canPasteNodePackage: (() -> Bool)?
     var canCutNodePackage: (() -> Bool)?
     var canDeleteNodePackage: (() -> Bool)?
@@ -4879,6 +4880,7 @@ private final class NodeMarkdownStyledTextView: NSTextView, NSLayoutManagerDeleg
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
+        packageMenuLocation = characterIndexForInsertion(at: convert(event.locationInWindow, from: nil))
         return NodeMarkdownContextMenuController.makeMenu(
             target: self,
             context: .init(
@@ -4891,10 +4893,12 @@ private final class NodeMarkdownStyledTextView: NSTextView, NSLayoutManagerDeleg
     }
 
     @objc func handleCutPackageMenuAction() {
+        defer { packageMenuLocation = nil }
         onRequestCutNodePackage?()
     }
 
     @objc func handlePastePackageMenuAction() {
+        defer { packageMenuLocation = nil }
         onRequestPasteNodePackage?()
     }
 

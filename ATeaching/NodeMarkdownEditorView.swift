@@ -3340,6 +3340,10 @@ struct NodeMarkdownEditorView: View {
     private func cutNodePackageAtRow(_ rowIndex: Int) {
         commitPendingDraftBeforeSyncIfNeeded()
         guard let packageRange = packageRangeForNodePackage(at: rowIndex) else { return }
+        if isClassSessionEditor, document.nodes[packageRange].contains(where: { $0.level == 3 }) {
+            statusMessage = "上课时不能剪切包含 H3 的节点包。"
+            return
+        }
         if isLessonPlanEditor,
            let existing = NodeMarkdownPackageCutClipboard.shared.payload,
            existing.sourceEditorID != editorInstanceID {
@@ -3414,8 +3418,15 @@ struct NodeMarkdownEditorView: View {
             statusMessage = "没有可粘贴的节点包"
             return
         }
+        commitPendingDraftBeforeSyncIfNeeded()
         guard document.nodes.indices.contains(rowIndex) else { return }
-        guard let packageRange = packageRangeForNodePackage(at: rowIndex) else { return }
+        let insertIndex: Int
+        if isClassSessionEditor {
+            insertIndex = rowIndex + 1
+        } else {
+            guard let packageRange = packageRangeForNodePackage(at: rowIndex) else { return }
+            insertIndex = packageRange.upperBound
+        }
         if let collision = NodeMarkdownIdentityPolicy.firstCollision(
             inserting: nodesToPaste,
             into: document
@@ -3424,7 +3435,6 @@ struct NodeMarkdownEditorView: View {
             return
         }
         let previousDocument = document
-        let insertIndex = packageRange.upperBound
         document.nodes.insert(contentsOf: nodesToPaste, at: insertIndex)
         _ = document.ensureTrailingBlankLine(defaultLevel: min(12, max(1, document.nodes.last?.level ?? 1)))
         documentIndex.rebuild(from: document.nodes)
@@ -3489,8 +3499,7 @@ struct NodeMarkdownEditorView: View {
             : "已粘贴节点包"
     }
 
-    /// 目录拖动与剪切粘贴使用完全相同的“节点包”边界。源包从原位置移除后，
-    /// 插入目标包之后；整个事务只发布一次文档快照和一次全局显示刷新。
+    /// 移动目录项和它的全部下级节点。
     private func moveNodePackageFromTOC(sourceID: UUID, after targetID: UUID) -> Bool {
         guard sourceID != targetID else { return false }
         commitPendingDraftBeforeSyncIfNeeded()
@@ -3520,7 +3529,7 @@ struct NodeMarkdownEditorView: View {
             return false
         }
         let insertIndex: Int
-        if targetLevel < 3 {
+        if targetLevel < 3 && movingNodes[0].level > targetLevel {
             // H1/H2 是章节标题而非叶子包：放到标题紧后面，作为其直接子内容，
             // 而不是插到整个章节的末尾。
             insertIndex = reducedTargetRow + 1
@@ -4834,6 +4843,19 @@ private func nodeMarkdownBuildSearchResults(in nodes: [NodeMarkdownNode], query:
     }
 }
 
+private struct NodeMarkdownTOCDragSource: ViewModifier {
+    let nodeID: UUID
+    let enabled: Bool
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.draggable(nodeID.uuidString)
+        } else {
+            content
+        }
+    }
+}
+
 private struct NodeMarkdownTOCPanelView: View {
     let headings: [NodeMarkdownHeading]
     let usesNotebookSearchScope: Bool
@@ -5002,17 +5024,7 @@ private struct NodeMarkdownTOCPanelView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-
-            if canReorder {
-                Image(systemName: "line.3.horizontal")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 24, height: 28)
-                    .contentShape(Rectangle())
-                    .help("拖动调整目录顺序")
-                    .accessibilityLabel("拖动调整目录顺序")
-                    .draggable(heading.nodeID.uuidString)
-            }
+            .modifier(NodeMarkdownTOCDragSource(nodeID: heading.nodeID, enabled: canReorder))
         }
         .background(
             RoundedRectangle(cornerRadius: 5, style: .continuous)
@@ -5027,7 +5039,11 @@ private struct NodeMarkdownTOCPanelView: View {
                           let sourceID = UUID(uuidString: rawID) else { return false }
                     return onMove(sourceID, heading.nodeID)
                 } isTargeted: { isTargeted in
-                    dropTargetNodeID = isTargeted ? heading.nodeID : nil
+                    if isTargeted {
+                        dropTargetNodeID = heading.nodeID
+                    } else if dropTargetNodeID == heading.nodeID {
+                        dropTargetNodeID = nil
+                    }
                 }
         } else {
             row

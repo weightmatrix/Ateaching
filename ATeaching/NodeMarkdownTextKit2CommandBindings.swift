@@ -22,11 +22,11 @@ extension NodeMarkdownTextKit2Coordinator {
             self.onRequestDeleteNodePackageAtRow?(rowIndex)
         }
         textView.onRequestCutNodePackage = { [weak self, weak textView] in
-            guard let self, let textView, let rowIndex = self.currentRowIndex(in: textView) else { return }
+            guard let self, let textView, let rowIndex = self.currentRowIndex(in: textView, location: textView.packageMenuLocation) else { return }
             self.onRequestCutNodePackageAtRow?(rowIndex)
         }
         textView.onRequestPasteNodePackage = { [weak self, weak textView] in
-            guard let self, let textView, let rowIndex = self.currentRowIndex(in: textView) else { return }
+            guard let self, let textView, let rowIndex = self.currentRowIndex(in: textView, location: textView.packageMenuLocation) else { return }
             self.onRequestPasteNodePackageAfterRow?(rowIndex)
         }
         textView.canPasteNodePackage = { [weak self] in

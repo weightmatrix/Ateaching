@@ -6,7 +6,8 @@ import AppKit
 
 extension NodeMarkdownTextKit2TextView {
     override func menu(for event: NSEvent) -> NSMenu? {
-        NodeMarkdownContextMenuController.makeMenu(
+        packageMenuLocation = characterIndexForInsertion(at: convert(event.locationInWindow, from: nil))
+        return NodeMarkdownContextMenuController.makeMenu(
             target: self,
             context: .init(
                 canCutPackage: canCutNodePackage?() ?? false,
@@ -18,10 +19,12 @@ extension NodeMarkdownTextKit2TextView {
     }
 
     @objc func handleCutPackageMenuAction() {
+        defer { packageMenuLocation = nil }
         onRequestCutNodePackage?()
     }
 
     @objc func handlePastePackageMenuAction() {
+        defer { packageMenuLocation = nil }
         onRequestPasteNodePackage?()
     }
 

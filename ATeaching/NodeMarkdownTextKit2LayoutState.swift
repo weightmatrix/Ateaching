@@ -118,12 +118,12 @@ extension NodeMarkdownTextKit2Coordinator {
         return true
     }
 
-    func currentRowIndex(in textView: NodeMarkdownTextKit2TextView) -> Int? {
+    func currentRowIndex(in textView: NodeMarkdownTextKit2TextView, location: Int? = nil) -> Int? {
         let nsText = textView.documentString() as NSString
         if nsText.length == 0 {
             return rowLayouts.isEmpty ? nil : 0
         }
-        let selection = textView.selectedRange()
+        let selection = location.map { NSRange(location: $0, length: 0) } ?? textView.selectedRange()
         guard selection.exact(toLength: nsText.length) != nil else { return nil }
         let safeLocation = selection.location
         if safeLocation == nsText.length,

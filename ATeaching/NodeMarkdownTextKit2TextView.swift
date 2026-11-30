@@ -34,6 +34,7 @@ final class NodeMarkdownTextKit2TextView: NSTextView {
     var onRequestDeleteNodePackage: (() -> Void)?
     var onRequestCutNodePackage: (() -> Void)?
     var onRequestPasteNodePackage: (() -> Void)?
+    var packageMenuLocation: Int?
     var canPasteNodePackage: (() -> Bool)?
     var canCutNodePackage: (() -> Bool)?
     var canDeleteNodePackage: (() -> Bool)?
