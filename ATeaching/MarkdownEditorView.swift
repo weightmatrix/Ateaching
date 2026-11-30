@@ -4759,6 +4759,9 @@ struct MarkdownTextKit2PlainTextEditor: NSViewRepresentable {
 
         func noteUserWheel() {
             suppressScrollSyncUntil = .distantPast
+            if lastAppliedScrollSyncToken == -1, let bridge = parent.scrollSyncBridge, !bridge.syncsPanes {
+                lastAppliedScrollSyncToken = bridge.token
+            }
         }
 
         func scheduleInitialViewportRestore() {
@@ -4769,6 +4772,7 @@ struct MarkdownTextKit2PlainTextEditor: NSViewRepresentable {
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.viewportConnected else { return }
                 defer { self.viewportRestoreScheduled = false }
+                guard self.lastAppliedScrollSyncToken == -1 else { return }
                 self.scrollView?.layoutSubtreeIfNeeded()
                 self.applyExternalScrollSyncIfNeeded()
             }
@@ -5410,7 +5414,13 @@ final class MarkdownTextKit2PlainTextView: NSTextView {
 
     override func scrollWheel(with event: NSEvent) {
         guard !isPreparingDocumentStyle else { return }
-        if event.scrollingDeltaY != 0 { onUserWheel?() }
+        if event.scrollingDeltaY != 0 {
+            onUserWheel?()
+            if usesViewportStyling {
+                viewportStyleResumeTime = DispatchTime.now() + .milliseconds(150)
+                scheduleLargeDocumentViewportStyle()
+            }
+        }
         guard tracksScrollDiagnostics else {
             super.scrollWheel(with: event)
             return
@@ -5778,16 +5788,25 @@ final class MarkdownTextKit2PlainTextView: NSTextView {
     private var usesViewportStyling = false
     private var largeStyledViewport: NSRange?
     private var pendingViewportStyle: DispatchWorkItem?
+    private var viewportStyleResumeTime = DispatchTime(uptimeNanoseconds: 0)
 
     private func scheduleLargeDocumentViewportStyle() {
         guard usesViewportStyling, pendingViewportStyle == nil else { return }
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.pendingViewportStyle = nil
-            self.applyLargeDocumentViewportStyle()
+            if DispatchTime.now() < self.viewportStyleResumeTime {
+                self.scheduleLargeDocumentViewportStyle()
+            } else {
+                self.applyLargeDocumentViewportStyle()
+            }
         }
         pendingViewportStyle = work
-        DispatchQueue.main.async(execute: work)
+        if DispatchTime.now() < viewportStyleResumeTime {
+            DispatchQueue.main.asyncAfter(deadline: viewportStyleResumeTime, execute: work)
+        } else {
+            DispatchQueue.main.async(execute: work)
+        }
     }
 
     private func applyLargeDocumentViewportStyle() {
