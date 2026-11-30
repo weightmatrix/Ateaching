@@ -14,7 +14,7 @@ struct ImmersiveMarkdownEditor: View {
     let style: MarkdownDocumentStyle
     let activeSearchRange: NSRange?
     let commitBridge: MarkdownTextKit2CommitBridge
-    let directory: URL
+    let documentURL: URL
     let initialLine: Int
     var onScroll: (Int) -> Void
 
@@ -29,7 +29,7 @@ struct ImmersiveMarkdownEditor: View {
             ImmersiveMarkdownSurface(
                 source: $source, targetOffset: $targetOffset, quickInputSettings: quickInputSettings, style: style, dark: colorScheme == .dark,
                 activeSearchRange: activeSearchRange, commitBridge: commitBridge,
-                directory: directory, initialLine: initialLine, onScroll: onScroll, onFailure: { failed = true }
+                documentURL: documentURL, initialLine: initialLine, onScroll: onScroll, onFailure: { failed = true }
             )
         }
     }
@@ -80,7 +80,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
     let dark: Bool
     let activeSearchRange: NSRange?
     let commitBridge: MarkdownTextKit2CommitBridge
-    let directory: URL
+    let documentURL: URL
     let initialLine: Int
     let onScroll: (Int) -> Void
     let onFailure: () -> Void
@@ -122,7 +122,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
         func makeWebView() -> WKWebView {
             let configuration = WKWebViewConfiguration()
             configuration.websiteDataStore = .nonPersistent()
-            configuration.setURLSchemeHandler(ImmersiveMarkdownImageLoader(directory: parent.directory),
+            configuration.setURLSchemeHandler(ImmersiveMarkdownImageLoader(documentURL: parent.documentURL),
                                               forURLScheme: "ateaching-md-image")
             configuration.userContentController.add(self, name: "immersive")
             #if os(macOS)
@@ -304,6 +304,17 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                     previousEnd = end
                 }
                 for (range, replacement) in edits.reversed() {
+                    if range.length > 0 {
+                        let removed = editableSource.substring(with: range)
+                        if removed.contains("![") || removed.localizedCaseInsensitiveContains("<img") {
+                            parent.commitBridge.removedImmersiveImagePaths.formUnion(
+                                NodeMarkdownImageResourceManager.imagePaths(in: removed, notebookFileURL: parent.documentURL)
+                            )
+                        }
+                    }
+                    if replacement.contains("![") || replacement.localizedCaseInsensitiveContains("<img") {
+                        NodeMarkdownImageResourceManager.restoreMarkdownImages(in: replacement, documentURL: parent.documentURL)
+                    }
                     editableSource.replaceCharacters(in: range, with: replacement)
                 }
                 parent.commitBridge.markDirty()
@@ -319,7 +330,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                   let data = Data(base64Encoded: encoded),
                   let image = UIImage(data: data), let png = image.pngData() else { return }
             let filename = UUID().uuidString + ".png"
-            let folder = parent.directory.appendingPathComponent("Markdown图片", isDirectory: true)
+            let folder = parent.documentURL.deletingLastPathComponent().appendingPathComponent("Markdown图片", isDirectory: true)
             do {
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                 try png.write(to: folder.appendingPathComponent(filename), options: .atomic)
@@ -346,7 +357,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
 
         private func insertImage(_ url: URL, useMenu: Bool) {
             guard let result = NodeMarkdownImageAssetService.insertMarkdownImage(
-                selectedURL: url, markdownDirectoryURL: parent.directory
+                selectedURL: url, markdownDirectoryURL: parent.documentURL.deletingLastPathComponent()
             ) else {
                 NSSound.beep()
                 return
@@ -438,8 +449,8 @@ private final class ImmersiveMarkdownImageLoader: NSObject, WKURLSchemeHandler {
 
     private let sharedImages: URL?
 
-    init(directory: URL) {
-        self.directory = directory
+    init(documentURL: URL) {
+        self.directory = documentURL.deletingLastPathComponent()
         sharedImages = (try? ArchiveStorage.ensureWorkspace())?
             .appendingPathComponent(ArchiveStorage.systemFolderName, isDirectory: true)
             .appendingPathComponent("Markdown图片", isDirectory: true)

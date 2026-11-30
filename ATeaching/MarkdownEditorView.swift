@@ -763,6 +763,7 @@ final class MarkdownTextKit2CommitBridge: ObservableObject {
     private(set) var hasPendingChanges = false
     var commitHandler: (() -> Void)?
     var isOutlineVisible = false
+    var removedImmersiveImagePaths = Set<String>()
     var interactionTrace: MarkdownInteractionTrace?
     private var pendingRevisionWorkItem: DispatchWorkItem?
 
@@ -814,6 +815,7 @@ struct MarkdownEditorView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var markdownSource = MarkdownEditorSource()
     @State private var lastSavedSource = MarkdownEditorSource()
+    @State private var immersiveImageCleanup: Task<Void, Never>?
 
     private var markdownText: String { markdownSource.text }
     @State private var markdownDiskDigest: String?
@@ -877,7 +879,7 @@ struct MarkdownEditorView: View {
             source: $markdownSource, targetOffset: $targetUTF16Offset,
             quickInputSettings: quickInputSettings, style: documentStyle,
             activeSearchRange: activeSearchRange, commitBridge: textKit2CommitBridge,
-            directory: fileURL.deletingLastPathComponent(), initialLine: viewportBridge.sourceLine ?? 0,
+            documentURL: fileURL, initialLine: viewportBridge.sourceLine ?? 0,
             onScroll: { viewportBridge.publish(source: .web, sourceLine: $0, epoch: epoch) }
         )
         #else
@@ -885,7 +887,7 @@ struct MarkdownEditorView: View {
             source: $markdownSource, targetOffset: $targetUTF16Offset,
             quickInputSettings: quickInputSettings, style: documentStyle,
             activeSearchRange: activeSearchRange, commitBridge: textKit2CommitBridge,
-            directory: fileURL.deletingLastPathComponent(), initialLine: 0, onScroll: { _ in }
+            documentURL: fileURL, initialLine: 0, onScroll: { _ in }
         )
         #endif
     }
@@ -1017,6 +1019,18 @@ struct MarkdownEditorView: View {
             pendingAutoSaveWorkItem?.cancel()
             pendingAutoSaveWorkItem = nil
             saveBeforeClosing()
+            if saveState == .clean, !textKit2CommitBridge.removedImmersiveImagePaths.isEmpty {
+                scheduleImmersiveImageCleanup(previous: lastSavedSource.text, current: lastSavedSource.text)
+            }
+            if saveState == .clean, let cleanup = immersiveImageCleanup {
+                let documentURL = fileURL
+                let persistedSource = lastSavedSource.text
+                Task { @MainActor in
+                    await cleanup.value
+                    guard (try? String(contentsOf: documentURL, encoding: .utf8)) == persistedSource else { return }
+                    NodeMarkdownImageResourceManager.finalizeMarkdownImageStash(source: persistedSource, documentURL: documentURL)
+                }
+            }
             textKit2CommitBridge.interactionTrace?.finish()
         }
         .task(id: textKit2CommitBridge.sourceRevision) {
@@ -1475,6 +1489,9 @@ struct MarkdownEditorView: View {
             try writeCurrentMarkdownText(allowExternalOverwrite: allowExternalOverwrite)
             trace?.stage("save.coordinatedWrite", since: writeStart)
             cloudFileError = ""
+            if renderMode == .immersive || !textKit2CommitBridge.removedImmersiveImagePaths.isEmpty {
+                scheduleImmersiveImageCleanup(previous: lastSavedSource.text, current: markdownText)
+            }
             lastSavedSource = markdownSource
             lastKnownFileModificationDate = fileModificationDate()
             saveState = .clean
@@ -1482,6 +1499,32 @@ struct MarkdownEditorView: View {
             trace?.stage("save.failed", since: saveStart)
             cloudFileError = error.localizedDescription
             saveState = .failed
+        }
+    }
+
+    private func scheduleImmersiveImageCleanup(previous: String, current: String) {
+        let documentURL = fileURL
+        let previousCleanup = immersiveImageCleanup
+        let deletedByEditor = textKit2CommitBridge.removedImmersiveImagePaths
+        textKit2CommitBridge.removedImmersiveImagePaths.removeAll()
+        immersiveImageCleanup = Task { @MainActor in
+            await previousCleanup?.value
+            let removed = await Task.detached(priority: .utility) {
+                let previousPaths = NodeMarkdownImageResourceManager.imagePaths(in: previous, notebookFileURL: documentURL)
+                    .union(deletedByEditor)
+                guard !previousPaths.isEmpty, let workspace = try? ArchiveStorage.ensureWorkspace() else { return Set<String>() }
+                let currentPaths = NodeMarkdownImageResourceManager.imagePaths(in: current, notebookFileURL: documentURL)
+                return NodeMarkdownImageResourceManager.unreferencedMarkdownImages(
+                    candidates: previousPaths.subtracting(currentPaths), workspace: workspace
+                )
+            }.value
+            guard let persisted = try? String(contentsOf: documentURL, encoding: .utf8) else { return }
+            let activePaths = NodeMarkdownImageResourceManager.imagePaths(in: persisted, notebookFileURL: documentURL)
+                .union(NodeMarkdownImageResourceManager.imagePaths(in: markdownText, notebookFileURL: documentURL))
+            NodeMarkdownImageResourceManager.restoreMarkdownImages(in: persisted, documentURL: documentURL)
+            NodeMarkdownImageResourceManager.stashUnreferencedMarkdownImages(
+                removed.subtracting(activePaths), documentURL: documentURL
+            )
         }
     }
 

@@ -203,6 +203,70 @@ nonisolated enum NodeMarkdownImageResourceManager {
         return results
     }
 
+    /// Check only files removed from a saved Markdown document. Unreadable workspace
+    /// documents prevent deletion because they may still reference a candidate.
+    nonisolated static func unreferencedMarkdownImages(
+        candidates: Set<String>, workspace: URL
+    ) -> Set<String> {
+        let root = workspace.standardizedFileURL
+        let imported = root.appendingPathComponent(ArchiveStorage.systemFolderName)
+            .appendingPathComponent("Markdown图片")
+        var remaining = candidates.filter { path in
+            let url = URL(fileURLWithPath: path).standardizedFileURL
+            return url.resolvingSymlinksInPath() == url &&
+                managedImageExtensions.contains(url.pathExtension.lowercased()) &&
+                (isDescendant(url, of: imported) || isManagedWorkspaceImageURL(url, workspaceRoot: root) ||
+                 (isDescendant(url, of: root) && url.deletingLastPathComponent().lastPathComponent == "Markdown图片"))
+        }
+        guard !remaining.isEmpty else { return [] }
+        var readFailed = false
+        guard let files = FileManager.default.enumerator(
+            at: root, includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles, .skipsPackageDescendants],
+            errorHandler: { _, _ in readFailed = true; return false }
+        ) else { return [] }
+        let documentExtensions: Set<String> = ["md", "markdown", "nmd", "nodemarkdown", "csv", "html", "htm", "txt", "json"]
+        for case let file as URL in files where documentExtensions.contains(file.pathExtension.lowercased()) {
+            guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey]) else { return [] }
+            guard values.isRegularFile == true else { continue }
+            if let source = try? String(contentsOf: file, encoding: .utf8) {
+                remaining.subtract(imagePaths(in: source, notebookFileURL: file))
+                // Also preserve reference-style links and documents that encode paths as HTML or CSV.
+                let decoded = source.removingPercentEncoding ?? source
+                remaining = remaining.filter {
+                    let name = URL(fileURLWithPath: $0).lastPathComponent
+                    return !decoded.contains(name)
+                }
+            } else if ["csv", "nmd", "nodemarkdown"].contains(file.pathExtension.lowercased()),
+                      let payload = try? NodeMarkdownFileManager.read(fileURL: file) {
+                remaining.subtract(referencedImageFilePaths(in: payload.0, notebookFileURL: file))
+            } else {
+                return []
+            }
+            if remaining.isEmpty { return [] }
+        }
+        return readFailed ? [] : remaining
+    }
+
+    static func restoreMarkdownImages(in source: String, documentURL: URL) {
+        let manifest = undoImageStashManifestURL(notebookFileURL: documentURL)
+        guard FileManager.default.fileExists(atPath: manifest.path) else { return }
+        _ = restoreStashedImages(atOriginalPaths: imagePaths(in: source, notebookFileURL: documentURL),
+                                 notebookFileURL: documentURL)
+    }
+
+    static func stashUnreferencedMarkdownImages(_ paths: Set<String>, documentURL: URL) {
+        for path in paths {
+            let image = URL(fileURLWithPath: path)
+            _ = stashManagedImageForUndo(image, notebookFileURL: documentURL)
+        }
+    }
+
+    static func finalizeMarkdownImageStash(source: String, documentURL: URL) {
+        restoreMarkdownImages(in: source, documentURL: documentURL)
+        try? FileManager.default.removeItem(at: undoImageStashRootURL(notebookFileURL: documentURL))
+    }
+
     /// Removes only managed images whose physical paths are not referenced by any
     /// NodeMarkdown or Markdown document in the workspace.
     nonisolated static func removeUnreferencedManagedImagesInWorkspace() throws -> NodeMarkdownImageCleanupResult {
@@ -567,13 +631,13 @@ nonisolated enum NodeMarkdownImageResourceManager {
             .appendingPathComponent(ArchiveStorage.teachingPlanFolderName, isDirectory: true)
     }
 
-    private static func isDescendant(_ candidate: URL, of root: URL) -> Bool {
+    private nonisolated static func isDescendant(_ candidate: URL, of root: URL) -> Bool {
         let candidatePath = candidate.standardizedFileURL.path
         let rootPath = root.standardizedFileURL.path
         return candidatePath == rootPath || candidatePath.hasPrefix(rootPath + "/")
     }
 
-    private static func isManagedWorkspaceImageURL(_ url: URL, workspaceRoot: URL) -> Bool {
+    private nonisolated static func isManagedWorkspaceImageURL(_ url: URL, workspaceRoot: URL) -> Bool {
         let standardized = url.standardizedFileURL
         guard isDescendant(standardized, of: workspaceRoot) else { return false }
         let components = standardized.pathComponents

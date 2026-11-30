@@ -1,6 +1,6 @@
 import {EditorView, Decoration, ViewPlugin, WidgetType, keymap} from "@codemirror/view"
 import {EditorSelection, EditorState, StateEffect, StateField, Transaction} from "@codemirror/state"
-import {foldService, foldKeymap, foldedRanges, unfoldEffect, syntaxTree} from "@codemirror/language"
+import {foldService, foldKeymap, foldedRanges, unfoldEffect, ensureSyntaxTree, syntaxTree} from "@codemirror/language"
 import {markdown} from "@codemirror/lang-markdown"
 import {GFM} from "@lezer/markdown"
 import {basicSetup} from "codemirror"
@@ -92,6 +92,48 @@ const teachingInline = {
     }
   }]
 }
+
+const protectImageLinks = EditorState.transactionFilter.of(tr => {
+  if (!tr.docChanged || tr.isUserEvent("undo") || tr.isUserEvent("redo") || tr.annotation(Transaction.remote)) return tr
+  const {doc} = tr.startState
+  const changes = []
+  let expanded = false
+  tr.changes.iterChanges((from, to, _fromB, _toB, inserted) => {
+    if (from < to) {
+      const first = doc.lineAt(from), last = doc.lineAt(to)
+      const text = doc.sliceString(first.from, last.to)
+      if (text.includes("![") || /<img\b/i.test(text)) {
+        const tree = ensureSyntaxTree(tr.startState, last.to, 8) ?? syntaxTree(tr.startState)
+        tree.iterate({from, to, enter(node) {
+          if (node.from >= to || node.to <= from) return
+          if (node.name === "Image" || node.name === "TeachingImage" || node.name === "HTMLBlock") {
+            const end = node.name === "HTMLBlock"
+              ? /^<img\b[^<>]*>/i.exec(doc.sliceString(node.from, Math.min(node.to, node.from + 8192)))?.[0].length
+              : node.to - node.from
+            if (!end || node.from + end <= from) return
+            const start = Math.min(from, node.from), finish = Math.max(to, node.from + end)
+            expanded ||= start !== from || finish !== to
+            from = start
+            to = finish
+            return false
+          }
+        }})
+      }
+    }
+    const previous = changes.at(-1)
+    if (previous && previous.to > from) {
+      previous.to = Math.max(previous.to, to)
+      previous.insert += inserted.toString()
+    } else {
+      changes.push({from, to, insert: inserted.toString()})
+    }
+  })
+  if (!expanded) return tr
+  const changeSet = tr.startState.changes(changes)
+  const selection = tr.newSelection.map(tr.changes.invert(doc)).map(changeSet)
+  return {changes: changeSet, selection, effects: tr.effects, annotations: tr.annotation(Transaction.userEvent)
+    ? Transaction.userEvent.of(tr.annotation(Transaction.userEvent)) : [], scrollIntoView: tr.scrollIntoView}
+})
 
 const updateSearch = StateEffect.define()
 const nativeSearch = StateField.define({
@@ -452,7 +494,8 @@ const preview = ViewPlugin.fromClass(class {
               const alt = name === "Image" ? state.sliceDoc(from + 2, node.node.getChildren("LinkMark")[1]?.from ?? to) : "课件图片"
               const suffix = name === "Image" && /^\{width=(\d+)\}/.exec(state.sliceDoc(to, Math.min(to + 24, state.doc.lineAt(to).to)))
               const width = Math.min(2000, Number(suffix?.[1] ?? (attribute && /\bwidth\s*=\s*["']?(\d+)/i.exec(raw)?.[1])) || 0)
-              result.push(Decoration.replace({widget: new ImageWidget(source, alt, width)}).range(from, to + (suffix?.[0].length ?? 0)))
+              result.push(Decoration.replace({widget: new ImageWidget(source, alt, width)}).range(from, to))
+              if (suffix) result.push(hidden.range(to, to + suffix[0].length))
               return false
             }
           }
@@ -661,7 +704,7 @@ window.immersive = {
         EditorState.lineSeparator.of("\n"),
         basicSetup, markdown({extensions: [GFM, formula, teachingInline]}),
         EditorView.lineWrapping, headingsFold, keymap.of(foldKeymap),
-        nativeSearch, preview, followLink, quickInput,
+        nativeSearch, preview, followLink, quickInput, protectImageLinks,
         EditorView.domEventObservers({
           scroll: scheduleScroll,
           compositionend(_event, view) {

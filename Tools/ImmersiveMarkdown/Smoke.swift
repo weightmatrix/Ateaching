@@ -78,6 +78,7 @@ import WebKit
                 try await checkActiveListAlignment()
                 try await checkHTMLAndQuickInput()
                 try await checkImageAndMenu()
+                try await checkImageDeletion()
                 let repeated = String(repeating: "中文课件 **加粗** 与 $x^2$。\n", count: 20_000)
                 let stats = try await view.callAsyncJavaScript("""
                 const begin = performance.now();
@@ -228,6 +229,30 @@ import WebKit
             exit(13)
         }
         print("PASS: right-click preserves insertion point and pasted image token previews at its requested width")
+    }
+
+    private func checkImageDeletion() async throws {
+        let token = "![实验图](../系统/Markdown图片/样例.png)"
+        let source = "正文\n\n" + token + "{width=320}"
+        let start = (source as NSString).range(of: token).location
+        let count = edits.count
+        _ = try await view.callAsyncJavaScript("""
+        window.immersive.open(source, 8, 0);
+        const input = document.querySelector('.cm-content');
+        input.focus();
+        window.immersive.reveal(offset, -1, -1);
+        input.dispatchEvent(new KeyboardEvent('keydown', {key:'Backspace', keyCode:8, bubbles:true, cancelable:true}));
+        """, arguments: ["source": source, "offset": start + 4], contentWorld: .page)
+        try await Task.sleep(for: .milliseconds(100))
+        let remaining = try await view.callAsyncJavaScript("return document.querySelector('.cm-content').textContent",
+            contentWorld: .page)
+        guard edits.count == count + 1, let edit = edits.last?.first,
+              edit[0] as? Int == start, edit[1] as? Int == start + token.utf16.count,
+              edit[2] as? String == "", (remaining as? String)?.contains("{width=320}") == true else {
+            print("Image deletion:", Array(edits.dropFirst(count)), remaining ?? "nil")
+            exit(14)
+        }
+        print("PASS: backspace deletes an entire image link and leaves the width suffix")
     }
 
     private func checkMarkdownBlocks() async throws {
