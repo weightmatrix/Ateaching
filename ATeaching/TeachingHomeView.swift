@@ -282,28 +282,37 @@ struct TeachingHomeView: View {
                 statusMessage = ""
             }
         } label: {
-            actionLabel(title, systemImage: systemImage)
-                .foregroundStyle(selectedPage == page ? (isSoftGold ? Color.primary : .accentColor) : .secondary)
-                .padding(.horizontal, 12)
-                .frame(height: isSoftGold ? 38 : 32)
-                .background {
-                    if !isSoftGold && selectedPage == page {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(Color.accentColor.opacity(0.14))
-                    }
+            Group {
+                if isSoftGold {
+                    Text(title)
+                        .font(.system(size: 14, weight: selectedPage == page ? .semibold : .medium))
+                        .fixedSize(horizontal: true, vertical: false)
+                } else {
+                    actionLabel(title, systemImage: systemImage)
                 }
-                .overlay(alignment: .bottom) {
-                    if isSoftGold && selectedPage == page {
-                        Capsule().fill(designStyle.accent)
-                            .frame(height: 2)
-                            .padding(.horizontal, 10)
-                            .allowsHitTesting(false)
-                    }
+            }
+            .foregroundStyle(selectedPage == page ? (isSoftGold ? Color.primary : .accentColor) : .secondary)
+            .padding(.horizontal, 12)
+            .frame(height: isSoftGold ? 38 : 32)
+            .background {
+                if !isSoftGold && selectedPage == page {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.accentColor.opacity(0.14))
                 }
-                .contentShape(Rectangle())
+            }
+            .overlay(alignment: .bottom) {
+                if isSoftGold && selectedPage == page {
+                    Capsule().fill(designStyle.accent)
+                        .frame(height: 2)
+                        .padding(.horizontal, 10)
+                        .allowsHitTesting(false)
+                }
+            }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .help(title)
+        .accessibilityAddTraits(selectedPage == page ? .isSelected : [])
     }
 
     private var usesCompactIconOnlyButtons: Bool {
@@ -316,8 +325,10 @@ struct TeachingHomeView: View {
 
     @ViewBuilder
     private func actionLabel(_ title: String, systemImage: String) -> some View {
-        if usesCompactIconOnlyButtons {
-            Image(systemName: systemImage)
+        if isSoftGold || usesCompactIconOnlyButtons {
+            Label(title, systemImage: systemImage)
+                .labelStyle(.iconOnly)
+                .help(title)
         } else {
             Label(title, systemImage: systemImage)
         }
