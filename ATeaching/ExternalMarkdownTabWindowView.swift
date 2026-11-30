@@ -259,8 +259,7 @@ enum ExternalMarkdownWindowPresenter {
         window.center()
         window.contentView = NSHostingView(
             rootView: MarkdownEditorView(fileURL: standardizedURL, openRequestedAt: requestedAt)
-                .environment(\.font, .system(size: 14, weight: .regular, design: .monospaced))
-                .monospaced()
+                .environment(\.font, .system(size: 14, weight: .regular))
         )
         singleWindows[key] = window
         show(window)
@@ -283,8 +282,7 @@ enum ExternalMarkdownWindowPresenter {
         window.center()
         window.contentView = NSHostingView(
             rootView: ExternalMarkdownTabWindowView()
-                .environment(\.font, .system(size: 14, weight: .regular, design: .monospaced))
-                .monospaced()
+                .environment(\.font, .system(size: 14, weight: .regular))
         )
         tabWindow = window
         show(window)

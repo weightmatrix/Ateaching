@@ -159,7 +159,8 @@ struct TeachingInstitutionListPanel: View {
 
     private func moneyBadge(_ text: String, color: Color) -> some View {
         Text(text)
-            .font(.system(size: 16, weight: .bold, design: .monospaced))
+            .font(.system(size: 16, weight: .bold))
+            .monospacedDigit()
             .padding(.horizontal, 10)
             .padding(.vertical, 4)
             .background(
@@ -178,7 +179,8 @@ struct TeachingInstitutionListPanel: View {
                 .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(.secondary)
             Text(value)
-                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                .font(.system(size: 12, weight: .semibold))
+                .monospacedDigit()
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
         }
@@ -191,7 +193,8 @@ struct TeachingInstitutionListPanel: View {
                 .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(.secondary)
             Text(value)
-                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                .font(.system(size: 11, weight: .semibold))
+                .monospacedDigit()
                 .lineLimit(1)
                 .minimumScaleFactor(0.55)
         }

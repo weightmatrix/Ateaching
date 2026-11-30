@@ -66,7 +66,7 @@ struct AutoFillManagementView: View {
                                 .font(.system(size: 28, weight: .semibold))
                                 .foregroundStyle(entry.iconColor)
                             Text(entry.name)
-                                .font(.system(size: 24, weight: .medium, design: .monospaced))
+                                .font(.system(size: 24, weight: .medium))
                                 .lineLimit(1)
                         }
                         .padding(.vertical, 4)

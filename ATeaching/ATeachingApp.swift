@@ -14,8 +14,7 @@ struct ATeachingApp: App {
     var body: some Scene {
         WindowGroup(AppDisplayTitle.defaultMainWindowTitle, id: ATeachingWindowID.main) {
             ATeachingRootWindowView()
-                .environment(\.font, .system(size: 14, weight: .regular, design: .monospaced))
-                .monospaced()
+                .environment(\.font, .system(size: 14, weight: .regular))
                 .modifier(TeachingSkinAppearance())
                 .task {
                     await ATeachingLaunchBootstrapper.bootstrapIfNeeded()
@@ -39,8 +38,7 @@ struct ATeachingApp: App {
             NavigationStack {
                 AppSettingsView()
             }
-            .environment(\.font, .system(size: 14, weight: .regular, design: .monospaced))
-            .monospaced()
+            .environment(\.font, .system(size: 14, weight: .regular))
                 .modifier(TeachingSkinAppearance())
             .frame(minWidth: 640, minHeight: 560)
         }
@@ -49,8 +47,7 @@ struct ATeachingApp: App {
         WindowGroup(id: ATeachingExternalMarkdownWindowID.markdownEditor, for: String.self) { $filePath in
             if let filePath {
                 MarkdownEditorView(fileURL: URL(fileURLWithPath: filePath))
-                    .environment(\.font, .system(size: 14, weight: .regular, design: .monospaced))
-                    .monospaced()
+                    .environment(\.font, .system(size: 14, weight: .regular))
                 .modifier(TeachingSkinAppearance())
             } else {
                 Text("未选择Markdown文件")
@@ -62,8 +59,7 @@ struct ATeachingApp: App {
         WindowGroup(id: "nodemarkdown-editor", for: String.self) { $filePath in
             if let filePath {
                 NodeMarkdownEditorView(fileURL: URL(fileURLWithPath: filePath))
-                    .environment(\.font, .system(size: 14, weight: .regular, design: .monospaced))
-                    .monospaced()
+                    .environment(\.font, .system(size: 14, weight: .regular))
                 .modifier(TeachingSkinAppearance())
             } else {
                 Text("未选择NodeMarkdown文件")
@@ -75,8 +71,7 @@ struct ATeachingApp: App {
         WindowGroup(id: "teaching-course-page", for: String.self) { $studentID in
             if let studentID {
                 TeachingCoursePageWindowHostView(studentID: studentID)
-                    .environment(\.font, .system(size: 14, weight: .regular, design: .monospaced))
-                    .monospaced()
+                    .environment(\.font, .system(size: 14, weight: .regular))
                 .modifier(TeachingSkinAppearance())
             } else {
                 Text("未选择学生")
@@ -453,8 +448,7 @@ private enum ATeachingMacMainWindowPresenter {
 private struct MacFallbackMainWindowRoot: View {
     var body: some View {
         ATeachingRootWindowView()
-            .environment(\.font, .system(size: 14, weight: .regular, design: .monospaced))
-            .monospaced()
+            .environment(\.font, .system(size: 14, weight: .regular))
                 .modifier(TeachingSkinAppearance())
             .task {
                 await ATeachingLaunchBootstrapper.bootstrapIfNeeded()

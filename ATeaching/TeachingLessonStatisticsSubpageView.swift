@@ -320,7 +320,8 @@ struct TeachingLessonStatisticsSubpageView: View {
                     Text("该月总钱数")
                         .font(.subheadline.weight(.semibold))
                     Text("\(formatMoney(summary.totalFee))元")
-                        .font(.system(size: 15, weight: .semibold, design: .monospaced))
+                        .font(.system(size: 15, weight: .semibold))
+                        .monospacedDigit()
                 }
 
                 if summary.institutionSummaries.isEmpty {
@@ -357,10 +358,12 @@ struct TeachingLessonStatisticsSubpageView: View {
                 .lineLimit(nil)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Text("\(formatHours(item.hours))小时;")
-                .font(.system(size: 13, weight: .medium, design: .monospaced))
+                .font(.system(size: 13, weight: .medium))
+                .monospacedDigit()
                 .frame(width: 96, alignment: .leading)
             Text("\(formatMoney(item.fee))元；")
-                .font(.system(size: 13, weight: .medium, design: .monospaced))
+                .font(.system(size: 13, weight: .medium))
+                .monospacedDigit()
                 .frame(width: 96, alignment: .leading)
         }
         .font(.system(size: 13, weight: .medium))
@@ -375,7 +378,8 @@ struct TeachingLessonStatisticsSubpageView: View {
     private func scheduleLessonRow(_ item: LessonDisplayItem) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(item.timeText)
-                .font(.system(size: 13, design: .monospaced))
+                .font(.system(size: 13))
+                .monospacedDigit()
                 .frame(width: 72, alignment: .leading)
             Text(item.institutionName)
                 .lineLimit(nil)
@@ -427,14 +431,16 @@ struct TeachingLessonStatisticsSubpageView: View {
             Text("总时长")
                 .font(.subheadline.weight(.semibold))
             Text("\(formatHours(summary.hours))小时")
-                .font(.system(size: 15, weight: .bold, design: .monospaced))
+                .font(.system(size: 15, weight: .bold))
+                .monospacedDigit()
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4)
                 .background(Capsule(style: .continuous).fill(Color.green.opacity(0.28)))
             Text("总收入")
                 .font(.subheadline.weight(.semibold))
             Text("\(formatMoney(summary.fee))元")
-                .font(.system(size: 15, weight: .bold, design: .monospaced))
+                .font(.system(size: 15, weight: .bold))
+                .monospacedDigit()
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4)
                 .background(Capsule(style: .continuous).fill(Color.yellow.opacity(0.32)))
@@ -478,14 +484,16 @@ struct TeachingLessonStatisticsSubpageView: View {
 
             VStack(alignment: .trailing, spacing: 4) {
                 Text(priceText(institution.defaultPriceForTwoHours))
-                    .font(.system(size: 12, design: .monospaced))
+                    .font(.system(size: 12))
+                    .monospacedDigit()
                     .foregroundStyle(.secondary)
 
                 VStack(alignment: .trailing, spacing: 2) {
                     Text(institutionMonthSummaryText(label: "本月", summary: summary.currentMonth))
                     Text(institutionMonthSummaryText(label: "上月", summary: summary.previousMonth))
                 }
-                .font(.system(size: 12, weight: .medium, design: .monospaced))
+                .font(.system(size: 12, weight: .medium))
+                .monospacedDigit()
                 .foregroundStyle(.primary)
             }
         }

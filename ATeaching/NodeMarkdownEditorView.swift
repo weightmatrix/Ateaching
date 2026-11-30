@@ -4995,7 +4995,7 @@ private struct NodeMarkdownTOCPanelView: View {
                 onSelect(heading)
             } label: {
                 Text(heading.title)
-                    .font(.system(size: 12, weight: .regular, design: .monospaced))
+                    .font(.system(size: 12))
                     .lineLimit(1)
                     .padding(.leading, 6 + CGFloat(max(0, heading.level - 1)) * 10)
                     .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)

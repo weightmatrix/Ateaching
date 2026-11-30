@@ -61,7 +61,7 @@ struct LessonPlanManagementView: View {
                             .foregroundStyle(entry.isDirectory ? appHighlightBlue : .orange)
                             .frame(width: 36, height: 36)
                         Text(entry.name)
-                            .font(.system(size: 15, weight: .medium, design: .monospaced))
+                            .font(.system(size: 15, weight: .medium))
                             .lineLimit(1)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         if entry.isDirectory {

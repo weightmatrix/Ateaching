@@ -277,7 +277,7 @@ struct TeachingCoursePageView: View {
                                     showLessonChecklistSheet = false
                                 } label: {
                                     Text(fileURL.deletingPathExtension().lastPathComponent)
-                                        .font(.body.monospaced())
+                                        .font(.body)
                                         .lineLimit(1)
                                 }
                             }
@@ -399,7 +399,7 @@ struct TeachingCoursePageView: View {
                     List(conflictItems) { item in
                         VStack(alignment: .leading, spacing: 6) {
                             Text(item.displayText)
-                                .font(.caption.monospaced())
+                                .font(.caption)
                             HStack(spacing: 8) {
                                 Button("采用母本") {
                                     resolveConflict(item, action: .acceptSource)

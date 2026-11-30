@@ -26,7 +26,7 @@ struct TeachingLessonChecklistPickerView: View {
                             courseChecklistPickingTarget = TeachingLessonChecklistPickingTarget(id: fileURL.path)
                         } label: {
                             Text(fileURL.deletingPathExtension().lastPathComponent)
-                                .font(.body.monospaced())
+                                .font(.body)
                                 .lineLimit(1)
                         }
                     }

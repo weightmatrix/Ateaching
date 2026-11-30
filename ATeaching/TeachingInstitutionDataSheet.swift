@@ -43,7 +43,8 @@ struct TeachingInstitutionDataSheet: View {
                         .foregroundStyle(.secondary)
                     Text("总课费：\(formatMoney(summary.totalFee))元")
                 }
-                .font(.system(size: 15, weight: .semibold, design: .monospaced))
+                .font(.system(size: 15, weight: .semibold))
+                .monospacedDigit()
 
                 if summary.items.isEmpty {
                     ContentUnavailableView("本月暂无课程", systemImage: "calendar.badge.clock")
@@ -368,7 +369,8 @@ struct TeachingInstitutionDataExportSnapshotView: View {
             }
 
             Text("总课时：\(formatHours(summary.totalHours))小时 | 总课费：\(formatMoney(summary.totalFee))元")
-                .font(.system(size: 22, weight: .semibold, design: .monospaced))
+                .font(.system(size: 22, weight: .semibold))
+                .monospacedDigit()
 
             VStack(alignment: .leading, spacing: 8) {
                 let widths = columnWidths(for: summary)
