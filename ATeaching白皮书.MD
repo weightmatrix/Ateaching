@@ -1,3 +1,7 @@
+## AppIcon 资源整理
+
+AppIcon 图标集仅保留配置中分配给各尺寸及外观的资源。18 张历史图稿移至 `Design/BrandIcons/Archive-AppIcon`。
+
 ## 沉浸编辑长文档点击诊断（1.2611301903 / 1058）
 
 长文档启用 Markdown.ImmersiveClick 诊断，记录点击坐标、UTF-16 选区、视口与滚动位置和程序定位信息，每次点击合并为一条日志。
