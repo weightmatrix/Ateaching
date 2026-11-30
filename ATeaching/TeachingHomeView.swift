@@ -55,6 +55,12 @@ struct TeachingHomeView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
 
+    private var designStyle: AppBackgroundSettings.DesignStyle {
+        AppBackgroundSettingsStore.load().designStyle
+    }
+
+    private var isSoftGold: Bool { designStyle == .softGold }
+
     var body: some View {
         VStack(spacing: 12) {
             topButtons
@@ -69,7 +75,8 @@ struct TeachingHomeView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(usesCompactIconOnlyButtons ? 10 : 16)
+        .padding(.horizontal, usesCompactIconOnlyButtons ? 10 : (isSoftGold ? 24 : 16))
+        .padding(.vertical, usesCompactIconOnlyButtons ? 10 : 16)
         .task {
             guard !didLoadStudents else { return }
             didLoadStudents = true
@@ -192,14 +199,25 @@ struct TeachingHomeView: View {
                 pageButton(title: "排课网", systemImage: "calendar", page: .schedule)
                 pageButton(title: "同步", systemImage: "arrow.triangle.2.circlepath", page: .sync)
             }
-            .padding(4)
-            .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .stroke(Color.primary.opacity(0.07), lineWidth: 1)
+            .padding(isSoftGold ? 0 : 4)
+            .background {
+                if !isSoftGold {
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(.thinMaterial)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 1)
+                        }
+                }
             }
             Spacer()
             topActionButtons
+        }
+        .overlay(alignment: .bottom) {
+            if isSoftGold {
+                Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 1)
+                    .allowsHitTesting(false)
+            }
         }
     }
 
@@ -265,13 +283,23 @@ struct TeachingHomeView: View {
             }
         } label: {
             actionLabel(title, systemImage: systemImage)
-                .foregroundStyle(selectedPage == page ? Color.accentColor : .secondary)
+                .foregroundStyle(selectedPage == page ? (isSoftGold ? Color.primary : .accentColor) : .secondary)
                 .padding(.horizontal, 12)
-                .frame(height: 32)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(selectedPage == page ? Color.accentColor.opacity(0.14) : .clear)
-                )
+                .frame(height: isSoftGold ? 38 : 32)
+                .background {
+                    if !isSoftGold && selectedPage == page {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.accentColor.opacity(0.14))
+                    }
+                }
+                .overlay(alignment: .bottom) {
+                    if isSoftGold && selectedPage == page {
+                        Capsule().fill(designStyle.accent)
+                            .frame(height: 2)
+                            .padding(.horizontal, 10)
+                            .allowsHitTesting(false)
+                    }
+                }
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -348,10 +376,17 @@ struct TeachingHomeView: View {
     }
 
     private var teachingMainPanel: some View {
-        let designStyle = AppBackgroundSettingsStore.load().designStyle
-        return VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 18) {
             HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: 5) {
+                if isSoftGold {
+                    Text("授课")
+                        .font(.system(size: 30, weight: .bold))
+                    if !students.isEmpty {
+                        Text("\(students.count) 位学生")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
                     Text(students.isEmpty ? (hasLoadedStudentsSnapshot ? "添加学生后，即可从这里进入课堂" : "学生设置尚未加载，请查看下方提示") : "选择一位学生进入课堂 · 共 \(students.count) 位")
                         .font(.system(size: 13))
                         .foregroundStyle(.secondary)
@@ -370,9 +405,10 @@ struct TeachingHomeView: View {
                     .foregroundStyle(.secondary)
             } else {
                 let tasks = isReflectionTrackingEnabled ? reflectionTasks : [:]
-                let columns = [GridItem(.adaptive(minimum: 220, maximum: 320), spacing: 14, alignment: .top)]
+                let spacing: CGFloat = isSoftGold ? 12 : 14
+                let columns = [GridItem(.adaptive(minimum: isSoftGold ? 195 : 220, maximum: isSoftGold ? 270 : 320), spacing: spacing, alignment: .top)]
                 ScrollView {
-                    LazyVGrid(columns: columns, spacing: 14) {
+                    LazyVGrid(columns: columns, spacing: spacing) {
                         ForEach(students) { student in
                             Button {
                                 let needsInitialize = pendingInitializationStudentIDs.contains(student.id) || !isStudentInitialized(student)
@@ -381,11 +417,11 @@ struct TeachingHomeView: View {
                             } label: {
                                 HStack(spacing: 8) {
                                     Image(systemName: student.iconName)
-                                        .font(.system(size: 21, weight: .semibold))
+                                        .font(.system(size: isSoftGold ? 16 : 21, weight: .semibold))
                                         .foregroundStyle(student.displayColor)
-                                        .frame(width: 46, height: 46)
+                                        .frame(width: isSoftGold ? 34 : 46, height: isSoftGold ? 34 : 46)
                                         .background(student.displayColor.opacity(0.13), in: Circle())
-                                        .padding(.trailing, 6)
+                                        .padding(.trailing, isSoftGold ? 2 : 6)
                                     Text(student.name)
                                         .font(.system(size: 15, weight: .semibold))
                                         .foregroundStyle(.primary)
@@ -397,17 +433,21 @@ struct TeachingHomeView: View {
                                         Color.clear.frame(width: 30, height: 30)
                                     }
                                 }
-                                .frame(maxWidth: .infinity, minHeight: 58)
-                                .padding(14)
-                                .background(
-                                    RoundedRectangle(cornerRadius: designStyle == .minimal ? 8 : 16, style: .continuous)
-                                        .fill(designStyle == .apple ? Color.primary.opacity(0.045) : Color.primary.opacity(designStyle == .vibrant ? 0.07 : 0.025))
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: designStyle == .minimal ? 8 : 16, style: .continuous)
-                                                .stroke(Color.secondary.opacity(designStyle == .apple ? 0.12 : 0.18), lineWidth: 1)
-                                        )
-                                        .shadow(color: designStyle == .apple ? Color.black.opacity(0.08) : .clear, radius: 12, y: 6)
-                                )
+                                .frame(maxWidth: .infinity, minHeight: isSoftGold ? 48 : 58)
+                                .padding(isSoftGold ? 10 : 14)
+                                .background {
+                                    if isSoftGold {
+                                        TeachingSoftGoldCardBackground()
+                                    } else {
+                                        RoundedRectangle(cornerRadius: designStyle == .minimal ? 8 : 16, style: .continuous)
+                                            .fill(designStyle == .apple ? Color.primary.opacity(0.045) : Color.primary.opacity(designStyle == .vibrant ? 0.07 : 0.025))
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: designStyle == .minimal ? 8 : 16, style: .continuous)
+                                                    .stroke(Color.secondary.opacity(designStyle == .apple ? 0.12 : 0.18), lineWidth: 1)
+                                            )
+                                            .shadow(color: designStyle == .apple ? Color.black.opacity(0.08) : .clear, radius: 12, y: 6)
+                                    }
+                                }
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
@@ -421,20 +461,20 @@ struct TeachingHomeView: View {
                                             Button {
                                                 openReflection(student: student, task: task)
                                             } label: {
-                                                TeachingReflectionBrushMark(isComplete: task.isComplete)
+                                                TeachingReflectionBrushMark(isComplete: task.isComplete, isSubtle: isSoftGold)
                                                     .frame(width: 30, height: 30)
                                                     .contentShape(Rectangle())
                                             }
                                             .buttonStyle(.plain)
                                             .accessibilityLabel(task.isComplete ? "课反已完成" : "打开待完成课反")
                                         } else {
-                                            TeachingReflectionBrushMark(isComplete: true)
+                                            TeachingReflectionBrushMark(isComplete: true, isSubtle: isSoftGold)
                                                 .frame(width: 30, height: 30)
                                                 .allowsHitTesting(false)
                                                 .accessibilityHidden(true)
                                         }
                                     }
-                                    .padding(.trailing, 14)
+                                    .padding(.trailing, isSoftGold ? 10 : 14)
                                 }
                             }
                             .contextMenu {
@@ -506,6 +546,7 @@ struct TeachingHomeView: View {
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 8)
+        .frame(maxWidth: isSoftGold ? 1100 : .infinity, alignment: .leading)
     }
 
     private func coursePage(for student: TeachingStudentItem) -> some View {
@@ -1036,12 +1077,32 @@ struct TeachingHomeView: View {
     }
 }
 
+private struct TeachingSoftGoldCardBackground: View {
+    @State private var isHovered = false
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .fill(Color.primary.opacity(isHovered ? 0.06 : 0.022))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(isHovered ? 0.14 : 0.055))
+            }
+            .onHover { isHovered = $0 }
+            .animation(.easeOut(duration: 0.15), value: isHovered)
+    }
+}
+
 private struct TeachingReflectionBrushMark: View {
     let isComplete: Bool
+    var isSubtle = false
 
     var body: some View {
         Canvas { context, _ in
-            let ink: Color = isComplete ? .green : .orange
+            if isSubtle {
+                context.translateBy(x: 6, y: 6)
+                context.scaleBy(x: 0.6, y: 0.6)
+            }
+            let ink: Color = isComplete ? (isSubtle ? .green.opacity(0.65) : .green) : .orange
             let box = Path { path in
                 path.move(to: CGPoint(x: 5, y: 6))
                 path.addQuadCurve(to: CGPoint(x: 24, y: 5), control: CGPoint(x: 14, y: 4))

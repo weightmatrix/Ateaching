@@ -63,6 +63,10 @@ private struct AppBackgroundView: View {
                 startPoint: .topLeading, endPoint: .bottomTrailing
             )
             .overlay { VictorianWallpaper() }
+        } else if design == .softGold {
+            colorScheme == .dark
+                ? Color(red: 0.10, green: 0.095, blue: 0.085)
+                : Color(red: 0.985, green: 0.977, blue: 0.960)
         } else if design == .minimal {
             plainBackground
         } else if design == .vibrant {

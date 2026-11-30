@@ -99,21 +99,25 @@ struct ContentView: View {
 
     #if os(macOS)
     private var macMainNavigation: some View {
-        NavigationStack {
+        let design = AppBackgroundSettingsStore.load().designStyle
+        let isSoftGold = design == .softGold
+        return NavigationStack {
             HStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 10) {
                         Image(systemName: "graduationcap.fill")
-                            .font(.system(size: 18, weight: .semibold))
+                            .font(.system(size: isSoftGold ? 15 : 18, weight: .semibold))
                             .foregroundStyle(.white)
-                            .frame(width: 34, height: 34)
-                            .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            .frame(width: isSoftGold ? 28 : 34, height: isSoftGold ? 28 : 34)
+                            .background(isSoftGold ? design.accent : Color.accentColor, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                         VStack(alignment: .leading, spacing: 1) {
                             Text("李知本")
                                 .font(.system(size: 15, weight: .semibold))
-                            Text("授课系统")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
+                            if !isSoftGold {
+                                Text("授课系统")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
                     .padding(.horizontal, 12)
@@ -131,12 +135,12 @@ struct ContentView: View {
                                     .font(.system(size: 14, weight: selectedTab == tab ? .semibold : .regular))
                                 Spacer()
                             }
-                            .foregroundStyle(selectedTab == tab ? tab.accentColor : .primary)
+                            .foregroundStyle(isSoftGold ? (selectedTab == tab ? Color.primary : .secondary) : (selectedTab == tab ? tab.accentColor : .primary))
                             .padding(.horizontal, 12)
                             .frame(height: 38)
                             .background(
                                 RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    .fill(selectedTab == tab ? tab.accentColor.opacity(0.14) : .clear)
+                                    .fill(selectedTab == tab ? (isSoftGold ? design.accent : tab.accentColor).opacity(isSoftGold ? 0.13 : 0.14) : .clear)
                             )
                             .contentShape(Rectangle())
                         }
@@ -145,9 +149,18 @@ struct ContentView: View {
                     Spacer()
                 }
                 .padding(14)
-                .frame(width: 205)
-                .background(.ultraThinMaterial)
-                .overlay(alignment: .trailing) { Divider() }
+                .frame(width: isSoftGold ? 172 : 205)
+                .background {
+                    if isSoftGold {
+                        AppBackgroundVisualStyle.pageBackground
+                            .overlay { Color.primary.opacity(0.035) }
+                    } else {
+                        Rectangle().fill(.ultraThinMaterial)
+                    }
+                }
+                .overlay(alignment: .trailing) {
+                    if !isSoftGold { Divider() }
+                }
 
                 currentPage
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

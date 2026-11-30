@@ -416,14 +416,15 @@ enum TeachingTab: CaseIterable, Hashable {
     }
 
     var accentColor: Color {
-        if AppBackgroundSettingsStore.load().designStyle == .apple {
+        let style = AppBackgroundSettingsStore.load().designStyle
+        if style == .apple {
             return .accentColor
         }
-        if AppBackgroundSettingsStore.load().designStyle == .minimal {
+        if style == .minimal {
             return .primary
         }
-        if AppBackgroundSettingsStore.load().designStyle.isOrnamental {
-            return AppBackgroundSettingsStore.load().designStyle.accent
+        if style == .softGold || style.isOrnamental {
+            return style.accent
         }
         switch self {
         case .frequent: return .yellow
