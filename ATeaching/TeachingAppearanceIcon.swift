@@ -13,10 +13,14 @@ final class TeachingAppearanceIcon {
         guard appearanceObserver == nil else { return }
         appearanceObserver = DistributedNotificationCenter.default().addObserver(
             forName: NSNotification.Name("AppleInterfaceThemeChangedNotification"), object: nil, queue: .main
-        ) { [weak self] _ in Task { @MainActor in self?.refresh() } }
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refresh() }
+        }
         activationObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
-        ) { [weak self] _ in Task { @MainActor in self?.refresh() } }
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refresh() }
+        }
         refresh()
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.refresh() }
     }
