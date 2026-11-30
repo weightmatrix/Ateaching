@@ -376,6 +376,7 @@ const preview = ViewPlugin.fromClass(class {
     const result = []
     const seen = new Set()
     const tableAlignments = new Map()
+    const tableCells = []
     const decorateRow = (row, from, to) => {
       const table = row.parent
       if (!table) return
@@ -392,20 +393,33 @@ const preview = ViewPlugin.fromClass(class {
       const pipes = row.getChildren("TableDelimiter").map(pipe => pipe.from)
       if (!text.startsWith("|")) pipes.unshift(from - 1)
       if (!text.endsWith("|")) pipes.push(to)
+      const columns = alignment.length || Math.max(1, pipes.length - 1)
       const cells = row.getChildren("TableCell")
       let cellIndex = 0
-      for (let column = 0; column < Math.max(pipes.length - 1, alignment.length); column++) {
+      let cursor = from
+      const hideGap = end => {
+        if (end > cursor) result.push(hidden.range(cursor, end))
+        cursor = end
+      }
+      result.push(Decoration.line({class: "md-table-preview", attributes: {
+        style: "--table-columns:" + columns
+      }}).range(state.doc.lineAt(from).from))
+      for (let column = 0; column < columns; column++) {
         const start = pipes[column] === undefined ? to : pipes[column] + 1
         const end = pipes[column + 1] ?? to
         const cell = cells[cellIndex]
         if (cell && cell.from >= start && cell.to <= end) {
+          hideGap(cell.from)
           const className = "md-table-cell md-align-" + (alignment[column] || "left")
-          result.push(Decoration.mark({class: className}).range(cell.from, cell.to))
+          tableCells.push(Decoration.mark({class: className}).range(cell.from, cell.to))
           cellIndex++
+          cursor = cell.to
         } else {
+          hideGap(end)
           result.push(emptyCell.range(end))
         }
       }
+      hideGap(to)
     }
     const lineClass = (from, name) => {
       const line = state.doc.lineAt(from)
@@ -468,8 +482,8 @@ const preview = ViewPlugin.fromClass(class {
           lineClass(from, name === "TableHeader" ? "md-table-header" : "md-table-row")
           if (!editing(from, to)) decorateRow(node.node, from, to)
         }
-        if (name === "TableDelimiter" && !editing(from, to)) {
-          if (node.node.parent?.name === "Table") lineClass(from, "md-table-rule")
+        if (name === "TableDelimiter" && node.node.parent?.name === "Table" && !editing(from, to)) {
+          lineClass(from, "md-table-rule")
           result.push(hidden.range(from, to))
         }
         if (!editing(from, to) && from >= visible.from && to <= visible.to) {
@@ -601,9 +615,13 @@ const preview = ViewPlugin.fromClass(class {
         }
       }
     })
+    this.tableCells = Decoration.set(tableCells, true)
     return Decoration.set(result, true)
   }
-}, {decorations: plugin => plugin.decorations})
+}, {
+  decorations: plugin => plugin.decorations,
+  provide: plugin => EditorView.outerDecorations.of(view => view.plugin(plugin)?.tableCells ?? Decoration.none)
+})
 
 const headingsFold = foldService.of((state, from, to) => {
   const tree = syntaxTree(state)

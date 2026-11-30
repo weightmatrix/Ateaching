@@ -79,6 +79,7 @@ import WebKit
                 try await checkHTMLAndQuickInput()
                 try await checkImageAndMenu()
                 try await checkImageDeletion()
+                try await checkTableWrapping()
                 let repeated = String(repeating: "中文课件 **加粗** 与 $x^2$。\n", count: 20_000)
                 let stats = try await view.callAsyncJavaScript("""
                 const begin = performance.now();
@@ -253,6 +254,53 @@ import WebKit
             exit(14)
         }
         print("PASS: backspace deletes an entire image link and leaves the width suffix")
+    }
+
+    private func checkTableWrapping() async throws {
+        let chinese = String(repeating: "这是表格里的长段落，应该在单元格内自动换行。", count: 3)
+        let latin = String(repeating: "WebRTC", count: 16)
+        let source = "正文\n\n| 优先级 | 建议 | 具体价值 |\n| :-- | :-: | --: |\n"
+            + "| **高收益** | **网页暂停后恢复** | " + chinese + " |\n"
+            + "|  | `" + latin + "` | **粗体**与*斜体* |\n"
+            + "| 短 | 只有两列 |\n"
+        let result = try await view.callAsyncJavaScript("""
+        window.immersive.open(source, 9, 0);
+        window.immersive.style({'--body-font': 'system-ui', '--body-size': '19px'}, false);
+        const host = document.querySelector('main');
+        const validate = () => {
+          const viewport = document.querySelector('.cm-scroller').getBoundingClientRect();
+          const rows = [...document.querySelectorAll('.md-table-preview')].map(row =>
+            [...row.querySelectorAll('.md-table-cell')].map(cell => {
+              const box = cell.getBoundingClientRect();
+              const content = document.createRange();
+              content.selectNodeContents(cell);
+              const rects = [...content.getClientRects()];
+              return {left:box.left, right:box.right, height:box.height,
+                contentInside:rects.every(rect => rect.width < 1 || (rect.left >= box.left - 1 && rect.right <= box.right + 1))};
+            })
+          );
+          return rows.length === 4 && rows.every(row => row.length === 3 && row.every((cell, index) =>
+            cell.contentInside && cell.right <= viewport.right + 1 &&
+            Math.abs(cell.left - rows[0][index].left) < 1 &&
+            (!index || cell.left >= row[index-1].right - 1))) &&
+            rows[1][2].height > 50 && rows[2][1].height > 50;
+        };
+        const wide = validate();
+        host.style.width = '390px';
+        await new Promise(resolve => setTimeout(resolve, 60));
+        const narrow = validate();
+        window.immersive.reveal(source.indexOf('网页'), -1, -1);
+        const active = [...document.querySelectorAll('.md-table-row')].find(row => row.textContent.includes('网页'));
+        const editingWraps = !!active && !active.classList.contains('md-table-preview') &&
+          getComputedStyle(active).whiteSpace !== 'pre' && active.getBoundingClientRect().height > 50;
+        host.style.width = '';
+        return [wide, narrow, editingWraps];
+        """, arguments: ["source": source], contentWorld: .page)
+        guard (result as? [Bool]) == [true, true, true] else {
+            print("Table wrapping:", result ?? "nil")
+            exit(15)
+        }
+        print("PASS: table columns align, CJK and unbroken Latin wrap on wide and narrow windows, source row wraps")
     }
 
     private func checkMarkdownBlocks() async throws {

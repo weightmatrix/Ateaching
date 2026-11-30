@@ -28,7 +28,27 @@ body { background: var(--paper); color: var(--ink); }
 .cm-editor .md-setext-marker { font-size: 1px; line-height: 1px; }
 .cm-editor .md-table-header { background: var(--shade); font-weight: 650; }
 .cm-editor .md-table-row { background: color-mix(in srgb, var(--paper), var(--shade) 35%); }
-.md-table-cell { display: inline-block; vertical-align: top; width: 16ch; padding: .15em .6em; border-inline-end: 1px solid var(--line); overflow-wrap: anywhere; }
+.cm-editor .md-table-preview {
+  --table-column-width: calc(100% / var(--table-columns));
+  white-space: nowrap;
+  border-bottom: 1px solid var(--line);
+  background-image: repeating-linear-gradient(to right, transparent 0 calc(var(--table-column-width) - 1px), var(--line) calc(var(--table-column-width) - 1px) var(--table-column-width));
+  background-origin: content-box;
+  background-repeat: no-repeat;
+  overflow: clip;
+}
+.cm-editor .md-table-cell {
+  display: inline-block;
+  vertical-align: top;
+  box-sizing: border-box;
+  inline-size: calc(100% / var(--table-columns, 1));
+  padding: .2em min(.6em, 1%);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.md-table-cell img, .md-table-cell .formula { max-inline-size: 100%; }
+.md-table-cell .formula { overflow-x: auto; vertical-align: middle; }
+.md-table-header .md-table-cell span:not(.md-link, .md-underline) { text-decoration: none; }
 .cm-editor .md-formula-closed { font-size: 1px; line-height: 1px; }
 .formula { display: inline-block; padding-inline: .15em; }
 .formula .katex-display { margin: .25em 0; }
@@ -51,8 +71,6 @@ body { background: var(--paper); color: var(--ink); }
 .md-diagram { display: inline-block; max-width: 100%; white-space: pre-wrap; }
 .md-diagram svg { display: block; max-width: 100%; height: auto; }
 
-.cm-editor .md-table-header, .cm-editor .md-table-row { white-space: pre; }
-.md-table-cell { box-sizing: border-box; }
 
 .cm-editor .md-list { tab-size: 4; }
 .cm-editor .md-list-hanging { padding-inline-start: calc(12px + var(--list-hang)); text-indent: calc(-1 * var(--list-hang)); }
