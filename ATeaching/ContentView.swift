@@ -7,6 +7,7 @@ struct ContentView: View {
     @StateObject private var screenCastService = ScreenCastService()
     @State private var appearanceRevision = 0
     #if os(macOS)
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject private var externalMarkdownStore = ExternalMarkdownTabStore.shared
     #endif
 
@@ -105,11 +106,19 @@ struct ContentView: View {
             HStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 10) {
-                        Image(systemName: "graduationcap.fill")
-                            .font(.system(size: isSoftGold ? 15 : 18, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: isSoftGold ? 28 : 34, height: isSoftGold ? 28 : 34)
-                            .background(isSoftGold ? design.accent : Color.accentColor, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        if isSoftGold {
+                            Image(TeachingAppearanceIcon.assetName(isDark: colorScheme == .dark))
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: 34, height: 34)
+                                .accessibilityLabel(AppDisplayTitle.appName)
+                        } else {
+                            Image(systemName: "graduationcap.fill")
+                                .font(.system(size: 18, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 34, height: 34)
+                                .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        }
                         if !isSoftGold {
                             VStack(alignment: .leading, spacing: 1) {
                                 Text("李知本")

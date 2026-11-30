@@ -21,9 +21,13 @@ final class TeachingAppearanceIcon {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.refresh() }
     }
 
+    static func assetName(isDark: Bool) -> String {
+        isDark ? "TeachingIconNight" : "TeachingIconDay"
+    }
+
     func refresh() {
         let style = UserDefaults.standard.persistentDomain(forName: UserDefaults.globalDomain)?["AppleInterfaceStyle"] as? String
-        let name = style == "Dark" ? "TeachingIconNight" : "TeachingIconDay"
+        let name = Self.assetName(isDark: style == "Dark")
         guard let image = NSImage(named: NSImage.Name(name)), image.isValid else {
             logger.error("Missing teaching icon: \(name, privacy: .public)")
             return
