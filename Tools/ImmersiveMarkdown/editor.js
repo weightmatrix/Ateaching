@@ -1,4 +1,4 @@
-import {EditorView, Decoration, ViewPlugin, WidgetType, keymap} from "@codemirror/view"
+import {EditorView, Decoration, ViewPlugin, WidgetType, highlightSpecialChars, keymap} from "@codemirror/view"
 import {EditorSelection, EditorState, StateEffect, StateField, Transaction} from "@codemirror/state"
 import {foldService, foldKeymap, foldedRanges, unfoldEffect, ensureSyntaxTree, syntaxTree} from "@codemirror/language"
 import {markdown} from "@codemirror/lang-markdown"
@@ -813,7 +813,9 @@ window.immersive = {
       parent: document.querySelector("main"),
       extensions: [
         EditorState.lineSeparator.of("\n"),
-        basicSetup, markdown({extensions: [GFM, formula, teachingInline]}),
+        basicSetup,
+        highlightSpecialChars({specialChars: /[\u0000-\u0008\u000a-\u001f\u007f-\u009f\u00ad\u061c\u200e\u200f\u2028\u2029\u202d\u202e\u2066\u2067\u2069\ufeff\ufff9-\ufffc]/gu}),
+        markdown({extensions: [GFM, formula, teachingInline]}),
         EditorView.lineWrapping, headingsFold, keymap.of([{key: "Tab", run: hierarchyTab(false), shift: hierarchyTab(true)}, ...foldKeymap]),
         nativeSearch, preview, followLink, quickInput, protectImageLinks, stableMouseSelection,
         EditorView.domEventObservers({

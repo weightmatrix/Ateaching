@@ -82,6 +82,14 @@ import WebKit
                 try await checkImageDeletion()
                 try await checkTableWrapping()
                 try await checkBlockAppearance()
+                let invisible = try await view.callAsyncJavaScript("""
+                window.immersive.open("Teaching\\u200bCourse\\u200bPackage\\u200bState\\u200bEngine", 12, 0);
+                const line = document.querySelector('.cm-line');
+                return line.textContent === "Teaching\\u200bCourse\\u200bPackage\\u200bState\\u200bEngine" &&
+                  !line.querySelector('.cm-specialChar');
+                """, contentWorld: .page)
+                guard invisible as? Bool == true else { exit(18) }
+                print("PASS: zero-width spaces render without markers and remain in the text")
                 let repeated = String(repeating: "中文课件 **加粗** 与 $x^2$。\n", count: 20_000)
                 let stats = try await view.callAsyncJavaScript("""
                 const begin = performance.now();
