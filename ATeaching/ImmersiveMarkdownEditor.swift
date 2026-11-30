@@ -10,6 +10,7 @@ import UIKit
 struct ImmersiveMarkdownEditor: View {
     @Binding var source: MarkdownEditorSource
     @Binding var targetOffset: Int?
+    let quickInputSettings: MarkdownQuickInputSettings
     let style: MarkdownDocumentStyle
     let activeSearchRange: NSRange?
     let commitBridge: MarkdownTextKit2CommitBridge
@@ -26,7 +27,7 @@ struct ImmersiveMarkdownEditor: View {
                                    description: Text("可从渲染模式菜单返回原编辑器。"))
         } else {
             ImmersiveMarkdownSurface(
-                source: $source, targetOffset: $targetOffset, style: style, dark: colorScheme == .dark,
+                source: $source, targetOffset: $targetOffset, quickInputSettings: quickInputSettings, style: style, dark: colorScheme == .dark,
                 activeSearchRange: activeSearchRange, commitBridge: commitBridge,
                 directory: directory, initialLine: initialLine, onScroll: onScroll, onFailure: { failed = true }
             )
@@ -43,6 +44,7 @@ private typealias ImmersiveMarkdownRepresentable = UIViewRepresentable
 private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
     @Binding var source: MarkdownEditorSource
     @Binding var targetOffset: Int?
+    let quickInputSettings: MarkdownQuickInputSettings
     let style: MarkdownDocumentStyle
     let dark: Bool
     let activeSearchRange: NSRange?
@@ -73,6 +75,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
         private var epoch = 0
         private var lastPublished: MarkdownEditorSource?
         private var editableSource = NSMutableString()
+        private var lastQuickInputSettings: MarkdownQuickInputSettings?
         private var lastStyle: MarkdownDocumentStyle?
         private var lastDark: Bool?
         private var lastSearchRange: NSRange?
@@ -135,6 +138,12 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                     "diagramURL": markdownWebAssetURL(fileName: "mermaid.min.js")?.absoluteString ?? ""
                 ])
                 didOpen = true
+            }
+            if parent.quickInputSettings != lastQuickInputSettings,
+               let data = try? JSONEncoder().encode(parent.quickInputSettings),
+               let rules = String(data: data, encoding: .utf8) {
+                send("window.immersive.quickInput(JSON.parse(rules))", ["rules": rules])
+                lastQuickInputSettings = parent.quickInputSettings
             }
             if parent.style != lastStyle || parent.dark != lastDark {
                 var properties = [String: String]()

@@ -74,6 +74,7 @@ import WebKit
                 try await checkMarkdownBlocks()
                 try await checkHeadingAndListStyles()
                 try await checkActiveListAlignment()
+                try await checkHTMLAndQuickInput()
                 let repeated = String(repeating: "中文课件 **加粗** 与 $x^2$。\n", count: 20_000)
                 let stats = try await view.callAsyncJavaScript("""
                 const begin = performance.now();
@@ -158,6 +159,39 @@ import WebKit
             exit(11)
         }
         print("PASS: ordered and bullet lists keep the same wrapped text coordinates while editing")
+    }
+
+    private func checkHTMLAndQuickInput() async throws {
+        let source = "开头\n\n文字 <u>下划线 <b>加粗</b></u> H<sub>2</sub>O<br>第二行\n"
+            + "强制换行\\\n下一行\n\n<div onclick=\"void 0\">\n<p>块内容</p>\n</div>\n\n😀;"
+        let count = edits.count
+        let result = try await view.callAsyncJavaScript("""
+        window.immersive.quickInput({singleRules:[{trigger:';;',replacement:'→'}],pairRules:[]});
+        window.immersive.open(source, 6, 0);
+        const root = document.querySelector('.cm-content');
+        const html = root.querySelector('.md-html-preview div');
+        const checks = [
+          !!root.querySelector('.md-underline .md-strong'),
+          root.querySelector('.md-sub')?.textContent === '2',
+          !!root.querySelector('.cm-line br'),
+          html?.querySelector('p')?.textContent === '块内容' && !html.hasAttribute('onclick'),
+          !root.textContent.includes('强制换行' + String.fromCharCode(92))
+        ];
+        root.focus();
+        window.immersive.reveal(source.length, -1, -1);
+        return checks;
+        """, arguments: ["source": source], contentWorld: .page)
+        try await Task.sleep(for: .milliseconds(100))
+        _ = try await view.callAsyncJavaScript("document.execCommand('insertText', false, ';')", contentWorld: .page)
+        try await Task.sleep(for: .milliseconds(100))
+        guard (result as? [Bool]) == [true, true, true, true, true],
+              edits.count == count + 1, let edit = edits.last?.first,
+              edit[0] as? Int == source.utf16.count - 1, edit[1] as? Int == source.utf16.count,
+              edit[2] as? String == "→" else {
+            print("HTML and quick input:", result ?? "nil", Array(edits.dropFirst(count)))
+            exit(12)
+        }
+        print("PASS: nested HTML, safe HTML blocks, Markdown hard breaks and quick-input UTF-16 delta")
     }
 
     private func checkMarkdownBlocks() async throws {

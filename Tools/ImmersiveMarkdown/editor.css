@@ -62,3 +62,14 @@ body { background: var(--paper); color: var(--ink); }
 .md-list-number { font-variant-numeric: tabular-nums; font-weight: 600; }
 .md-list-bullet { font-weight: 700; }
 .cm-editor .md-code-block { background: var(--shade); }
+
+.md-sub { vertical-align: sub; font-size: .78em; }
+.md-sup { vertical-align: super; font-size: .78em; }
+.md-small { font-size: .85em; }
+
+.md-html-preview { display: inline-block; max-inline-size: 100%; vertical-align: top; }
+.md-html-preview > :first-child { margin-block-start: 0; }
+.md-html-preview > :last-child { margin-block-end: 0; }
+.md-html-preview table { border-collapse: collapse; }
+.md-html-preview :is(th, td) { border: 1px solid var(--line); padding: .15em .6em; }
+.md-footnote-definition { color: var(--muted); }

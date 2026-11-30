@@ -7,6 +7,7 @@ import {basicSetup} from "codemirror"
 import katex from "katex"
 import "katex/dist/katex.min.css"
 import "./editor.css"
+import {configureQuickInput, quickInput, finishQuickInputComposition} from "./quick-input.js"
 
 const formula = {
   defineNodes: ["InlineFormula", {name: "DisplayFormula", block: true}],
@@ -45,8 +46,15 @@ const formula = {
   }]
 }
 
+const htmlStyles = {
+  u: "Underline", ins: "Underline", mark: "Highlight", b: "InlineHTMLStrong", strong: "InlineHTMLStrong",
+  stong: "InlineHTMLStrong", i: "InlineHTMLEmphasis", em: "InlineHTMLEmphasis", code: "InlineHTMLCode",
+  s: "InlineHTMLStrike", del: "InlineHTMLStrike", strike: "InlineHTMLStrike",
+  sub: "InlineSubscript", sup: "InlineSuperscript", kbd: "InlineKeyboard", small: "InlineSmall"
+}
+const pairedTag = new RegExp("^<(" + Object.keys(htmlStyles).join("|") + ")>(.+?)</\\1>", "i")
 const teachingInline = {
-  defineNodes: ["Highlight", "Underline", "InlineHTMLStrong", "InlineHTMLEmphasis", "InlineHTMLCode", "InlineHTMLStrike", "WikiLink", "FootnoteReference", "TeachingMark", "TeachingImage"],
+  defineNodes: ["Highlight", "Underline", "InlineHTMLStrong", "InlineHTMLEmphasis", "InlineHTMLCode", "InlineHTMLStrike", "WikiLink", "FootnoteReference", "TeachingMark", "TeachingImage", "TeachingBreak", "InlineSubscript", "InlineSuperscript", "InlineKeyboard", "InlineSmall"],
   parseInline: [{
     name: "TeachingInline",
     before: "HTMLTag",
@@ -54,17 +62,28 @@ const teachingInline = {
       if (next !== 60 && next !== 61 && next !== 91) return -1
       const rest = cx.slice(pos, Math.min(cx.end, pos + 4096))
       if (next === 60) {
+        const lineBreak = /^<br\s*\/?>/i.exec(rest)
+        if (lineBreak) return cx.addElement(cx.elt("TeachingBreak", pos, pos + lineBreak[0].length))
+        const html = pairedTag.exec(rest)
+        if (html) {
+          const kind = htmlStyles[html[1].toLowerCase()]
+          const from = pos + html[1].length + 2
+          const to = from + html[2].length
+          const end = pos + html[0].length
+          return cx.addElement(cx.elt(kind, pos, end, [
+            cx.elt("TeachingMark", pos, from),
+            ...(kind === "InlineHTMLCode" || kind === "InlineKeyboard" ? [] : cx.parser.parseInline(html[2], from)),
+            cx.elt("TeachingMark", to, end)
+          ]))
+        }
         const image = /^<img\b[^<>]+>/i.exec(rest)
         if (image) return cx.addElement(cx.elt("TeachingImage", pos, pos + image[0].length))
       }
       const match = next === 61 ? /^(==)([^=\n]+)(==)/.exec(rest)
         : next === 91 ? /^(\[\[)([^\]\n]+)(\]\])/.exec(rest) ?? /^(\[\^)([^\]\n]+)(\])(?!:)/.exec(rest)
-        : /^(<(u|mark|b|strong|i|em|code|s|del)>)([^<>\n]+)(<\/\2>)/i.exec(rest)
+        : null
       if (!match) return -1
-      const names = {u: "Underline", mark: "Highlight", b: "InlineHTMLStrong", strong: "InlineHTMLStrong",
-        i: "InlineHTMLEmphasis", em: "InlineHTMLEmphasis", code: "InlineHTMLCode", s: "InlineHTMLStrike", del: "InlineHTMLStrike"}
-      const name = next === 61 ? "Highlight" : next === 60 ? names[match[2].toLowerCase()]
-        : match[1] === "[[" ? "WikiLink" : "FootnoteReference"
+      const name = next === 61 ? "Highlight" : match[1] === "[[" ? "WikiLink" : "FootnoteReference"
       const end = pos + match[0].length
       return cx.addElement(cx.elt(name, pos, end, [
         cx.elt("TeachingMark", pos, pos + match[1].length),
@@ -201,6 +220,42 @@ class TaskWidget extends WidgetType {
   }
 }
 
+const safeHTMLTags = new Set(["p", "div", "span", "h1", "h2", "h3", "h4", "h5", "h6",
+  "blockquote", "pre", "code", "strong", "b", "em", "i", "u", "ins", "s", "strike", "del",
+  "sub", "sup", "small", "mark", "kbd", "br", "hr", "ul", "ol", "li", "table", "thead", "tbody", "tr", "td", "th"])
+
+class HTMLWidget extends WidgetType {
+  constructor(source) { super(); this.source = source }
+  eq(other) { return other.source === this.source }
+  toDOM() {
+    const template = document.createElement("template")
+    template.innerHTML = this.source
+    const preview = document.createElement("span")
+    preview.className = "md-html-preview"
+    const copy = (parent, source, depth) => {
+      if (depth > 24) return false
+      for (const child of source.childNodes) {
+        if (child.nodeType === Node.TEXT_NODE) {
+          parent.append(document.createTextNode(child.textContent))
+          continue
+        }
+        if (child.nodeType !== Node.ELEMENT_NODE || !safeHTMLTags.has(child.localName)) return false
+        const element = document.createElement(child.localName)
+        if (!copy(element, child, depth + 1)) return false
+        parent.append(element)
+      }
+      return true
+    }
+    if (!copy(preview, template.content, 0)) preview.textContent = this.source
+    return preview
+  }
+  ignoreEvent() { return false }
+}
+
+class BreakWidget extends WidgetType {
+  toDOM() { return document.createElement("br") }
+}
+
 class TextWidget extends WidgetType {
   constructor(text, className) { super(); this.text = text; this.className = className }
   eq(other) { return this.text === other.text && this.className === other.className }
@@ -247,13 +302,14 @@ class EmptyCellWidget extends WidgetType {
 
 const emptyCell = Decoration.widget({widget: new EmptyCellWidget(), side: -1})
 const hidden = Decoration.replace({})
-const markers = new Set(["HeaderMark", "EmphasisMark", "StrikethroughMark", "CodeMark", "LinkMark", "QuoteMark", "TeachingMark"])
+const markers = new Set(["HeaderMark", "EmphasisMark", "StrikethroughMark", "CodeMark", "LinkMark", "QuoteMark", "TeachingMark", "HardBreak"])
 const spanStyles = {
   Emphasis: "md-emphasis", StrongEmphasis: "md-strong", Strikethrough: "md-strike",
   InlineCode: "md-code", Link: "md-link", Autolink: "md-link", URL: "md-link",
   CodeText: "md-code", TaskMarker: "md-task", Highlight: "md-highlight", Underline: "md-underline",
   InlineHTMLStrong: "md-strong", InlineHTMLEmphasis: "md-emphasis", InlineHTMLCode: "md-code",
-  InlineHTMLStrike: "md-strike", WikiLink: "md-link", FootnoteReference: "md-footnote"
+  InlineHTMLStrike: "md-strike", InlineSubscript: "md-sub", InlineSuperscript: "md-sup",
+  InlineKeyboard: "md-code", InlineSmall: "md-small", WikiLink: "md-link", FootnoteReference: "md-footnote"
 }
 const headingLevel = name => /^(?:ATX|Setext)Heading([1-6])$/.exec(name)?.[1] * 1 || 0
 
@@ -375,6 +431,10 @@ const preview = ViewPlugin.fromClass(class {
           result.push(hidden.range(from, to))
         }
         if (!editing(from, to) && from >= visible.from && to <= visible.to) {
+          if (name === "TeachingBreak") {
+            result.push(Decoration.replace({widget: new BreakWidget()}).range(from, to))
+            return false
+          }
           if (name === "Entity" || name === "Escape") {
             const source = state.sliceDoc(from, to)
             const text = name === "Entity" ? decodedEntity(source) : source.slice(1)
@@ -409,6 +469,25 @@ const preview = ViewPlugin.fromClass(class {
             result.push(Decoration.replace({widget}).range(from, to))
           }
           return false
+        }
+        if (name === "HTMLBlock" && !editing(from, to) && to - from <= 8192) {
+          const source = state.sliceDoc(from, to)
+          const root = /^<([a-z][a-z0-9]*)[\s/>]/i.exec(source)?.[1]?.toLowerCase()
+          if (safeHTMLTags.has(root)) {
+            const first = state.doc.lineAt(from), last = state.doc.lineAt(Math.max(from, to - 1))
+            for (let number = Math.max(first.number, state.doc.lineAt(visible.from).number);
+                 number <= Math.min(last.number, state.doc.lineAt(visible.to).number); number++) {
+              const line = state.doc.line(number)
+              const end = Math.min(line.to, to)
+              if (number === first.number) {
+                result.push(Decoration.replace({widget: new HTMLWidget(source)}).range(from, end))
+              } else {
+                lineClass(line.from, "md-formula-closed")
+                if (line.from < end) result.push(hidden.range(line.from, end))
+              }
+            }
+            return false
+          }
         }
         if (name === "FencedCode" && !editing(from, to) && to - from <= 8192 && diagramURL) {
           const info = node.node.getChild("CodeInfo")
@@ -460,6 +539,9 @@ const preview = ViewPlugin.fromClass(class {
           result.push(hidden.range(from, to))
           return false
         }
+        if (name === "LinkReference" && /^\[\^/.test(state.sliceDoc(from, from + 2))) {
+          lineClass(from, "md-footnote-definition")
+        }
         const style = spanStyles[name]
         if (style && from < to) result.push(Decoration.mark({class: style}).range(from, to))
         if (from >= visible.from && to <= visible.to && from < to && !editing(from, to)) {
@@ -467,10 +549,10 @@ const preview = ViewPlugin.fromClass(class {
           if (markers.has(name) ||
               (parent === "Link" && (name === "URL" || name === "LinkTitle" || name === "LinkLabel")) ||
               (name === "CodeInfo" && parent === "FencedCode")) {
-            let end = to
+            let end = name === "HardBreak" ? state.doc.lineAt(from).to : to
             if (name === "HeaderMark" || name === "QuoteMark")
               while (state.sliceDoc(end, end + 1) === " ") end++
-            result.push(hidden.range(from, end))
+            if (end > from) result.push(hidden.range(from, end))
           }
         }
       }
@@ -519,6 +601,7 @@ const remote = Transaction.remote
 let editor
 let epoch = 0
 let lastScrollLine
+let inputRevision = 0
 let scrollFrame
 function scheduleScroll() {
   if (!scrollFrame) scrollFrame = requestAnimationFrame(() => {
@@ -536,6 +619,7 @@ function sendScroll() {
 }
 
 window.immersive = {
+  quickInput: configureQuickInput,
   open(text, nextEpoch, line, bundledDiagramURL) {
     diagramURL = bundledDiagramURL
     epoch = nextEpoch
@@ -548,10 +632,20 @@ window.immersive = {
         EditorState.lineSeparator.of("\n"),
         basicSetup, markdown({extensions: [GFM, formula, teachingInline]}),
         EditorView.lineWrapping, headingsFold, keymap.of(foldKeymap),
-        nativeSearch, preview, followLink,
-        EditorView.domEventObservers({scroll: scheduleScroll}),
+        nativeSearch, preview, followLink, quickInput,
+        EditorView.domEventObservers({
+          scroll: scheduleScroll,
+          compositionend(_event, view) {
+            const revision = inputRevision
+            setTimeout(() => {
+              if (editor === view && !view.composing && inputRevision === revision) finishQuickInputComposition(view)
+            }, 60)
+          }
+        }),
         EditorView.contentAttributes.of({"aria-label": "Markdown 沉浸编辑", spellcheck: "false"}),
         EditorView.updateListener.of(update => {
+          if ((update.docChanged || update.selectionSet) &&
+              !update.transactions.some(tr => tr.isUserEvent("input.type.compose"))) inputRevision++
           if (update.docChanged && !update.transactions.some(tr => tr.annotation(remote))) {
             const changes = []
             update.changes.iterChanges((from, to, _a, _b, insert) => changes.push([from, to, insert.toString()]))

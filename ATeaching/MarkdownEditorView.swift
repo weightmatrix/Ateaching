@@ -870,6 +870,26 @@ struct MarkdownEditorView: View {
         #endif
     }
 
+    private var immersiveEditor: some View {
+        #if os(macOS)
+        let epoch = viewportBridge.modeEpoch
+        ImmersiveMarkdownEditor(
+            source: $markdownSource, targetOffset: $targetUTF16Offset,
+            quickInputSettings: quickInputSettings, style: documentStyle,
+            activeSearchRange: activeSearchRange, commitBridge: textKit2CommitBridge,
+            directory: fileURL.deletingLastPathComponent(), initialLine: viewportBridge.sourceLine ?? 0,
+            onScroll: { viewportBridge.publish(source: .web, sourceLine: $0, epoch: epoch) }
+        )
+        #else
+        ImmersiveMarkdownEditor(
+            source: $markdownSource, targetOffset: $targetUTF16Offset,
+            quickInputSettings: quickInputSettings, style: documentStyle,
+            activeSearchRange: activeSearchRange, commitBridge: textKit2CommitBridge,
+            directory: fileURL.deletingLastPathComponent(), initialLine: 0, onScroll: { _ in }
+        )
+        #endif
+    }
+
     private static func makeCommitBridge(requestedAt: TimeInterval?) -> MarkdownTextKit2CommitBridge {
         let bridge = MarkdownTextKit2CommitBridge()
         #if os(macOS)
@@ -933,21 +953,7 @@ struct MarkdownEditorView: View {
                         commitBridge: textKit2CommitBridge
                     )
                 case .immersive:
-                    #if os(macOS)
-                    let epoch = viewportBridge.modeEpoch
-                    ImmersiveMarkdownEditor(
-                        source: $markdownSource, targetOffset: $targetUTF16Offset, style: documentStyle,
-                        activeSearchRange: activeSearchRange, commitBridge: textKit2CommitBridge,
-                        directory: fileURL.deletingLastPathComponent(), initialLine: viewportBridge.sourceLine ?? 0,
-                        onScroll: { viewportBridge.publish(source: .web, sourceLine: $0, epoch: epoch) }
-                    )
-                    #else
-                    ImmersiveMarkdownEditor(
-                        source: $markdownSource, targetOffset: $targetUTF16Offset, style: documentStyle,
-                        activeSearchRange: activeSearchRange, commitBridge: textKit2CommitBridge,
-                        directory: fileURL.deletingLastPathComponent(), initialLine: 0, onScroll: { _ in }
-                    )
-                    #endif
+                    immersiveEditor
                 case .web:
                     MarkdownWebRenderModeView(
                         markdownText: markdownText,
