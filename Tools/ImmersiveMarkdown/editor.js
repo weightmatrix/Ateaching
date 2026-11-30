@@ -338,27 +338,31 @@ const preview = ViewPlugin.fromClass(class {
         }
         if (name === "ListMark" && from >= visible.from && to <= visible.to) {
           lineClass(from, "md-list")
-          if (!editing(from, to)) {
-            const line = state.doc.lineAt(from)
-            let end = to
-            while (end < line.to && /[ \t]/.test(state.sliceDoc(end, end + 1))) end++
-            const task = node.node.parent?.getChild("Task")
-            if (task) {
-              result.push(hidden.range(from, end))
-            } else {
-              const label = listMarker(state, node.node)
-              const ordered = node.node.parent?.parent?.name === "OrderedList"
-              const widget = new TextWidget(label, ordered ? "md-list-marker md-list-number" : "md-list-marker md-list-bullet")
+          const line = state.doc.lineAt(from)
+          let end = to
+          while (end < line.to && /[ \t]/.test(state.sliceDoc(end, end + 1))) end++
+          const active = editing(from, to)
+          const task = node.node.parent?.getChild("Task")
+          if (task) {
+            if (!active) result.push(hidden.range(from, end))
+          } else {
+            const label = listMarker(state, node.node)
+            const ordered = node.node.parent?.parent?.name === "OrderedList"
+            const markerClass = ordered ? "md-list-marker md-list-number" : "md-list-marker md-list-bullet"
+            const prefix = state.sliceDoc(line.from, from)
+            if (/^[ \t]*$/.test(prefix)) {
+              let indent = 0
+              for (const char of prefix) indent += char === "\t" ? 4 - indent % 4 : 1
+              const width = Math.max(3, ordered ? label.length + 1 : 3) * 0.65
+              result.push(Decoration.line({class: "md-list-hanging", attributes: {
+                style: "--list-hang:calc(" + indent + "ch + " + width + "em);--list-marker-width:" + width + "em;--list-indent:" + indent + "ch"
+              }}).range(line.from))
+              if (indent) result.push(Decoration.mark({class: "md-list-indent"}).range(line.from, from))
+              if (active) result.push(Decoration.mark({class: markerClass + " md-list-source"}).range(from, end))
+            }
+            if (!active) {
+              const widget = new TextWidget(label, markerClass)
               result.push(Decoration.replace({widget}).range(from, end))
-              const prefix = state.sliceDoc(line.from, from)
-              if (/^[ \t]*$/.test(prefix)) {
-                let indent = 0
-                for (const char of prefix) indent += char === "\t" ? 4 - indent % 4 : 1
-                const width = Math.max(3, ordered ? label.length + 1 : 3)
-                result.push(Decoration.line({class: "md-list-preview", attributes: {
-                  style: "--list-hang:" + (indent + width) + "ch;--list-marker-width:" + width + "ch"
-                }}).range(line.from))
-              }
             }
           }
         }

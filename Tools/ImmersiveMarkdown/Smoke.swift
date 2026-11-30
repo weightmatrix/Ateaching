@@ -73,6 +73,7 @@ import WebKit
                 print("PASS: offline assets, formula preview, table, fold, search reveal, exact UTF-16 edit offset")
                 try await checkMarkdownBlocks()
                 try await checkHeadingAndListStyles()
+                try await checkActiveListAlignment()
                 let repeated = String(repeating: "中文课件 **加粗** 与 $x^2$。\n", count: 20_000)
                 let stats = try await view.callAsyncJavaScript("""
                 const begin = performance.now();
@@ -120,6 +121,43 @@ import WebKit
             exit(10)
         }
         print("PASS: H1–H6 and Setext without underlines, thematic rule, marker color and hanging indent")
+    }
+
+    private func checkActiveListAlignment() async throws {
+        let paragraph = String(repeating: "访达页和档案列表字体排版。", count: 14)
+        let source = "正文\n\n  12. " + paragraph + "\n\n - " + paragraph
+        let result = try await view.callAsyncJavaScript("""
+        window.immersive.open(source, 5, 0);
+        window.immersive.style({'--body-font': 'system-ui', '--body-size': '22px'}, false);
+        const content = document.querySelector('.cm-content');
+        const coordinates = line => {
+          const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+          while (walker.nextNode()) {
+            const node = walker.currentNode;
+            if (!node.textContent.startsWith('访达')) continue;
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            return [...range.getClientRects()].map(rect => rect.left);
+          }
+          return [];
+        };
+        const compare = (number, offset, marker) => {
+          const before = coordinates(content.querySelectorAll('.md-list-hanging')[number]);
+          window.immersive.reveal(offset, -1, -1);
+          const active = content.querySelectorAll('.md-list-hanging')[number];
+          const after = coordinates(active);
+          return before.length > 1 && before.length === after.length &&
+            [...before, ...after].every(x => Math.abs(x - before[0]) < 1) &&
+            active.querySelector('.md-list-source')?.textContent === marker;
+        };
+        return [compare(0, source.indexOf('访达') + 1, '12. '),
+                compare(1, source.lastIndexOf(' - ') + 4, '- ')];
+        """, arguments: ["source": source], contentWorld: .page)
+        guard (result as? [Bool]) == [true, true] else {
+            print("Active list alignment:", result ?? "nil")
+            exit(11)
+        }
+        print("PASS: ordered and bullet lists keep the same wrapped text coordinates while editing")
     }
 
     private func checkMarkdownBlocks() async throws {
