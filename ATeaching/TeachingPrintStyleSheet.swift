@@ -185,7 +185,7 @@ nonisolated extension TeachingPrintStyleSheet {
             )
         }()
         let scale = CGFloat(max(0.1, min(1.0, normalized.nodeMarkdownScalePercent / 100)))
-        let exportScheme = documentStyle.preferredScheme.resolvedExportScheme
+        let exportScheme = documentStyle.exportColorScheme
         let h1 = typography(from: documentStyle.h1, scale: scale, exportScheme: exportScheme)
         let h2 = typography(from: documentStyle.h2, scale: scale, exportScheme: exportScheme)
         let h3 = typography(from: documentStyle.h3, scale: scale, exportScheme: exportScheme)

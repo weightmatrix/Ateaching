@@ -62,11 +62,6 @@ nonisolated enum NodeMarkdownPreferredScheme: String, Codable, Hashable, CaseIte
 
     var id: String { rawValue }
 
-    // 导出文件必须拥有确定的配色，不能继续携带随系统变化的动态颜色。
-    // 文档固定深色时按深色导出；固定浅色或跟随系统时按浅色导出。
-    var resolvedExportScheme: NodeMarkdownPreferredScheme {
-        self == .dark ? .dark : .light
-    }
 }
 
 // MARK: - NodeMarkdown语义颜色 - v1 - 定义可持久化的深浅自适应语义色
@@ -209,6 +204,34 @@ nonisolated struct NodeMarkdownDocumentStyle: Hashable {
 
     func style(forLevel level: Int) -> NodeMarkdownRoleStyle {
         style(for: NodeMarkdownStyleRole.role(forLevel: level))
+    }
+
+    var fixedColorScheme: NodeMarkdownPreferredScheme? {
+        if preferredScheme != .system { return preferredScheme }
+        guard !useSystemBackground else { return nil }
+        var environment = EnvironmentValues()
+        environment.colorScheme = .light
+        let background = editorBackgroundColor.resolve(in: environment)
+        let luminance = 0.2126 * background.linearRed
+            + 0.7152 * background.linearGreen
+            + 0.0722 * background.linearBlue
+        return luminance < 0.179 ? .dark : .light
+    }
+
+    var exportColorScheme: NodeMarkdownPreferredScheme {
+        fixedColorScheme ?? .light
+    }
+
+    func resolvingAdaptiveText(for scheme: NodeMarkdownPreferredScheme) -> Self {
+        var result = self
+        for role in NodeMarkdownStyleRole.allCases {
+            var row = style(for: role)
+            guard row.semanticColor == .adaptiveBlackWhite else { continue }
+            row.semanticColor = nil
+            row.color = scheme == .dark ? .white : .black
+            result.update(row, for: role)
+        }
+        return result
     }
 
     var platformDisplayStyle: NodeMarkdownDocumentStyle {

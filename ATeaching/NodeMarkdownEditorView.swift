@@ -597,14 +597,19 @@ struct NodeMarkdownEditorView: View {
         saveState == .clean ? .regular : .prominent
     }
 
+    private var editorColorScheme: NodeMarkdownPreferredScheme? {
+        let style = settingsCenter.documentStyle
+        return style.fixedColorScheme ?? preferredSchemeOverride
+    }
+
     private var preferredColorScheme: ColorScheme? {
-        switch settingsCenter.documentStyle.preferredScheme {
-        case .system:
-            guard let preferredSchemeOverride else { return nil }
-            return preferredSchemeOverride == .dark ? .dark : .light
-        case .light: return .light
-        case .dark: return .dark
-        }
+        editorColorScheme.map { $0 == .dark ? .dark : .light }
+    }
+
+    private var displayDocumentStyle: NodeMarkdownDocumentStyle {
+        let style = settingsCenter.documentStyle
+        guard let scheme = editorColorScheme else { return style }
+        return style.resolvingAdaptiveText(for: scheme)
     }
 
     private var editorBackgroundColor: Color {
@@ -839,7 +844,7 @@ struct NodeMarkdownEditorView: View {
         NodeMarkdownTextKit2Editor(
             text: $textKitDraft,
             workingDirectoryURL: fileURL.deletingLastPathComponent(),
-            documentStyle: settingsCenter.documentStyle,
+            documentStyle: displayDocumentStyle,
             activeRowIndex: activeSearchRowIndex,
             navigationRequestToken: textKit2NavigationRequestToken,
             activeMatchLocationInRow: activeSearchMatchLocationInRow,
@@ -917,7 +922,7 @@ struct NodeMarkdownEditorView: View {
         NodeMarkdownTextKitEditor(
             text: $textKitDraft,
             workingDirectoryURL: fileURL.deletingLastPathComponent(),
-            documentStyle: settingsCenter.documentStyle,
+            documentStyle: displayDocumentStyle,
             activeRowIndex: activeSearchRowIndex,
             navigationRequestToken: textKit2NavigationRequestToken,
             activeMatchLocationInRow: activeSearchMatchLocationInRow,
@@ -980,7 +985,7 @@ struct NodeMarkdownEditorView: View {
                 query: searchQuery,
                 results: searchResults,
                 activeIndex: activeSearchResultIndex,
-                documentStyle: settingsCenter.documentStyle,
+                documentStyle: displayDocumentStyle,
                 onSelect: { index in
                     selectSearchResult(at: index)
                 },
@@ -2901,7 +2906,7 @@ struct NodeMarkdownEditorView: View {
             Image(systemName: effectiveIsDarkMode ? "moon.stars.fill" : "sun.max.fill")
         }
         .appGlassButtonStyle()
-        .disabled(settingsCenter.documentStyle.preferredScheme != .system)
+        .disabled(settingsCenter.documentStyle.fixedColorScheme != nil)
         .help("深浅切换")
     }
 
@@ -3010,7 +3015,7 @@ struct NodeMarkdownEditorView: View {
     }
 
     private func toggleColorScheme() {
-        guard settingsCenter.documentStyle.preferredScheme == .system else { return }
+        guard settingsCenter.documentStyle.fixedColorScheme == nil else { return }
         if preferredSchemeOverride == nil {
             preferredSchemeOverride = systemColorScheme == .dark ? .light : .dark
             return
@@ -4271,7 +4276,7 @@ private struct NodeMarkdownSettingsSheet: View {
                         get: { documentStyle.preferredScheme },
                         set: { documentStyle.preferredScheme = $0 }
                     )) {
-                        Text("跟随系统").tag(NodeMarkdownPreferredScheme.system)
+                        Text(documentStyle.useSystemBackground ? "跟随系统" : "按背景").tag(NodeMarkdownPreferredScheme.system)
                         Text("固定浅色").tag(NodeMarkdownPreferredScheme.light)
                         Text("固定深色").tag(NodeMarkdownPreferredScheme.dark)
                     }
@@ -5200,7 +5205,7 @@ nonisolated enum NodeMarkdownHTMLBuilder {
         exportScheme: NodeMarkdownPreferredScheme? = nil
     ) -> String {
         let displayStyle = style.platformDisplayStyle
-        let styleCache = NodeMarkdownRenderStyleCache(style: displayStyle, exportScheme: exportScheme)
+        let styleCache = NodeMarkdownRenderStyleCache(style: displayStyle, exportScheme: exportScheme ?? style.fixedColorScheme)
         return document.nodes.enumerated().map { index, node in
             let previousNode = index > 0 ? document.nodes[index - 1] : nil
             let level = max(1, min(12, node.level))
@@ -5891,7 +5896,7 @@ nonisolated enum NodeMarkdownHTMLBuilder {
     }
 
     static func exportBackgroundHex(for style: NodeMarkdownDocumentStyle) -> String {
-        let exportScheme = style.preferredScheme.resolvedExportScheme
+        let exportScheme = style.exportColorScheme
         guard !style.useSystemBackground else {
             return exportScheme == .dark ? "#000000" : "#FFFFFF"
         }

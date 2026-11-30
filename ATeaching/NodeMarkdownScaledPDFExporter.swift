@@ -24,7 +24,7 @@ nonisolated enum NodeMarkdownScaledPDFExporter {
         let rowsHTML = NodeMarkdownHTMLBuilder.buildRows(
             document: payload.0,
             style: style,
-            exportScheme: style.preferredScheme.resolvedExportScheme
+            exportScheme: style.exportColorScheme
         )
         let html = NodeMarkdownHTMLBuilder.documentHTML(
             initialRowsHTML: rowsHTML,
@@ -54,7 +54,7 @@ nonisolated enum NodeMarkdownScaledPDFExporter {
         let rowsHTML = NodeMarkdownHTMLBuilder.buildRows(
             document: document,
             style: style,
-            exportScheme: style.preferredScheme.resolvedExportScheme
+            exportScheme: style.exportColorScheme
         )
         let html = NodeMarkdownHTMLBuilder.documentHTML(
             initialRowsHTML: rowsHTML,

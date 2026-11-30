@@ -337,7 +337,7 @@ private final class Renderer {
             let font = resolvedFont(for: lineStyle.roleStyle)
             let color = Self.resolvedExportColor(
                 lineStyle.roleStyle.renderedColor,
-                scheme: documentStyle.preferredScheme.resolvedExportScheme
+                scheme: documentStyle.exportColorScheme
             )
             let textWidth = max(24, contentRect.width - lineStyle.contentX * scale)
             let formulaOnly = Self.isFormulaOnly(node.text)
@@ -918,7 +918,7 @@ private final class Renderer {
     }
 
     private static func exportBackgroundColor(for style: NodeMarkdownDocumentStyle) -> NSColor {
-        let scheme = style.preferredScheme.resolvedExportScheme
+        let scheme = style.exportColorScheme
         guard !style.useSystemBackground else { return scheme == .dark ? .black : .white }
         return resolvedExportColor(style.editorBackgroundColor, scheme: scheme)
     }
@@ -927,7 +927,7 @@ private final class Renderer {
         _ style: NodeMarkdownDocumentStyle
     ) -> NodeMarkdownDocumentStyle {
         var resolvedStyle = style
-        let scheme = style.preferredScheme.resolvedExportScheme
+        let scheme = style.exportColorScheme
         for role in NodeMarkdownStyleRole.allCases {
             var roleStyle = style.style(for: role)
             let color = resolvedExportColor(roleStyle.renderedColor, scheme: scheme)

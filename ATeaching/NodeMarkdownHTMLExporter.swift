@@ -10,7 +10,7 @@ enum NodeMarkdownHTMLExporter {
         let rows = NodeMarkdownHTMLBuilder.buildRows(
             document: document,
             style: style,
-            exportScheme: style.preferredScheme.resolvedExportScheme
+            exportScheme: style.exportColorScheme
         )
         let backgroundHex = NodeMarkdownHTMLBuilder.exportBackgroundHex(for: style)
         let html = NodeMarkdownHTMLBuilder.documentHTML(
