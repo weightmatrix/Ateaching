@@ -206,11 +206,7 @@ struct TeachingHomeView: View {
             }
             .padding(isSoftGold ? 0 : 4)
             .background {
-                if isFloatingLight {
-                    Capsule()
-                        .fill(.regularMaterial)
-                        .overlay { Capsule().strokeBorder(Color.primary.opacity(0.08)) }
-                } else if !isSoftGold {
+                if !usesIconNavigation {
                     RoundedRectangle(cornerRadius: 11, style: .continuous)
                         .fill(.thinMaterial)
                         .overlay {
@@ -219,6 +215,7 @@ struct TeachingHomeView: View {
                         }
                 }
             }
+            .floatingLightGlass(in: Capsule(), enabled: isFloatingLight)
             Spacer()
             if isFloatingLight && selectedPage == .teaching && selectedCourseStudent == nil {
                 Button {
@@ -229,7 +226,7 @@ struct TeachingHomeView: View {
                     Label("搜索学生", systemImage: "magnifyingglass")
                         .labelStyle(.iconOnly)
                         .frame(width: 38, height: 38)
-                        .background(.regularMaterial, in: Circle())
+                        .floatingLightGlass(in: Circle(), interactive: true)
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
@@ -474,13 +471,9 @@ struct TeachingHomeView: View {
                                 .frame(maxWidth: .infinity, minHeight: usesIconNavigation ? 48 : 58)
                                 .padding(usesIconNavigation ? 10 : 14)
                                 .background {
-                                    if isFloatingLight {
-                                        RoundedRectangle(cornerRadius: 14)
-                                            .fill(.regularMaterial)
-                                            .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(Color.primary.opacity(0.08)) }
-                                    } else if isSoftGold {
+                                    if isSoftGold {
                                         TeachingSoftGoldCardBackground()
-                                    } else {
+                                    } else if !isFloatingLight {
                                         RoundedRectangle(cornerRadius: designStyle == .minimal ? 8 : 16, style: .continuous)
                                             .fill(designStyle == .apple ? Color.primary.opacity(0.045) : Color.primary.opacity(designStyle == .vibrant ? 0.07 : 0.025))
                                             .overlay(
@@ -490,6 +483,7 @@ struct TeachingHomeView: View {
                                             .shadow(color: designStyle == .apple ? Color.black.opacity(0.08) : .clear, radius: 12, y: 6)
                                     }
                                 }
+                                .floatingLightGlass(in: RoundedRectangle(cornerRadius: 14), enabled: isFloatingLight, interactive: true)
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)

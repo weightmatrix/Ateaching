@@ -229,7 +229,7 @@ struct ContentView: View {
                     Image(systemName: "sidebar.left")
                         .font(.system(size: 15, weight: .medium))
                         .frame(width: 36, height: 36)
-                        .background(.regularMaterial, in: Circle())
+                        .floatingLightGlass(in: Circle(), interactive: true)
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
@@ -273,9 +273,7 @@ struct ContentView: View {
             }
         }
         .padding(4)
-        .background(.regularMaterial, in: Capsule())
-        .overlay { Capsule().strokeBorder(Color.primary.opacity(0.08)) }
-        .shadow(color: .black.opacity(0.12), radius: 12, y: 5)
+        .floatingLightGlass(in: Capsule())
     }
     #endif
 

@@ -102,6 +102,22 @@ struct AppGlassButtonStyle: ButtonStyle {
 
 // MARK: - 按钮样式快捷扩展 - v1 - 统一调用入口减少重复样式代码
 extension View {
+    @ViewBuilder
+    func floatingLightGlass<S: InsettableShape>(
+        in shape: S,
+        enabled: Bool = true,
+        interactive: Bool = false
+    ) -> some View {
+        if !enabled {
+            self
+        } else if #available(macOS 26.0, iOS 26.0, *) {
+            glassEffect(.clear.interactive(interactive), in: shape)
+        } else {
+            background(.regularMaterial, in: shape)
+                .overlay { shape.strokeBorder(Color.primary.opacity(0.08)).allowsHitTesting(false) }
+        }
+    }
+
     func appGlassButtonStyle(_ tier: AppButtonTier = .regular) -> some View {
         buttonStyle(AppGlassButtonStyle(tier: tier))
     }
