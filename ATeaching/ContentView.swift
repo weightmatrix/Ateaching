@@ -1,11 +1,21 @@
 import SwiftUI
 
+struct MainWindowSubpages: PreferenceKey {
+    static let defaultValue: [String] = []
+
+    static func reduce(value: inout [String], nextValue: () -> [String]) {
+        let next = nextValue()
+        if !next.isEmpty { value = next }
+    }
+}
+
 // MARK: - 主内容页 - v1 - 承载顶部导航与底部分页栏
 struct ContentView: View {
     @AppStorage("frequentTabEnabled") private var frequentTabEnabled = true
     @State private var selectedTab: TeachingTab = .teaching
     @StateObject private var screenCastService = ScreenCastService()
     @State private var appearanceRevision = 0
+    @State private var titleSubpages: [String] = []
     #if os(macOS)
     @Environment(\.colorScheme) private var colorScheme
     @State private var showsFloatingNavigation = true
@@ -13,7 +23,7 @@ struct ContentView: View {
     #endif
 
     private var displayTitle: String {
-        AppDisplayTitle.mainWindowTitle(forPage: selectedTab.title)
+        AppDisplayTitle.mainWindowTitle(forPage: selectedTab.title, subpages: titleSubpages)
     }
 
     var body: some View {
@@ -190,9 +200,19 @@ struct ContentView: View {
                 }
             }
             .ignoresSafeArea(.container, edges: .bottom)
+            .background(AppBackgroundVisualStyle.pageBackground)
             .id(appearanceRevision)
             .navigationTitle(displayTitle)
+            .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
             .toolbar {
+                ToolbarItem(placement: .principal) {
+                    Text(displayTitle)
+                        .font(.callout.weight(.medium))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .accessibilityAddTraits(.isHeader)
+                        .help(displayTitle)
+                }
                 if screenCastService.isCasting || screenCastService.isReceiving {
                     ToolbarItem(placement: .automatic) {
                         Label(
@@ -250,7 +270,6 @@ struct ContentView: View {
                     }
                 }
         }
-        .background(AppBackgroundVisualStyle.pageBackground)
     }
 
     private var floatingNavigationRail: some View {
@@ -283,8 +302,12 @@ struct ContentView: View {
     private var appWillTerminate: Notification.Name { UIApplication.willTerminateNotification }
     #endif
 
-    @ViewBuilder
     private var currentPage: some View {
+        pageContent.onPreferenceChange(MainWindowSubpages.self) { titleSubpages = $0 }
+    }
+
+    @ViewBuilder
+    private var pageContent: some View {
         switch selectedTab {
         case .frequent:
             FrequentDocumentsView()

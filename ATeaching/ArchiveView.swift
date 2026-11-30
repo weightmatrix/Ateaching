@@ -168,6 +168,7 @@ struct ArchiveView: View {
             panelContent
         }
         .background(AppBackgroundVisualStyle.pageBackground)
+        .preference(key: MainWindowSubpages.self, value: selectedPanel == .archive ? Array(breadcrumbTitle.components(separatedBy: " / ").dropFirst()) : [selectedPanel.title])
         .task {
             if archiveRootURL == nil && !isLoading {
                 loadArchiveRoot()

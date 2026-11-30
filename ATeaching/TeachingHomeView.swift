@@ -66,7 +66,19 @@ struct TeachingHomeView: View {
     private var isFloatingLight: Bool { designStyle == .floatingLight }
     private var usesIconNavigation: Bool { isSoftGold || isFloatingLight }
 
+    private var windowSubpages: [String] {
+        switch selectedPage {
+        case .teaching: return [selectedCourseStudent?.name ?? "学生名单"]
+        case .lessonPlan: return ["教案"]
+        case .workbook: return ["教辅"]
+        case .students: return ["学生"]
+        case .schedule: return ["排课网"]
+        case .sync: return ["同步"]
+        }
+    }
+
     var body: some View {
+        let subpages = windowSubpages
         VStack(spacing: 12) {
             topButtons
             panelContent
@@ -80,6 +92,7 @@ struct TeachingHomeView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .transformPreference(MainWindowSubpages.self) { $0.insert(contentsOf: subpages, at: 0) }
         .padding(.horizontal, usesCompactIconOnlyButtons ? 10 : (usesIconNavigation ? 24 : 16))
         .padding(.vertical, usesCompactIconOnlyButtons ? 10 : 16)
         .task {

@@ -90,6 +90,7 @@ struct LessonPlanManagementView: View {
             }
         }
         .navigationTitle("教案")
+        .preference(key: MainWindowSubpages.self, value: Array(breadcrumbTitle.components(separatedBy: " / ").dropFirst()))
         .task {
             if rootURL == nil && !isLoading {
                 loadRoot()
