@@ -419,7 +419,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
             }
             let location = NSPoint(x: x, y: webView.isFlipped ? y : webView.bounds.height - y)
             guard webView.bounds.contains(location), window.isVisible else { return }
-            withExtendedLifetime(targets) {
+            _ = withExtendedLifetime(targets) {
                 menu.popUp(positioning: nil, at: location, in: webView)
             }
         }
