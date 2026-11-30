@@ -453,7 +453,7 @@ struct TeachingHomeView: View {
                                 HStack(spacing: 8) {
                                     studentAvatar(iconName: student.iconName, color: student.displayColor)
                                     Text(student.name)
-                                        .font(.system(size: 15, weight: .semibold))
+                                        .font(.callout.weight(.medium))
                                         .foregroundStyle(.primary)
                                         .lineLimit(3)
                                         .fixedSize(horizontal: false, vertical: true)

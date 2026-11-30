@@ -555,14 +555,7 @@ struct TeachingCoursePageView: View {
             } else {
                 List(studentFileEntries) { entry in
                     HStack(spacing: 10) {
-                        Image(systemName: entry.iconName)
-                            .font(.system(size: 24, weight: .semibold))
-                            .foregroundStyle(entry.isDirectory ? appHighlightBlue : entry.iconColor)
-                            .frame(width: 30, height: 30)
-                        Text(entry.name)
-                            .font(.system(size: 15, weight: .medium, design: .monospaced))
-                            .lineLimit(1)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        ArchiveEntryLabel(entry: entry)
                         if entry.isDirectory {
                             Image(systemName: "chevron.right")
                                 .foregroundStyle(.tertiary)

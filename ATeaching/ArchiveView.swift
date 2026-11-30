@@ -354,15 +354,7 @@ struct ArchiveView: View {
                                 .foregroundStyle(selectedEntryIDs.contains(entry.id) ? appHighlightBlue : .secondary)
                                 .frame(width: 24, height: 24)
                         }
-                        Image(systemName: entry.iconName)
-                            .font(.system(size: 28, weight: .semibold))
-                            .foregroundStyle(entry.isDirectory ? appHighlightBlue : entry.iconColor)
-                            .frame(width: 36, height: 36, alignment: .center)
-                        Text(entry.name)
-                            .font(.system(size: 15, weight: .medium, design: .monospaced))
-                            .lineLimit(1)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Spacer()
+                        ArchiveEntryLabel(entry: entry)
                         if entry.isDirectory {
                             Image(systemName: "chevron.right")
                                 .font(.title3)
