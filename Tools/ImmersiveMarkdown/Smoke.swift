@@ -81,6 +81,7 @@ import WebKit
                 try await checkImageAndMenu()
                 try await checkImageDeletion()
                 try await checkTableWrapping()
+                try await checkBlockAppearance()
                 let repeated = String(repeating: "中文课件 **加粗** 与 $x^2$。\n", count: 20_000)
                 let stats = try await view.callAsyncJavaScript("""
                 const begin = performance.now();
@@ -330,6 +331,39 @@ import WebKit
             exit(16)
         }
         print("PASS: WebKit Tab key bindings and isolated number color")
+    }
+
+    private func checkBlockAppearance() async throws {
+        let source = "正文\n\n```swift\nlet value = 42\n```\n\n| A | B |\n| --- | --- |\n| 甲 | 乙 |\n\n> 引用"
+        let result = try await view.callAsyncJavaScript("""
+        window.immersive.open(source, 11, 0);
+        const editor = document.querySelector('.cm-content');
+        editor.focus();
+        window.immersive.reveal(source.indexOf('value'), -1, -1);
+        editor.dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowRight', shiftKey:true, bubbles:true, cancelable:true}));
+        await new Promise(resolve => setTimeout(resolve, 60));
+        const top = selector => getComputedStyle(document.querySelector(selector)).borderStartStartRadius;
+        const bottom = selector => getComputedStyle(document.querySelector(selector)).borderEndEndRadius;
+        const layer = document.querySelector('.cm-selectionLayer');
+        const quote = document.querySelector('.md-quote');
+        const backgrounds = [];
+        for (const dark of [false, true]) {
+          window.immersive.style({'--list-marker-color':'rgb(180, 40, 60)'}, dark);
+          const selection = layer.querySelector('.cm-selectionBackground');
+          backgrounds.push(selection && selection.getBoundingClientRect().width > 0 && getComputedStyle(selection).backgroundColor);
+        }
+        const bar = getComputedStyle(quote, '::before');
+        return [Number(getComputedStyle(layer).zIndex) > 0 && !!backgrounds[0] &&
+          !!backgrounds[1] && backgrounds[0] !== backgrounds[1],
+          top('.md-code-block.md-box-start') === '8px' && bottom('.md-code-block.md-box-end') === '8px',
+          top('.md-table-header') === '8px' && bottom('.md-table-row.md-box-end') === '8px',
+          bar.backgroundColor === 'rgb(180, 40, 60)' && bar.insetInlineStart === '12px'];
+        """, arguments: ["source": source], contentWorld: .page)
+        guard (result as? [Bool]) == [true, true, true, true] else {
+            print("Block appearance:", result ?? "nil")
+            exit(17)
+        }
+        print("PASS: visible code selection layer, code and table corners, inset quote bar color")
     }
 
     private func checkMarkdownBlocks() async throws {

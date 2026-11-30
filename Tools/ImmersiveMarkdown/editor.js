@@ -443,10 +443,18 @@ const preview = ViewPlugin.fromClass(class {
         if (name === "Blockquote" || name === "CodeBlock" || name === "FencedCode") {
           const first = state.doc.lineAt(Math.max(from, visible.from))
           const end = Math.min(to - 1, visible.to)
+          const startNumber = state.doc.lineAt(from).number
+          const endNumber = state.doc.lineAt(to - 1).number
           for (let number = first.number; number <= state.doc.lines; number++) {
             const line = state.doc.line(number)
             if (line.from > end) break
-            lineClass(line.from, name === "Blockquote" ? "md-quote" : "md-code-block")
+            if (name === "Blockquote") {
+              lineClass(line.from, "md-quote")
+            } else {
+              lineClass(line.from, "md-code-block")
+              if (number === startNumber) lineClass(line.from, "md-box-start")
+              if (number === endNumber) lineClass(line.from, "md-box-end")
+            }
           }
         }
         if (name === "ListMark" && from >= visible.from && to <= visible.to) {
@@ -484,10 +492,13 @@ const preview = ViewPlugin.fromClass(class {
         }
         if (name === "TableHeader" || name === "TableRow") {
           lineClass(from, name === "TableHeader" ? "md-table-header" : "md-table-row")
+          if (name === "TableHeader") lineClass(from, "md-box-start")
+          if (!node.node.nextSibling) lineClass(from, "md-box-end")
           if (!editing(from, to)) decorateRow(node.node, from, to)
         }
         if (name === "TableDelimiter" && node.node.parent?.name === "Table" && !editing(from, to)) {
           lineClass(from, "md-table-rule")
+          if (!node.node.nextSibling) lineClass(from, "md-box-end")
           result.push(hidden.range(from, to))
         }
         if (!editing(from, to) && from >= visible.from && to <= visible.to) {

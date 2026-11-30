@@ -8,7 +8,9 @@ body { background: var(--paper); color: var(--ink); }
 .cm-editor.cm-focused { outline: none; }
 .cm-editor .cm-gutters { background: var(--paper); color: var(--muted); border-color: var(--line); }
 .cm-editor .cm-activeLine, .cm-editor .cm-activeLineGutter { background: transparent; }
-.cm-editor .cm-selectionBackground { background: #759ae255 !important; }
+.cm-editor .cm-selectionLayer { z-index: 1 !important; pointer-events: none; }
+.cm-editor .cm-selectionBackground { background: #3978cf56 !important; }
+.dark .cm-editor .cm-selectionBackground { background: #8ebaff65 !important; }
 .cm-editor .cm-cursor { border-color: var(--ink); }
 .cm-editor .md-heading { font-weight: 650; }
 .cm-editor .md-heading span:not(.md-link, .md-underline) { text-decoration: none; }
@@ -23,7 +25,8 @@ body { background: var(--paper); color: var(--ink); }
 .md-strike { text-decoration: line-through; }
 .md-code { font-family: monospace; background: var(--shade); border-radius: 4px; }
 .md-link { color: #3979cd; text-decoration: underline; }
-.cm-editor .md-quote { color: var(--comment-color, var(--muted)); font-family: var(--comment-font, inherit); font-size: var(--comment-size, inherit); border-inline-start: 2px solid var(--line); }
+.cm-editor .md-quote { color: var(--comment-color, var(--muted)); font-family: var(--comment-font, inherit); font-size: var(--comment-size, inherit); position: relative; padding-inline-start: 27px; }
+.cm-editor .md-quote::before { content: ""; position: absolute; inset-block: 0; inset-inline-start: 12px; inline-size: 2px; background: var(--list-marker-color, #d9474b); pointer-events: none; }
 .cm-editor .md-rule { border-bottom: 1px solid var(--line); }
 .cm-editor .md-setext-marker { font-size: 1px; line-height: 1px; }
 .cm-editor .md-table-header { background: var(--shade); font-weight: 650; }
@@ -92,3 +95,7 @@ body { background: var(--paper); color: var(--ink); }
 .md-html-preview table { border-collapse: collapse; }
 .md-html-preview :is(th, td) { border: 1px solid var(--line); padding: .15em .6em; }
 .md-footnote-definition { color: var(--muted); }
+
+.cm-editor :is(.md-code-block, .md-table-header, .md-table-row, .md-table-rule) { margin-inline: 8px; }
+.cm-editor .md-box-start { border-start-start-radius: 8px; border-start-end-radius: 8px; }
+.cm-editor .md-box-end { border-end-start-radius: 8px; border-end-end-radius: 8px; }
