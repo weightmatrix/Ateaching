@@ -742,6 +742,36 @@ function installClickDiagnostics(view, sourceEpoch) {
   }
 }
 
+// WebKit can scroll to the previous caret while CodeMirror takes focus.
+const stableMouseSelection = EditorView.mouseSelectionStyle.of((view, event) => {
+  if (event.button !== 0 || event.detail > 1 || event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) return null
+  const origin = {x: event.clientX, y: event.clientY}
+  let anchor = view.posAtCoords(origin)
+  if (anchor == null) return null
+  const top = view.scrollDOM.scrollTop
+  const left = view.scrollDOM.scrollLeft
+  let dragging = false
+  let first = true
+  return {
+    update(update) {
+      if (update.docChanged) anchor = update.changes.mapPos(anchor)
+      return false
+    },
+    get(current) {
+      const distance = Math.hypot(current.clientX - origin.x, current.clientY - origin.y)
+      dragging ||= distance >= 4
+      if (first && !dragging) {
+        if (Math.abs(view.scrollDOM.scrollTop - top) > 32) view.scrollDOM.scrollTop = top
+        if (Math.abs(view.scrollDOM.scrollLeft - left) > 32) view.scrollDOM.scrollLeft = left
+      }
+      first = false
+      if (!dragging) return EditorSelection.create([EditorSelection.cursor(anchor)])
+      const head = view.posAtCoords({x: current.clientX, y: current.clientY}, false)
+      return EditorSelection.create([EditorSelection.range(anchor, head)])
+    }
+  }
+})
+
 let clickDiagnostics
 window.immersive = {
   quickInput: configureQuickInput,
@@ -785,7 +815,7 @@ window.immersive = {
         EditorState.lineSeparator.of("\n"),
         basicSetup, markdown({extensions: [GFM, formula, teachingInline]}),
         EditorView.lineWrapping, headingsFold, keymap.of([{key: "Tab", run: hierarchyTab(false), shift: hierarchyTab(true)}, ...foldKeymap]),
-        nativeSearch, preview, followLink, quickInput, protectImageLinks,
+        nativeSearch, preview, followLink, quickInput, protectImageLinks, stableMouseSelection,
         EditorView.domEventObservers({
           scroll: scheduleScroll,
           compositionend(_event, view) {
