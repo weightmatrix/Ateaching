@@ -56,14 +56,7 @@ struct LessonPlanManagementView: View {
             } else {
                 List(entries) { entry in
                     HStack(spacing: 10) {
-                        Image(systemName: entry.isDirectory ? "folder.fill" : "point.3.connected.trianglepath.dotted")
-                            .font(.system(size: 28, weight: .semibold))
-                            .foregroundStyle(entry.isDirectory ? appHighlightBlue : .orange)
-                            .frame(width: 36, height: 36)
-                        Text(entry.name)
-                            .font(.system(size: 15, weight: .medium))
-                            .lineLimit(1)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        ArchiveEntryLabel(entry: entry)
                         if entry.isDirectory {
                             Image(systemName: "chevron.right")
                                 .foregroundStyle(.tertiary)
