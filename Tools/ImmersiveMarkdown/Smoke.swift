@@ -71,6 +71,7 @@ import WebKit
                     guard rendered as? Bool == true else { exit(6) }
                 }
                 print("PASS: offline assets, formula preview, table, fold, search reveal, exact UTF-16 edit offset")
+                try await checkMarkdownBlocks()
                 let repeated = String(repeating: "中文课件 **加粗** 与 $x^2$。\n", count: 20_000)
                 let stats = try await view.callAsyncJavaScript("""
                 const begin = performance.now();
@@ -93,6 +94,45 @@ import WebKit
             } catch { print(error); exit(3) }
         }
     }
+
+    private func checkMarkdownBlocks() async throws {
+        let source = "正文\n\n - 一级\n   + 二级\n     * 三级\n\n   3) 序号\n\n - [ ] 待办\n\n -\n\n> 引用\n延续\n\n```md\n - 代码示例\n```\n\n字符 &amp; 与 \\*"
+        let offset = NSMaxRange((source as NSString).range(of: "一级"))
+        let result = try await view.callAsyncJavaScript("""
+        window.immersive.open(source, 3, 0);
+        const lines = [...document.querySelectorAll('.cm-line')];
+        const markers = [...document.querySelectorAll('.md-list-marker')].map(marker => marker.textContent);
+        const code = lines.find(line => line.textContent.includes('代码示例'));
+        const quote = lines.find(line => line.textContent.includes('延续'));
+        const entities = [...document.querySelectorAll('.md-text-token')].map(node => node.textContent);
+        const valid = markers.join(' ') === '• ◦ ▪ 3) •' &&
+          !!code?.classList.contains('md-code-block') && code.textContent.includes('-') &&
+          !code.querySelector('.md-list-marker') && !!quote?.classList.contains('md-quote') &&
+          entities.join(' ') === '& *' && !!document.querySelector('.md-list input[type=checkbox]');
+        window.immersive.reveal(offset, -1, -1);
+        const active = lines.find(line => line.textContent.includes('一级'));
+        return [valid, active?.textContent, markers.join(' ')];
+        """, arguments: ["source": source, "offset": offset], contentWorld: .page)
+        guard let checks = result as? [Any], checks.first as? Bool == true,
+              checks[1] as? String == " - 一级" else {
+            print("Markdown blocks:", result ?? "nil")
+            exit(8)
+        }
+        let count = edits.count
+        _ = try await view.callAsyncJavaScript("""
+        const input = document.querySelector('.cm-content');
+        input.focus();
+        input.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', keyCode: 13, bubbles: true, cancelable: true}));
+        """, contentWorld: .page)
+        try await Task.sleep(for: .milliseconds(100))
+        guard edits.count == count + 1, let edit = edits.last?.first, edit[0] as? Int == offset,
+              edit[1] as? Int == offset, edit[2] as? String == "\n\n - " else {
+            print("List continuation:", Array(edits.dropFirst(count)))
+            exit(9)
+        }
+        print("PASS: Markdown list nesting, active markers, continuation, tasks, quotes, fenced code, and entities")
+    }
+
 }
 guard (2...3).contains(CommandLine.arguments.count) else {
     fputs("Usage: Smoke /path/to/ImmersiveMarkdown.bundle/index.html [mermaid.min.js]\n", stderr)

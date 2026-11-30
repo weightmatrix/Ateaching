@@ -51,3 +51,7 @@ body { background: var(--paper); color: var(--ink); }
 
 .cm-editor .md-table-header, .cm-editor .md-table-row { white-space: pre; }
 .md-table-cell { box-sizing: border-box; }
+
+.cm-editor .md-list { tab-size: 4; }
+.md-list-marker { display: inline-block; padding-inline-end: .4em; min-width: 1.2em; color: var(--muted); }
+.cm-editor .md-code-block { background: var(--shade); }

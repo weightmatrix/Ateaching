@@ -201,6 +201,41 @@ class TaskWidget extends WidgetType {
   }
 }
 
+class TextWidget extends WidgetType {
+  constructor(text, className) { super(); this.text = text; this.className = className }
+  eq(other) { return this.text === other.text && this.className === other.className }
+  toDOM() {
+    const span = document.createElement("span")
+    span.className = this.className
+    span.textContent = this.text
+    return span
+  }
+  ignoreEvent() { return false }
+}
+
+function listMarker(state, node) {
+  const mark = state.sliceDoc(node.from, node.to)
+  const list = node.parent?.parent
+  if (list?.name === "OrderedList") return mark
+  let depth = 0
+  for (let parent = list?.parent; parent; parent = parent.parent) {
+    if (parent.name === "BulletList" || parent.name === "OrderedList") depth++
+  }
+  return ["•", "◦", "▪"][depth % 3]
+}
+
+const entityCache = new Map()
+function decodedEntity(source) {
+  if (!entityCache.has(source)) {
+    const element = document.createElement("textarea")
+    // Lezer has already restricted the range to a single character reference.
+    element.innerHTML = source
+    if (entityCache.size >= 128) entityCache.delete(entityCache.keys().next().value)
+    entityCache.set(source, element.value)
+  }
+  return entityCache.get(source)
+}
+
 class EmptyCellWidget extends WidgetType {
   toDOM() {
     const span = document.createElement("span")
@@ -292,7 +327,30 @@ const preview = ViewPlugin.fromClass(class {
           if (name.startsWith("Setext") && state.doc.lineAt(from).number !== state.doc.lineAt(to).number)
             lineClass(to, editing(from, to) ? "md-source-marker" : "md-setext-rule")
         }
-        if (name === "QuoteMark") lineClass(from, "md-quote")
+        if (name === "Blockquote" || name === "CodeBlock" || name === "FencedCode") {
+          const first = state.doc.lineAt(Math.max(from, visible.from))
+          const end = Math.min(to - 1, visible.to)
+          for (let number = first.number; number <= state.doc.lines; number++) {
+            const line = state.doc.line(number)
+            if (line.from > end) break
+            lineClass(line.from, name === "Blockquote" ? "md-quote" : "md-code-block")
+          }
+        }
+        if (name === "ListMark" && from >= visible.from && to <= visible.to) {
+          lineClass(from, "md-list")
+          if (!editing(from, to)) {
+            const line = state.doc.lineAt(from)
+            let end = to
+            while (end < line.to && /[ \t]/.test(state.sliceDoc(end, end + 1))) end++
+            const task = node.node.parent?.getChild("Task")
+            if (task) {
+              result.push(hidden.range(from, end))
+            } else {
+              const widget = new TextWidget(listMarker(state, node.node), "md-list-marker")
+              result.push(Decoration.replace({widget}).range(from, end))
+            }
+          }
+        }
         if (name === "TableHeader" || name === "TableRow") {
           lineClass(from, name === "TableHeader" ? "md-table-header" : "md-table-row")
           if (!editing(from, to)) decorateRow(node.node, from, to)
@@ -302,6 +360,14 @@ const preview = ViewPlugin.fromClass(class {
           result.push(hidden.range(from, to))
         }
         if (!editing(from, to) && from >= visible.from && to <= visible.to) {
+          if (name === "Entity" || name === "Escape") {
+            const source = state.sliceDoc(from, to)
+            const text = name === "Entity" ? decodedEntity(source) : source.slice(1)
+            if (source !== text) {
+              const widget = new TextWidget(text, "md-text-token")
+              result.push(Decoration.replace({widget}).range(from, to))
+            }
+          }
           if (name === "Image" || name === "TeachingImage" || name === "HTMLBlock") {
             const url = node.node.getChild("URL")
             const raw = state.sliceDoc(from, to)
