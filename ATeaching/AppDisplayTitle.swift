@@ -5,7 +5,7 @@ enum AppDisplayTitle {
     static let mainWindowBaseTitle = "李知本授课系统"
 
     static var defaultMainWindowTitle: String {
-        mainWindowTitle(forPage: "授课", subpages: ["学生名单"])
+        mainWindowTitle(forPage: "授课", subpages: ["名单"])
     }
 
     static func mainWindowTitle(forPage pageTitle: String, subpages: [String] = []) -> String {

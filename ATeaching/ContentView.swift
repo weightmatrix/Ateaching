@@ -200,19 +200,21 @@ struct ContentView: View {
                 }
             }
             .ignoresSafeArea(.container, edges: .bottom)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                Text(displayTitle)
+                    .font(.headline)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .accessibilityAddTraits(.isHeader)
+                    .help(displayTitle)
+                    .padding(.horizontal, 24)
+                    .frame(maxWidth: .infinity, minHeight: 32)
+            }
             .background(AppBackgroundVisualStyle.pageBackground)
             .id(appearanceRevision)
             .navigationTitle(displayTitle)
             .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
             .toolbar {
-                ToolbarItem(placement: .principal) {
-                    Text(displayTitle)
-                        .font(.callout.weight(.medium))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .accessibilityAddTraits(.isHeader)
-                        .help(displayTitle)
-                }
                 if screenCastService.isCasting || screenCastService.isReceiving {
                     ToolbarItem(placement: .automatic) {
                         Label(

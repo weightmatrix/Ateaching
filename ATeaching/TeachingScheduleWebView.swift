@@ -2,18 +2,24 @@ import SwiftUI
 import WebKit
 
 struct TeachingScheduleWebView: View {
+    let blendsWithWindow: Bool
+
     @State private var reloadID = UUID()
     @State private var failure: String?
 
     var body: some View {
         GeometryReader { geometry in
-            ScheduleWebSurface(pageZoom: min(1, max(0.55, geometry.size.width / 1060))) { failure = $0 }
+            ScheduleWebSurface(
+                pageZoom: min(1, max(0.55, geometry.size.width / 1060)),
+                blendsWithWindow: blendsWithWindow
+            ) { failure = $0 }
         }
+            .clipShape(RoundedRectangle(cornerRadius: blendsWithWindow ? 16 : 0))
             .id(reloadID)
             .overlay {
                 if let failure {
                     VStack(spacing: 12) {
-                        Text("排课网加载失败").font(.headline)
+                        Text("排课加载失败").font(.headline)
                         Text(failure).foregroundStyle(.secondary)
                         Button("重新加载") {
                             self.failure = nil
@@ -29,12 +35,38 @@ struct TeachingScheduleWebView: View {
 
 private struct ScheduleWebSurface {
     let pageZoom: CGFloat
+    let blendsWithWindow: Bool
     let onFailure: (String?) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(onFailure: onFailure) }
 
     func makeWebView(coordinator: Coordinator) -> WKWebView {
-        let view = WKWebView()
+        let configuration = WKWebViewConfiguration()
+        if blendsWithWindow {
+            let clearPageBackground = WKUserScript(
+                source: """
+                if (location.origin === 'https://zhibenwang.com' && location.pathname.startsWith('/app/')) {
+                    const style = document.createElement('style');
+                    style.textContent = 'html, body { background: transparent !important; }';
+                    document.head.appendChild(style);
+                }
+                """,
+                injectionTime: .atDocumentEnd,
+                forMainFrameOnly: true
+            )
+            configuration.userContentController.addUserScript(clearPageBackground)
+        }
+
+        let view = WKWebView(frame: .zero, configuration: configuration)
+        if blendsWithWindow {
+            #if os(macOS)
+            view.setValue(false, forKey: "drawsBackground")
+            #else
+            view.isOpaque = false
+            view.backgroundColor = .clear
+            view.scrollView.backgroundColor = .clear
+            #endif
+        }
         view.pageZoom = pageZoom
         view.navigationDelegate = coordinator
         view.uiDelegate = coordinator

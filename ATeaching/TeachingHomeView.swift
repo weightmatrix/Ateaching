@@ -68,11 +68,11 @@ struct TeachingHomeView: View {
 
     private var windowSubpages: [String] {
         switch selectedPage {
-        case .teaching: return [selectedCourseStudent?.name ?? "学生名单"]
+        case .teaching: return [selectedCourseStudent?.name ?? "名单"]
         case .lessonPlan: return ["教案"]
         case .workbook: return ["教辅"]
         case .students: return ["学生"]
-        case .schedule: return ["排课网"]
+        case .schedule: return ["排课"]
         case .sync: return ["同步"]
         }
     }
@@ -214,7 +214,7 @@ struct TeachingHomeView: View {
                 pageButton(title: "教案", systemImage: "book.closed", page: .lessonPlan)
                 pageButton(title: "教辅", systemImage: "books.vertical", page: .workbook)
                 pageButton(title: "学生", systemImage: "person.2", page: .students)
-                pageButton(title: "排课网", systemImage: "calendar", page: .schedule)
+                pageButton(title: "排课", systemImage: "calendar", page: .schedule)
                 pageButton(title: "同步", systemImage: "arrow.triangle.2.circlepath", page: .sync)
             }
             .padding(isSoftGold ? 0 : 4)
@@ -382,7 +382,7 @@ struct TeachingHomeView: View {
         case .students:
             studentsPanel
         case .schedule:
-            TeachingScheduleWebView()
+            TeachingScheduleWebView(blendsWithWindow: isFloatingLight)
         case .workbook:
             TeachingWorkbookManagementView(
                 showTopActionToolbar: false,
@@ -421,7 +421,7 @@ struct TeachingHomeView: View {
         return VStack(alignment: .leading, spacing: 18) {
             HStack(alignment: .firstTextBaseline) {
                 if usesIconNavigation {
-                    Text(isFloatingLight ? "学生名单" : "授课")
+                    Text(isFloatingLight ? "名单" : "授课")
                         .font(.system(size: 30, weight: .bold))
                     if !students.isEmpty {
                         Text("\(students.count) 位学生")
