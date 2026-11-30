@@ -540,30 +540,6 @@ struct TeachingHomeView: View {
                                 }
 
                                 Divider()
-                                Menu {
-                                    ForEach(TeachingStudentItem.supportedIcons, id: \.self) { iconName in
-                                        Button {
-                                            changeStudentIcon(student, icon: iconName)
-                                        } label: {
-                                            Label(TeachingStudentItem.displayName(forIcon: iconName), systemImage: iconName)
-                                        }
-                                    }
-                                } label: {
-                                    Label("更改图标", systemImage: "person.crop.circle")
-                                }
-
-                                Menu {
-                                    ForEach(TeachingScheduleStudentColors.presets, id: \.self) { hex in
-                                        Button {
-                                            changeStudentColor(student, hex: hex)
-                                        } label: {
-                                            Label(hex, systemImage: (student.scheduleColorHex == hex) ? "checkmark.circle.fill" : "circle.fill")
-                                                .foregroundStyle(TeachingScheduleStudentColors.color(hex) ?? .primary)
-                                        }
-                                    }
-                                } label: {
-                                    Label("改颜色", systemImage: "paintpalette")
-                                }
                                 Button {
                                     editingProfileStudent = student
                                 } label: {
@@ -734,51 +710,6 @@ struct TeachingHomeView: View {
                 editingProfileStudent = student
             }
         )
-    }
-
-    private func changeStudentColor(_ student: TeachingStudentItem, hex: String) {
-        guard let id = student.scheduleStudentID, let teacher = student.scheduleTeacherID else {
-            updateStudent(student.id) { $0.scheduleColorHex = hex }
-            return
-        }
-        Task {
-            do {
-                guard let connection = TeachingScheduleConnection.load(),
-                      try await connection.roster().teacherID == teacher else {
-                    throw TeachingScheduleStudentSync.failure("请打开对应教师账号的排课联动。")
-                }
-                try await connection.writeStudent(id: id, method: "PATCH", fields: ["color": hex])
-                var snapshot = try TeachingStudentSettingsStore.loadSnapshot()
-                guard let index = snapshot.students.firstIndex(where: { $0.id == student.id }) else { return }
-                snapshot.students[index].scheduleColorHex = hex
-                try TeachingStudentSettingsStore.saveSnapshot(snapshot)
-                loadStudentsFromSettings()
-            } catch {
-                statusMessage = "改颜色失败：\(error.localizedDescription)"
-            }
-        }
-    }
-
-    private func changeStudentIcon(_ student: TeachingStudentItem, icon: String) {
-        if student.scheduleStudentID == nil {
-            updateStudent(student.id) { $0.iconName = icon }
-            return
-        }
-        Task {
-            do {
-                let profile = try TeachingStudentSettingsStore.loadStudentProfile(studentID: student.id) ?? .init()
-                try await TeachingScheduleStudentSync.saveProfile(profile, for: student, icon: icon)
-            } catch {
-                statusMessage = error.localizedDescription
-            }
-        }
-    }
-
-    private func updateStudent(_ id: UUID, updater: (inout TeachingStudentItem) -> Void) {
-        guard let index = students.firstIndex(where: { $0.id == id }) else { return }
-        var next = students[index]
-        updater(&next)
-        students[index] = next
     }
 
     private func openStudentInformation(_ student: TeachingStudentItem) {

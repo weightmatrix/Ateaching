@@ -61,7 +61,6 @@ struct TeachingScheduleRoster: Decodable {
 }
 
 nonisolated struct TeachingScheduleProfile: Codable, Equatable {
-    var iconName: String?
     var studentInfoTemplateID: String?
     var studentNameKeyID: String?
     var classInfoTemplateID: String?
@@ -71,8 +70,7 @@ nonisolated struct TeachingScheduleProfile: Codable, Equatable {
     var lessonPlanFolderIDs: [String]?
     var workbookFileID: String?
 
-    init(iconName: String, settings: TeachingStudentProfileSettings) {
-        self.iconName = iconName
+    init(settings: TeachingStudentProfileSettings) {
         studentInfoTemplateID = settings.studentInfoTemplateID
         studentNameKeyID = settings.studentNameKeyID
         classInfoTemplateID = settings.classInfoTemplateID
@@ -81,6 +79,12 @@ nonisolated struct TeachingScheduleProfile: Codable, Equatable {
         classInfoTimeKeyID = settings.classInfoTimeKeyID
         lessonPlanFolderIDs = settings.lessonPlanFolderIDs
         workbookFileID = settings.workbookFileID
+    }
+
+    var hasTeachingSettings: Bool {
+        lessonPlanFolderIDs != nil || studentInfoTemplateID != nil || studentNameKeyID != nil ||
+            classInfoTemplateID != nil || classInfoNameKeyID != nil || classInfoContentKeyID != nil ||
+            classInfoTimeKeyID != nil || workbookFileID != nil
     }
 
     func apply(to settings: inout TeachingStudentProfileSettings) {
@@ -117,9 +121,6 @@ extension TeachingScheduleConnection {
     func publishCatalog() async throws {
         let selection = try TeachingStudentSelectionSupport.loadSelectionData()
         let catalog: [String: Any] = [
-            "icons": TeachingStudentItem.supportedIcons.map {
-                ["id": $0, "title": TeachingStudentItem.displayName(forIcon: $0)]
-            },
             "templates": selection.singleListTemplates.map { template in
                 ["id": template.id, "title": template.title,
                  "rows": template.rows.map { ["id": $0.id, "title": $0.title] }] as [String: Any]
@@ -177,8 +178,7 @@ enum TeachingScheduleStudentSync {
             }
             var student = TeachingStudentItem(id: remote.id, name: cleanName, scheduleColorHex: remote.color,
                                               scheduleStudentID: remote.id, scheduleTeacherID: teacherID)
-            if let teaching = remote.teachingProfile, teaching.iconName != nil {
-                if let icon = teaching.iconName, TeachingStudentItem.supportedIcons.contains(icon) { student.iconName = icon }
+            if let teaching = remote.teachingProfile, teaching.hasTeachingSettings {
                 var profile = TeachingStudentProfileSettings()
                 teaching.apply(to: &profile)
                 TeachingStudentSelectionSupport.sanitizeSelections(&profile, using: try TeachingStudentSelectionSupport.loadSelectionData())
@@ -195,13 +195,10 @@ enum TeachingScheduleStudentSync {
         var snapshot = try TeachingStudentSettingsStore.loadSnapshot()
         guard let index = snapshot.students.firstIndex(where: { $0.id == localID }) else { return }
         let colorChanged = snapshot.students[index].scheduleColorHex != remote.color
-        let profile = remote.teachingProfile.flatMap { $0.iconName == nil ? nil : $0 }
+        let profile = remote.teachingProfile.flatMap { $0.hasTeachingSettings ? $0 : nil }
         guard colorChanged || (profile != nil && snapshot.students[index].scheduleProfile != profile) else { return }
         snapshot.students[index].scheduleColorHex = remote.color
         if let teaching = profile, snapshot.students[index].scheduleProfile != teaching {
-            if let icon = teaching.iconName, TeachingStudentItem.supportedIcons.contains(icon) {
-                snapshot.students[index].iconName = icon
-            }
             var settings = snapshot.studentProfiles[localID.uuidString] ?? TeachingStudentProfileSettings()
             teaching.apply(to: &settings)
             TeachingStudentSelectionSupport.sanitizeSelections(&settings, using: try TeachingStudentSelectionSupport.loadSelectionData())
@@ -214,6 +211,24 @@ enum TeachingScheduleStudentSync {
 
     private static func initializationKey(_ teacherID: UUID) -> String {
         "teaching.schedule.initialized.\(teacherID.uuidString)"
+    }
+
+    static func syncMatchedColors(_ roster: TeachingScheduleRoster) throws {
+        var snapshot = try TeachingStudentSettingsStore.loadSnapshot()
+        let remoteColors = Dictionary(uniqueKeysWithValues: roster.students.filter { !$0.recycled }.map { ($0.id, $0.color) })
+        var changed = false
+        for index in snapshot.students.indices {
+            let student = snapshot.students[index]
+            guard student.scheduleTeacherID == roster.teacherID,
+                  let id = student.scheduleStudentID, let color = remoteColors[id],
+                  student.scheduleColorHex != color else { continue }
+            snapshot.students[index].scheduleColorHex = color
+            changed = true
+        }
+        if changed {
+            try TeachingStudentSettingsStore.saveSnapshot(snapshot)
+            NotificationCenter.default.post(name: .teachingStudentsDidChange, object: nil)
+        }
     }
 
     static func completeInitialization(_ roster: TeachingScheduleRoster, students: [TeachingStudentItem]) {
@@ -294,7 +309,7 @@ enum TeachingScheduleStudentSync {
 
     static func saveProfile(_ profile: TeachingStudentProfileSettings, for student: TeachingStudentItem, icon: String? = nil, color: String? = nil) async throws {
         let selectedIcon = icon ?? student.iconName
-        let teaching = TeachingScheduleProfile(iconName: selectedIcon, settings: profile)
+        let teaching = TeachingScheduleProfile(settings: profile)
         if let id = student.scheduleStudentID, let teacher = student.scheduleTeacherID,
            let connection = TeachingScheduleConnection.load() {
             guard try await connection.roster().teacherID == teacher else {
@@ -375,6 +390,7 @@ struct TeachingScheduleInitializationView: View {
         }
         let roster = try await connection.roster()
         self.roster = roster
+        try TeachingScheduleStudentSync.syncMatchedColors(roster)
         try await connection.publishCatalog()
         localStudents = try TeachingStudentSettingsStore.loadSnapshot().students
         TeachingScheduleStudentSync.completeInitialization(roster, students: localStudents)

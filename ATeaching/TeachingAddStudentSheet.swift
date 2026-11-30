@@ -357,7 +357,7 @@ struct TeachingAddStudentSheet: View {
                 if !scheduleChargePrice.isEmpty { fields["charge_price"] = scheduleChargePrice }
                 try await connection.writeStudent(
                     id: studentID, method: "PUT", fields: fields,
-                    profile: TeachingScheduleProfile(iconName: iconName, settings: draftSettings)
+                    profile: TeachingScheduleProfile(settings: draftSettings)
                 )
             }
             var profile = draftSettings
@@ -377,7 +377,7 @@ struct TeachingAddStudentSheet: View {
                 scheduleColorHex: effectiveColor,
                 scheduleStudentID: scheduleRoster == nil ? nil : studentID,
                 scheduleTeacherID: scheduleRoster?.teacherID,
-                scheduleProfile: scheduleRoster == nil ? nil : TeachingScheduleProfile(iconName: iconName, settings: draftSettings)
+                scheduleProfile: scheduleRoster == nil ? nil : TeachingScheduleProfile(settings: draftSettings)
             )
             if featureFlags.enableStudentProvisioning {
                 try TeachingStudentProvisioningService.provisionArchiveSkeleton(
