@@ -12,10 +12,10 @@ struct TeachingDebugSettingsView: View {
     var body: some View {
         AppSettingsPage(
             title: "Debug",
-            subtitle: "管理开发日志、编辑管线和实验功能"
+            subtitle: "管理调试日志与编辑器诊断"
         ) {
-            AppSettingsCard(title: "调试选项", systemImage: "ladybug") {
-                Toggle("调试日志", isOn: $persistLogsEnabled)
+            AppSettingsCard(title: "调试日志", systemImage: "doc.text") {
+                settingsToggle("保存调试日志", isOn: $persistLogsEnabled)
                     .onChange(of: persistLogsEnabled) { _, newValue in
                         save(
                             persistEnabled: newValue,
@@ -25,7 +25,8 @@ struct TeachingDebugSettingsView: View {
                             lessonStatisticsEnabled: lessonStatisticsEnabled
                         )
                     }
-                Toggle("NodeMarkdown输入抖动日志", isOn: $layoutJitterLogsEnabled)
+                AppSettingsDivider()
+                settingsToggle("NodeMarkdown 输入抖动日志", isOn: $layoutJitterLogsEnabled)
                     .onChange(of: layoutJitterLogsEnabled) { _, newValue in
                         save(
                             persistEnabled: persistLogsEnabled,
@@ -35,22 +36,37 @@ struct TeachingDebugSettingsView: View {
                             lessonStatisticsEnabled: lessonStatisticsEnabled
                         )
                     }
-                Picker("NodeMarkdown编辑管线", selection: $nodeMarkdownEditorPipeline) {
-                    ForEach(NodeMarkdownEditorPipeline.allCases) { pipeline in
-                        Text(pipeline.displayName).tag(pipeline)
-                    }
+                AppSettingsDivider()
+                AppSettingsNavigationRow(
+                    title: "查看调试日志",
+                    subtitle: "查看或清空已记录的日志",
+                    systemImage: "doc.text.magnifyingglass"
+                ) {
+                    TeachingDebugLogViewerView()
                 }
-                .pickerStyle(.segmented)
-                .onChange(of: nodeMarkdownEditorPipeline) { _, newValue in
-                        save(
-                            persistEnabled: persistLogsEnabled,
-                            jitterEnabled: layoutJitterLogsEnabled,
-                            editorPipeline: newValue,
-                            textKit2FocusLocationOverlayEnabled: textKit2FocusLocationOverlayEnabled,
-                            lessonStatisticsEnabled: lessonStatisticsEnabled
-                        )
+            }
+
+            AppSettingsCard(title: "NodeMarkdown 编辑器", systemImage: "slider.horizontal.3") {
+                settingsRow("编辑管线") {
+                    Picker("编辑管线", selection: $nodeMarkdownEditorPipeline) {
+                        ForEach(NodeMarkdownEditorPipeline.allCases) { pipeline in
+                            Text(pipeline.displayName).tag(pipeline)
+                        }
                     }
-                Toggle("TextKit2焦点位置大字显示", isOn: $textKit2FocusLocationOverlayEnabled)
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                }
+                .onChange(of: nodeMarkdownEditorPipeline) { _, newValue in
+                    save(
+                        persistEnabled: persistLogsEnabled,
+                        jitterEnabled: layoutJitterLogsEnabled,
+                        editorPipeline: newValue,
+                        textKit2FocusLocationOverlayEnabled: textKit2FocusLocationOverlayEnabled,
+                        lessonStatisticsEnabled: lessonStatisticsEnabled
+                    )
+                }
+                AppSettingsDivider()
+                settingsToggle("TextKit2 焦点位置大字显示", isOn: $textKit2FocusLocationOverlayEnabled)
                     .onChange(of: textKit2FocusLocationOverlayEnabled) { _, newValue in
                         save(
                             persistEnabled: persistLogsEnabled,
@@ -60,24 +76,6 @@ struct TeachingDebugSettingsView: View {
                             lessonStatisticsEnabled: lessonStatisticsEnabled
                         )
                     }
-                NavigationLink {
-                    TeachingDebugLogViewerView()
-                } label: {
-                    HStack(spacing: 14) {
-                        Image(systemName: "doc.text.magnifyingglass")
-                            .font(.system(size: 20, weight: .semibold))
-                            .foregroundStyle(appHighlightBlue)
-                            .frame(width: 30)
-                        Text("查看调试日志")
-                            .font(.system(size: 16, weight: .semibold))
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .foregroundStyle(.tertiary)
-                    }
-                    .padding(.vertical, 7)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
             }
             AppSettingsStatusMessage(message: statusMessage)
         }
@@ -85,6 +83,27 @@ struct TeachingDebugSettingsView: View {
             guard !didLoad else { return }
             didLoad = true
             load()
+        }
+    }
+
+    private func settingsToggle(_ title: String, isOn: Binding<Bool>) -> some View {
+        settingsRow(title) {
+            Toggle(title, isOn: isOn)
+                .toggleStyle(.switch)
+                .labelsHidden()
+        }
+    }
+
+    private func settingsRow<Control: View>(
+        _ title: String,
+        @ViewBuilder control: () -> Control
+    ) -> some View {
+        HStack {
+            Text(title)
+                .accessibilityHidden(true)
+            Spacer(minLength: 12)
+            control()
+                .fixedSize()
         }
     }
 
