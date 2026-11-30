@@ -8,6 +8,7 @@ struct AppBackgroundSettings: Codable, Equatable {
         case apple
         case minimal
         case softGold
+        case floatingLight
         case vibrant
         case victorian
         case spring
@@ -19,6 +20,7 @@ struct AppBackgroundSettings: Codable, Equatable {
             case .apple: return "Apple"
             case .minimal: return "极简"
             case .softGold: return "素金"
+            case .floatingLight: return "浮光"
             case .vibrant: return "活力"
             case .victorian: return "维多利亚"
             case .spring: return "春天"
@@ -30,6 +32,7 @@ struct AppBackgroundSettings: Codable, Equatable {
             case .apple: return .blue
             case .minimal: return .primary
             case .softGold: return Color(red: 0.72, green: 0.52, blue: 0.22)
+            case .floatingLight: return Color(red: 0.35, green: 0.49, blue: 0.84)
             case .vibrant: return .purple
             case .victorian: return Color(red: 0.65, green: 0.32, blue: 0.30)
             case .spring: return Color(red: 0.141, green: 0.353, blue: 0.263)
@@ -41,6 +44,7 @@ struct AppBackgroundSettings: Codable, Equatable {
             case .apple: return 18
             case .minimal: return 4
             case .softGold: return 12
+            case .floatingLight: return 16
             case .vibrant: return 26
             case .victorian, .spring: return 8
             }
@@ -57,6 +61,7 @@ struct AppBackgroundSettings: Codable, Equatable {
             case .apple: return "系统蓝、通透材质与柔和圆角"
             case .minimal: return "灰阶、细边框与紧凑布局"
             case .softGold: return "暖白底色、细金线与轻量授课卡片"
+            case .floatingLight: return "淡彩画布、半透明工具栏与悬浮导航"
             case .vibrant: return "紫色渐层、大圆角与彩色卡片"
             case .victorian: return "卷草墙纸、繁复角花与古典雕花边框"
             case .spring: return "网页同款绿色维多利亚风"
@@ -265,6 +270,7 @@ private struct DesignStylePreview: View {
         case .apple: return Color.blue.opacity(0.13)
         case .minimal: return Color.secondary.opacity(0.08)
         case .softGold: return Color(red: 0.98, green: 0.96, blue: 0.92)
+        case .floatingLight: return Color(red: 0.83, green: 0.86, blue: 0.98)
         case .vibrant: return Color.purple.opacity(0.30)
         case .victorian: return Color(red: 0.91, green: 0.83, blue: 0.66)
         case .spring: return Color(red: 0.929, green: 0.949, blue: 0.890)

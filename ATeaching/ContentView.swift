@@ -8,6 +8,7 @@ struct ContentView: View {
     @State private var appearanceRevision = 0
     #if os(macOS)
     @Environment(\.colorScheme) private var colorScheme
+    @State private var showsFloatingNavigation = true
     @ObservedObject private var externalMarkdownStore = ExternalMarkdownTabStore.shared
     #endif
 
@@ -103,84 +104,90 @@ struct ContentView: View {
         let design = AppBackgroundSettingsStore.load().designStyle
         let isSoftGold = design == .softGold
         return NavigationStack {
-            HStack(spacing: 0) {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 10) {
-                        if isSoftGold {
-                            Image(TeachingAppearanceIcon.assetName(isDark: colorScheme == .dark))
-                                .resizable()
-                                .scaledToFit()
-                                .frame(width: 34, height: 34)
-                                .accessibilityLabel(AppDisplayTitle.appName)
-                        } else {
-                            Image(systemName: "graduationcap.fill")
-                                .font(.system(size: 18, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .frame(width: 34, height: 34)
-                                .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                        }
-                        if !isSoftGold {
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text("李知本")
-                                    .font(.system(size: 15, weight: .semibold))
-                                Text("授课系统")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    .frame(width: isSoftGold ? 44 : nil)
-                    .padding(.horizontal, isSoftGold ? 0 : 12)
-                    .padding(.bottom, 18)
-
-                    ForEach(TeachingTab.allCases.filter { frequentTabEnabled || $0 != .frequent }, id: \.self) { tab in
-                        Button {
-                            selectedTab = tab
-                        } label: {
-                            HStack(spacing: 11) {
-                                Image(systemName: tab.systemImage)
-                                    .font(.system(size: 15, weight: .medium))
-                                    .frame(width: 22)
+            Group {
+                if design == .floatingLight {
+                    floatingMainNavigation
+                } else {
+                    HStack(spacing: 0) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 10) {
+                                if isSoftGold {
+                                    Image(TeachingAppearanceIcon.assetName(isDark: colorScheme == .dark))
+                                        .resizable()
+                                        .scaledToFit()
+                                        .frame(width: 34, height: 34)
+                                        .accessibilityLabel(AppDisplayTitle.appName)
+                                } else {
+                                    Image(systemName: "graduationcap.fill")
+                                        .font(.system(size: 18, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 34, height: 34)
+                                        .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                }
                                 if !isSoftGold {
-                                    Text(tab.title)
-                                        .font(.system(size: 14, weight: selectedTab == tab ? .semibold : .regular))
-                                    Spacer()
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text("李知本")
+                                            .font(.system(size: 15, weight: .semibold))
+                                        Text("授课系统")
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(.secondary)
+                                    }
                                 }
                             }
-                            .foregroundStyle(isSoftGold ? (selectedTab == tab ? Color.primary : .secondary) : (selectedTab == tab ? tab.accentColor : .primary))
+                            .frame(width: isSoftGold ? 44 : nil)
                             .padding(.horizontal, isSoftGold ? 0 : 12)
-                            .frame(width: isSoftGold ? 44 : nil, height: 38)
-                            .background(
-                                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    .fill(selectedTab == tab ? (isSoftGold ? design.accent : tab.accentColor).opacity(isSoftGold ? 0.13 : 0.14) : .clear)
-                            )
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .help(tab.title)
-                        .accessibilityLabel(tab.title)
-                        .accessibilityAddTraits(selectedTab == tab ? .isSelected : [])
-                    }
-                    Spacer()
-                }
-                .padding(.horizontal, isSoftGold ? 8 : 14)
-                .padding(.vertical, 14)
-                .frame(width: isSoftGold ? 60 : 205)
-                .background {
-                    if isSoftGold {
-                        AppBackgroundVisualStyle.pageBackground
-                            .overlay { Color.primary.opacity(0.035) }
-                    } else {
-                        Rectangle().fill(.ultraThinMaterial)
-                    }
-                }
-                .overlay(alignment: .trailing) {
-                    if !isSoftGold { Divider() }
-                }
+                            .padding(.bottom, 18)
 
-                currentPage
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(AppBackgroundVisualStyle.pageBackground)
+                            ForEach(TeachingTab.allCases.filter { frequentTabEnabled || $0 != .frequent }, id: \.self) { tab in
+                                Button {
+                                    selectedTab = tab
+                                } label: {
+                                    HStack(spacing: 11) {
+                                        Image(systemName: tab.systemImage)
+                                            .font(.system(size: 15, weight: .medium))
+                                            .frame(width: 22)
+                                        if !isSoftGold {
+                                            Text(tab.title)
+                                                .font(.system(size: 14, weight: selectedTab == tab ? .semibold : .regular))
+                                            Spacer()
+                                        }
+                                    }
+                                    .foregroundStyle(isSoftGold ? (selectedTab == tab ? Color.primary : .secondary) : (selectedTab == tab ? tab.accentColor : .primary))
+                                    .padding(.horizontal, isSoftGold ? 0 : 12)
+                                    .frame(width: isSoftGold ? 44 : nil, height: 38)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                            .fill(selectedTab == tab ? (isSoftGold ? design.accent : tab.accentColor).opacity(isSoftGold ? 0.13 : 0.14) : .clear)
+                                    )
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .help(tab.title)
+                                .accessibilityLabel(tab.title)
+                                .accessibilityAddTraits(selectedTab == tab ? .isSelected : [])
+                            }
+                            Spacer()
+                        }
+                        .padding(.horizontal, isSoftGold ? 8 : 14)
+                        .padding(.vertical, 14)
+                        .frame(width: isSoftGold ? 60 : 205)
+                        .background {
+                            if isSoftGold {
+                                AppBackgroundVisualStyle.pageBackground
+                                    .overlay { Color.primary.opacity(0.035) }
+                            } else {
+                                Rectangle().fill(.ultraThinMaterial)
+                            }
+                        }
+                        .overlay(alignment: .trailing) {
+                            if !isSoftGold { Divider() }
+                        }
+
+                        currentPage
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(AppBackgroundVisualStyle.pageBackground)
+                    }
+                }
             }
             .ignoresSafeArea(.container, edges: .bottom)
             .id(appearanceRevision)
@@ -206,6 +213,69 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: .appAppearanceDidChange)) { _ in
             appearanceRevision += 1
         }
+    }
+    private var floatingMainNavigation: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Image(TeachingAppearanceIcon.assetName(isDark: colorScheme == .dark))
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 34, height: 34)
+                    .accessibilityLabel(AppDisplayTitle.appName)
+
+                Button {
+                    showsFloatingNavigation.toggle()
+                } label: {
+                    Image(systemName: "sidebar.left")
+                        .font(.system(size: 15, weight: .medium))
+                        .frame(width: 36, height: 36)
+                        .background(.regularMaterial, in: Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help(showsFloatingNavigation ? "隐藏导航" : "显示导航")
+                .accessibilityLabel(showsFloatingNavigation ? "隐藏导航" : "显示导航")
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+
+            currentPage
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.leading, showsFloatingNavigation ? 68 : 0)
+                .overlay(alignment: .leading) {
+                    if showsFloatingNavigation {
+                        floatingNavigationRail
+                            .padding(.leading, 14)
+                    }
+                }
+        }
+        .background(AppBackgroundVisualStyle.pageBackground)
+    }
+
+    private var floatingNavigationRail: some View {
+        VStack(spacing: 3) {
+            ForEach(TeachingTab.allCases.filter { frequentTabEnabled || $0 != .frequent }, id: \.self) { tab in
+                Button {
+                    selectedTab = tab
+                } label: {
+                    Image(systemName: tab.systemImage)
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(selectedTab == tab ? Color.primary : .secondary)
+                        .frame(width: 38, height: 38)
+                        .background(selectedTab == tab ? Color.primary.opacity(0.10) : .clear, in: Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help(tab.title)
+                .accessibilityLabel(tab.title)
+                .accessibilityAddTraits(selectedTab == tab ? .isSelected : [])
+            }
+        }
+        .padding(4)
+        .background(.regularMaterial, in: Capsule())
+        .overlay { Capsule().strokeBorder(Color.primary.opacity(0.08)) }
+        .shadow(color: .black.opacity(0.12), radius: 12, y: 5)
     }
     #endif
 

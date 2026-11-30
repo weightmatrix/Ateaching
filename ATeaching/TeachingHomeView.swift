@@ -26,6 +26,9 @@ struct TeachingHomeView: View {
     @State private var hasLoadedStudentsSnapshot = false
     @State private var draggingStudentID: UUID?
     @State private var selectedPage: TeachingPage = .teaching
+    @State private var showsStudentSearch = false
+    @State private var studentSearch = ""
+    @FocusState private var isStudentSearchFocused: Bool
     @State private var didLoadStudents = false
     @State private var isApplyingStudentSnapshot = false
     @State private var studentSettingsRetryTask: Task<Void, Never>?
@@ -60,6 +63,8 @@ struct TeachingHomeView: View {
     }
 
     private var isSoftGold: Bool { designStyle == .softGold }
+    private var isFloatingLight: Bool { designStyle == .floatingLight }
+    private var usesIconNavigation: Bool { isSoftGold || isFloatingLight }
 
     var body: some View {
         VStack(spacing: 12) {
@@ -75,7 +80,7 @@ struct TeachingHomeView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(.horizontal, usesCompactIconOnlyButtons ? 10 : (isSoftGold ? 24 : 16))
+        .padding(.horizontal, usesCompactIconOnlyButtons ? 10 : (usesIconNavigation ? 24 : 16))
         .padding(.vertical, usesCompactIconOnlyButtons ? 10 : 16)
         .task {
             guard !didLoadStudents else { return }
@@ -201,7 +206,11 @@ struct TeachingHomeView: View {
             }
             .padding(isSoftGold ? 0 : 4)
             .background {
-                if !isSoftGold {
+                if isFloatingLight {
+                    Capsule()
+                        .fill(.regularMaterial)
+                        .overlay { Capsule().strokeBorder(Color.primary.opacity(0.08)) }
+                } else if !isSoftGold {
                     RoundedRectangle(cornerRadius: 11, style: .continuous)
                         .fill(.thinMaterial)
                         .overlay {
@@ -211,6 +220,21 @@ struct TeachingHomeView: View {
                 }
             }
             Spacer()
+            if isFloatingLight && selectedPage == .teaching && selectedCourseStudent == nil {
+                Button {
+                    showsStudentSearch.toggle()
+                    isStudentSearchFocused = showsStudentSearch
+                    if !showsStudentSearch { studentSearch = "" }
+                } label: {
+                    Label("搜索学生", systemImage: "magnifyingglass")
+                        .labelStyle(.iconOnly)
+                        .frame(width: 38, height: 38)
+                        .background(.regularMaterial, in: Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help("搜索学生")
+            }
             topActionButtons
         }
         .overlay(alignment: .bottom) {
@@ -283,12 +307,14 @@ struct TeachingHomeView: View {
             }
         } label: {
             actionLabel(title, systemImage: systemImage)
-                .font(isSoftGold ? .system(size: 17, weight: selectedPage == page ? .semibold : .medium) : nil)
-                .foregroundStyle(selectedPage == page ? (isSoftGold ? Color.primary : .accentColor) : .secondary)
-                .padding(.horizontal, isSoftGold ? 0 : 12)
-                .frame(width: isSoftGold ? 44 : nil, height: isSoftGold ? 38 : 32)
+                .font(usesIconNavigation ? .system(size: 17, weight: selectedPage == page ? .semibold : .medium) : nil)
+                .foregroundStyle(selectedPage == page ? (usesIconNavigation ? Color.primary : .accentColor) : .secondary)
+                .padding(.horizontal, usesIconNavigation ? 0 : 12)
+                .frame(width: usesIconNavigation ? 44 : nil, height: usesIconNavigation ? 38 : 32)
                 .background {
-                    if !isSoftGold && selectedPage == page {
+                    if isFloatingLight && selectedPage == page {
+                        Capsule().fill(Color.primary.opacity(0.10))
+                    } else if !usesIconNavigation && selectedPage == page {
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .fill(Color.accentColor.opacity(0.14))
                     }
@@ -318,7 +344,7 @@ struct TeachingHomeView: View {
 
     @ViewBuilder
     private func actionLabel(_ title: String, systemImage: String) -> some View {
-        if isSoftGold || usesCompactIconOnlyButtons {
+        if usesIconNavigation || usesCompactIconOnlyButtons {
             Label(title, systemImage: systemImage)
                 .labelStyle(.iconOnly)
                 .help(title)
@@ -380,10 +406,12 @@ struct TeachingHomeView: View {
     }
 
     private var teachingMainPanel: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        let query = isFloatingLight ? studentSearch.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        let visibleStudents = query.isEmpty ? students : students.filter { $0.name.localizedCaseInsensitiveContains(query) }
+        return VStack(alignment: .leading, spacing: 18) {
             HStack(alignment: .firstTextBaseline) {
-                if isSoftGold {
-                    Text("授课")
+                if usesIconNavigation {
+                    Text(isFloatingLight ? "学生名单" : "授课")
                         .font(.system(size: 30, weight: .bold))
                     if !students.isEmpty {
                         Text("\(students.count) 位学生")
@@ -403,17 +431,23 @@ struct TeachingHomeView: View {
                 }
             }
 
-            if students.isEmpty {
-                Text(hasLoadedStudentsSnapshot ? "暂无学生" : "尚未读取到学生设置")
+            if isFloatingLight && showsStudentSearch {
+                TextField("搜索学生", text: $studentSearch)
+                    .textFieldStyle(.roundedBorder)
+                    .focused($isStudentSearchFocused)
+            }
+
+            if visibleStudents.isEmpty {
+                Text(students.isEmpty ? (hasLoadedStudentsSnapshot ? "暂无学生" : "尚未读取到学生设置") : "未找到学生")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             } else {
                 let tasks = isReflectionTrackingEnabled ? reflectionTasks : [:]
-                let spacing: CGFloat = isSoftGold ? 12 : 14
-                let columns = [GridItem(.adaptive(minimum: isSoftGold ? 195 : 220, maximum: isSoftGold ? 270 : 320), spacing: spacing, alignment: .top)]
+                let spacing: CGFloat = usesIconNavigation ? 12 : 14
+                let columns = [GridItem(.adaptive(minimum: isFloatingLight ? 175 : (isSoftGold ? 195 : 220), maximum: usesIconNavigation ? 270 : 320), spacing: spacing, alignment: .top)]
                 ScrollView {
                     LazyVGrid(columns: columns, spacing: spacing) {
-                        ForEach(students) { student in
+                        ForEach(visibleStudents) { student in
                             Button {
                                 let needsInitialize = pendingInitializationStudentIDs.contains(student.id) || !isStudentInitialized(student)
                                 selectedCourseInitialMode = needsInitialize ? .initialize : .teaching
@@ -421,11 +455,11 @@ struct TeachingHomeView: View {
                             } label: {
                                 HStack(spacing: 8) {
                                     Image(systemName: student.iconName)
-                                        .font(.system(size: isSoftGold ? 16 : 21, weight: .semibold))
+                                        .font(.system(size: usesIconNavigation ? 16 : 21, weight: .semibold))
                                         .foregroundStyle(student.displayColor)
-                                        .frame(width: isSoftGold ? 34 : 46, height: isSoftGold ? 34 : 46)
+                                        .frame(width: usesIconNavigation ? 34 : 46, height: usesIconNavigation ? 34 : 46)
                                         .background(student.displayColor.opacity(0.13), in: Circle())
-                                        .padding(.trailing, isSoftGold ? 2 : 6)
+                                        .padding(.trailing, usesIconNavigation ? 2 : 6)
                                     Text(student.name)
                                         .font(.system(size: 15, weight: .semibold))
                                         .foregroundStyle(.primary)
@@ -437,10 +471,14 @@ struct TeachingHomeView: View {
                                         Color.clear.frame(width: 30, height: 30)
                                     }
                                 }
-                                .frame(maxWidth: .infinity, minHeight: isSoftGold ? 48 : 58)
-                                .padding(isSoftGold ? 10 : 14)
+                                .frame(maxWidth: .infinity, minHeight: usesIconNavigation ? 48 : 58)
+                                .padding(usesIconNavigation ? 10 : 14)
                                 .background {
-                                    if isSoftGold {
+                                    if isFloatingLight {
+                                        RoundedRectangle(cornerRadius: 14)
+                                            .fill(.regularMaterial)
+                                            .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(Color.primary.opacity(0.08)) }
+                                    } else if isSoftGold {
                                         TeachingSoftGoldCardBackground()
                                     } else {
                                         RoundedRectangle(cornerRadius: designStyle == .minimal ? 8 : 16, style: .continuous)
@@ -465,20 +503,20 @@ struct TeachingHomeView: View {
                                             Button {
                                                 openReflection(student: student, task: task)
                                             } label: {
-                                                TeachingReflectionBrushMark(isComplete: task.isComplete, isSubtle: isSoftGold)
+                                                TeachingReflectionBrushMark(isComplete: task.isComplete, isSubtle: usesIconNavigation)
                                                     .frame(width: 30, height: 30)
                                                     .contentShape(Rectangle())
                                             }
                                             .buttonStyle(.plain)
                                             .accessibilityLabel(task.isComplete ? "课反已完成" : "打开待完成课反")
                                         } else {
-                                            TeachingReflectionBrushMark(isComplete: true, isSubtle: isSoftGold)
+                                            TeachingReflectionBrushMark(isComplete: true, isSubtle: usesIconNavigation)
                                                 .frame(width: 30, height: 30)
                                                 .allowsHitTesting(false)
                                                 .accessibilityHidden(true)
                                         }
                                     }
-                                    .padding(.trailing, isSoftGold ? 10 : 14)
+                                    .padding(.trailing, usesIconNavigation ? 10 : 14)
                                 }
                             }
                             .contextMenu {
@@ -550,7 +588,8 @@ struct TeachingHomeView: View {
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 8)
-        .frame(maxWidth: isSoftGold ? 1100 : .infinity, alignment: .leading)
+        .frame(maxWidth: isFloatingLight ? 880 : (isSoftGold ? 1100 : .infinity), alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: isFloatingLight ? .top : .topLeading)
     }
 
     private func coursePage(for student: TeachingStudentItem) -> some View {

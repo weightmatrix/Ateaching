@@ -63,6 +63,21 @@ private struct AppBackgroundView: View {
                 startPoint: .topLeading, endPoint: .bottomTrailing
             )
             .overlay { VictorianWallpaper() }
+        } else if design == .floatingLight {
+            let isDark = colorScheme == .dark
+            Color(red: isDark ? 0.13 : 0.84, green: isDark ? 0.16 : 0.87, blue: isDark ? 0.28 : 0.97)
+                .overlay {
+                    RadialGradient(
+                        colors: [isDark ? Color(red: 0.36, green: 0.24, blue: 0.40) : Color(red: 0.99, green: 0.88, blue: 0.88), .clear],
+                        center: .topLeading, startRadius: 20, endRadius: 610
+                    )
+                }
+                .overlay {
+                    RadialGradient(
+                        colors: [isDark ? Color(red: 0.13, green: 0.32, blue: 0.37) : Color(red: 0.77, green: 0.90, blue: 0.94), .clear],
+                        center: .bottomTrailing, startRadius: 20, endRadius: 730
+                    )
+                }
         } else if design == .softGold {
             colorScheme == .dark
                 ? Color(red: 0.10, green: 0.095, blue: 0.085)
