@@ -11,6 +11,7 @@ body { background: var(--paper); color: var(--ink); }
 .cm-editor .cm-selectionBackground { background: #759ae255 !important; }
 .cm-editor .cm-cursor { border-color: var(--ink); }
 .cm-editor .md-heading { font-weight: 650; }
+.cm-editor .md-heading span:not(.md-link, .md-underline) { text-decoration: none; }
 .cm-editor .md-h1 { font-family: var(--h1-font, inherit); font-size: var(--h1-size, inherit); color: var(--h1-color, inherit); padding-inline-start: calc(12px + var(--indent, 0px) * 0); }
 .cm-editor .md-h2 { font-family: var(--h2-font, inherit); font-size: var(--h2-size, inherit); color: var(--h2-color, inherit); padding-inline-start: calc(12px + var(--indent, 0px) * 1); }
 .cm-editor .md-h3 { font-family: var(--h3-font, inherit); font-size: var(--h3-size, inherit); color: var(--h3-color, inherit); padding-inline-start: calc(12px + var(--indent, 0px) * 2); }
@@ -23,7 +24,8 @@ body { background: var(--paper); color: var(--ink); }
 .md-code { font-family: monospace; background: var(--shade); border-radius: 4px; }
 .md-link { color: #3979cd; text-decoration: underline; }
 .cm-editor .md-quote { color: var(--comment-color, var(--muted)); font-family: var(--comment-font, inherit); font-size: var(--comment-size, inherit); border-inline-start: 2px solid var(--line); }
-.cm-editor .md-rule, .cm-editor .md-setext-rule { border-bottom: 1px solid var(--line); }
+.cm-editor .md-rule { border-bottom: 1px solid var(--line); }
+.cm-editor .md-setext-marker { font-size: 1px; line-height: 1px; }
 .cm-editor .md-table-header { background: var(--shade); font-weight: 650; }
 .cm-editor .md-table-row { background: color-mix(in srgb, var(--paper), var(--shade) 35%); }
 .md-table-cell { display: inline-block; vertical-align: top; width: 16ch; padding: .15em .6em; border-inline-end: 1px solid var(--line); overflow-wrap: anywhere; }
@@ -53,5 +55,8 @@ body { background: var(--paper); color: var(--ink); }
 .md-table-cell { box-sizing: border-box; }
 
 .cm-editor .md-list { tab-size: 4; }
-.md-list-marker { display: inline-block; padding-inline-end: .4em; min-width: 1.2em; color: var(--muted); }
+.cm-editor .md-list-preview { padding-inline-start: calc(12px + var(--list-hang)); text-indent: calc(-1 * var(--list-hang)); }
+.md-list-marker { display: inline-block; inline-size: var(--list-marker-width, 3ch); text-indent: 0; color: var(--list-marker-color, #d9474b); }
+.md-list-number { font-variant-numeric: tabular-nums; font-weight: 600; }
+.md-list-bullet { font-weight: 700; }
 .cm-editor .md-code-block { background: var(--shade); }

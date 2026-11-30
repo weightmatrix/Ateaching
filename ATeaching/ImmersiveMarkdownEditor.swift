@@ -139,6 +139,9 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
             if parent.style != lastStyle || parent.dark != lastDark {
                 var properties = [String: String]()
                 properties["--indent"] = "\(parent.style.progressivelyIndentHeadings ? parent.style.progressiveIndentStep : 0)px"
+                let marker = MarkdownColorRecord(color: parent.style.listMarkerColor, semanticColor: nil)
+                let rgb = [marker.red, marker.green, marker.blue].map { Int((min(1, max(0, $0)) * 255).rounded()) }
+                properties["--list-marker-color"] = "rgb(\(rgb[0]), \(rgb[1]), \(rgb[2]))"
                 setStyle(parent.style.body, for: "body", properties: &properties)
                 setStyle(parent.style.comment, for: "comment", properties: &properties)
                 for level in 1...6 {

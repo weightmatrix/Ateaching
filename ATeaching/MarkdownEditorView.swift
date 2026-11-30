@@ -340,6 +340,7 @@ struct MarkdownRoleStyle: Hashable {
 struct MarkdownDocumentStyle: Hashable {
     var progressivelyIndentHeadings = false
     var progressiveIndentStep: Double = 24
+    var listMarkerColor = markdownHexColor(0xD9474B)
     var h1 = MarkdownRoleStyle(fontName: appleSystemMonospacedFontName, fontSize: 30, color: markdownHexColor(0x26619C), semanticColor: nil)
     var h2 = MarkdownRoleStyle(fontName: appleSystemMonospacedFontName, fontSize: 26, color: markdownHexColor(0x1C39BB), semanticColor: nil)
     var h3 = MarkdownRoleStyle(fontName: appleSystemMonospacedFontName, fontSize: 22, color: markdownHexColor(0x50C878), semanticColor: nil)
@@ -499,6 +500,7 @@ struct MarkdownRoleStyleRecord: Codable, Hashable {
 struct MarkdownDocumentStyleRecord: Codable, Hashable {
     var progressivelyIndentHeadings: Bool?
     var progressiveIndentStep: Double?
+    var listMarkerColor: MarkdownColorRecord?
     var h1: MarkdownRoleStyleRecord
     var h2: MarkdownRoleStyleRecord
     var h3: MarkdownRoleStyleRecord
@@ -511,6 +513,7 @@ struct MarkdownDocumentStyleRecord: Codable, Hashable {
     init(style: MarkdownDocumentStyle) {
         progressivelyIndentHeadings = style.progressivelyIndentHeadings
         progressiveIndentStep = style.progressiveIndentStep
+        listMarkerColor = MarkdownColorRecord(color: style.listMarkerColor, semanticColor: nil)
         h1 = MarkdownRoleStyleRecord(style: style.h1)
         h2 = MarkdownRoleStyleRecord(style: style.h2)
         h3 = MarkdownRoleStyleRecord(style: style.h3)
@@ -525,6 +528,7 @@ struct MarkdownDocumentStyleRecord: Codable, Hashable {
         var value = MarkdownDocumentStyle()
         value.progressivelyIndentHeadings = progressivelyIndentHeadings ?? false
         value.progressiveIndentStep = min(50, max(5, progressiveIndentStep ?? 24))
+        if let listMarkerColor { value.listMarkerColor = listMarkerColor.styleColor.0 }
         value.h1 = h1.style
         value.h2 = h2.style
         value.h3 = h3.style
@@ -1737,6 +1741,9 @@ struct MarkdownStyleSettingsView: View {
                     Text("开启后，H1–H6及正文依次后错；正文起始位置在H6后再错一级。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
+                    Divider()
+
+                    ColorPicker("编号颜色", selection: $documentStyle.listMarkerColor, supportsOpacity: false)
                     Divider()
 
                     ForEach(MarkdownStyleRole.allCases) { role in

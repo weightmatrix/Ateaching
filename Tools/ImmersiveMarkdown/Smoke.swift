@@ -72,6 +72,7 @@ import WebKit
                 }
                 print("PASS: offline assets, formula preview, table, fold, search reveal, exact UTF-16 edit offset")
                 try await checkMarkdownBlocks()
+                try await checkHeadingAndListStyles()
                 let repeated = String(repeating: "中文课件 **加粗** 与 $x^2$。\n", count: 20_000)
                 let stats = try await view.callAsyncJavaScript("""
                 const begin = performance.now();
@@ -93,6 +94,32 @@ import WebKit
                 exit(0)
             } catch { print(error); exit(3) }
         }
+    }
+
+    private func checkHeadingAndListStyles() async throws {
+        let source = (1...6).map { String(repeating: "#", count: $0) + " 标题" }.joined(separator: "\n\n")
+            + "\n\n下划式标题\n-----\n\n---\n\n - 项目\n\n  12. 编号"
+        let result = try await view.callAsyncJavaScript("""
+        window.immersive.open(source, 4, 0);
+        window.immersive.style({'--list-marker-color': 'rgb(17, 34, 51)'}, false);
+        const headings = [...document.querySelectorAll('.md-heading')];
+        const marker = document.querySelector('.md-setext-marker');
+        const rule = document.querySelector('.md-rule');
+        const numbers = [...document.querySelectorAll('.md-list-marker')];
+        return [headings.length === 7 && headings.every(line =>
+                    [...line.querySelectorAll('span')].every(span =>
+                        getComputedStyle(span).textDecorationLine === 'none')),
+                !!marker && getComputedStyle(marker).borderBottomStyle === 'none',
+                !!rule && getComputedStyle(rule).borderBottomStyle === 'solid',
+                numbers.length === 2 && numbers.every(item =>
+                    getComputedStyle(item).color === 'rgb(17, 34, 51)' &&
+                    getComputedStyle(item.closest('.md-list')).textIndent.startsWith('-'))];
+        """, arguments: ["source": source], contentWorld: .page)
+        guard (result as? [Bool]) == [true, true, true, true] else {
+            print("Heading and list styles:", result ?? "nil")
+            exit(10)
+        }
+        print("PASS: H1–H6 and Setext without underlines, thematic rule, marker color and hanging indent")
     }
 
     private func checkMarkdownBlocks() async throws {

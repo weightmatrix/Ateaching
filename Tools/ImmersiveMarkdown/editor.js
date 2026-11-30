@@ -325,7 +325,7 @@ const preview = ViewPlugin.fromClass(class {
         if (level) {
           lineClass(from, "md-heading md-h" + level)
           if (name.startsWith("Setext") && state.doc.lineAt(from).number !== state.doc.lineAt(to).number)
-            lineClass(to, editing(from, to) ? "md-source-marker" : "md-setext-rule")
+            lineClass(to, editing(from, to) ? "md-source-marker" : "md-setext-marker")
         }
         if (name === "Blockquote" || name === "CodeBlock" || name === "FencedCode") {
           const first = state.doc.lineAt(Math.max(from, visible.from))
@@ -346,8 +346,19 @@ const preview = ViewPlugin.fromClass(class {
             if (task) {
               result.push(hidden.range(from, end))
             } else {
-              const widget = new TextWidget(listMarker(state, node.node), "md-list-marker")
+              const label = listMarker(state, node.node)
+              const ordered = node.node.parent?.parent?.name === "OrderedList"
+              const widget = new TextWidget(label, ordered ? "md-list-marker md-list-number" : "md-list-marker md-list-bullet")
               result.push(Decoration.replace({widget}).range(from, end))
+              const prefix = state.sliceDoc(line.from, from)
+              if (/^[ \t]*$/.test(prefix)) {
+                let indent = 0
+                for (const char of prefix) indent += char === "\t" ? 4 - indent % 4 : 1
+                const width = Math.max(3, ordered ? label.length + 1 : 3)
+                result.push(Decoration.line({class: "md-list-preview", attributes: {
+                  style: "--list-hang:" + (indent + width) + "ch;--list-marker-width:" + width + "ch"
+                }}).range(line.from))
+              }
             }
           }
         }
