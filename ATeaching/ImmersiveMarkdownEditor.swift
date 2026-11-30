@@ -41,6 +41,37 @@ private typealias ImmersiveMarkdownRepresentable = NSViewRepresentable
 private typealias ImmersiveMarkdownRepresentable = UIViewRepresentable
 #endif
 
+#if os(macOS)
+private final class ImmersiveMarkdownWebView: WKWebView {
+    var pasteImage: (() -> Bool)?
+    var showEditorMenu: ((NSPoint) -> Void)?
+
+    override func rightMouseDown(with event: NSEvent) {
+        presentEditorMenu(for: event)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.control) {
+            presentEditorMenu(for: event)
+        } else {
+            super.mouseDown(with: event)
+        }
+    }
+
+    private func presentEditorMenu(for event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        showEditorMenu?(NSPoint(x: point.x, y: isFlipped ? point.y : bounds.height - point.y))
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "v",
+           pasteImage?() == true { return true }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+#endif
+
 private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
     @Binding var source: MarkdownEditorSource
     @Binding var targetOffset: Int?
@@ -66,7 +97,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
     static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) { coordinator.close() }
     #endif
 
-    final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
+    final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate {
         private var parent: ImmersiveMarkdownSurface
         private weak var webView: WKWebView?
         private var indexURL: URL?
@@ -94,7 +125,17 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
             configuration.setURLSchemeHandler(ImmersiveMarkdownImageLoader(directory: parent.directory),
                                               forURLScheme: "ateaching-md-image")
             configuration.userContentController.add(self, name: "immersive")
+            #if os(macOS)
+            let view = ImmersiveMarkdownWebView(frame: .zero, configuration: configuration)
+            view.pasteImage = { [weak self] in self?.pasteNativeImage() ?? false }
+            view.showEditorMenu = { [weak self] point in
+                guard let self, self.ready, self.didOpen else { return }
+                self.send("window.immersive.requestMenu(x, y)", ["x": point.x, "y": point.y])
+            }
+            #else
             let view = WKWebView(frame: .zero, configuration: configuration)
+            #endif
+            view.uiDelegate = self
             webView = view
             view.navigationDelegate = self
             if let directory = Bundle.main.url(forResource: "ImmersiveMarkdown", withExtension: "bundle") {
@@ -117,6 +158,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
             parent.commitBridge.commitPendingText()
             webView?.configuration.userContentController.removeScriptMessageHandler(forName: "immersive")
             webView?.navigationDelegate = nil
+            webView?.uiDelegate = nil
             webView = nil
         }
 
@@ -133,7 +175,13 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 lastPublished = parent.source
                 lastSearchRange = nil
                 lastTarget = nil
-                send("window.immersive.open(text, epoch, line, diagramURL)", [
+                #if os(macOS)
+                let nativeMenu = true
+                #else
+                let nativeMenu = false
+                #endif
+                send("window.immersive.open(text, epoch, line, diagramURL, nativeMenu)", [
+                    "nativeMenu": nativeMenu,
                     "text": parent.source.text, "epoch": epoch, "line": viewportLine,
                     "diagramURL": markdownWebAssetURL(fileName: "mermaid.min.js")?.absoluteString ?? ""
                 ])
@@ -222,6 +270,14 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 return
             }
             guard didOpen, data["epoch"] as? Int == epoch else { return }
+            #if os(macOS)
+            if kind == "menu" { showMenu(data) }
+            if kind == "pasteImage" { _ = pasteNativeImage() }
+            #else
+            if kind == "pasteImage", let encoded = data["image"] as? String {
+                pasteMobileImage(encoded)
+            }
+            #endif
             if kind == "scroll", let line = data["line"] as? Int {
                 viewportLine = line
                 parent.onScroll(line)
@@ -257,6 +313,107 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
             }
         }
 
+        #if os(iOS)
+        private func pasteMobileImage(_ encoded: String) {
+            guard encoded.utf8.count <= 23 * 1024 * 1024,
+                  let data = Data(base64Encoded: encoded),
+                  let image = UIImage(data: data), let png = image.pngData() else { return }
+            let filename = UUID().uuidString + ".png"
+            let folder = parent.directory.appendingPathComponent("Markdown图片", isDirectory: true)
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                try png.write(to: folder.appendingPathComponent(filename), options: .atomic)
+                let token = NodeMarkdownImageResourceManager.markdownImageToken(relativePath: "Markdown图片/" + filename)
+                send("window.immersive.insertFromHost(text, epoch, true, true)", ["text": token, "epoch": epoch])
+            } catch {
+                TeachingDebugLogStore.append("沉浸编辑图片保存失败：\(error.localizedDescription)", category: "Markdown.Image", force: true)
+            }
+        }
+        #endif
+
+        #if os(macOS)
+        private func pasteNativeImage(useMenu: Bool = false) -> Bool {
+            guard ready, didOpen, NodeMarkdownImageAssetService.hasPastedImage() else { return false }
+            guard let url = NodeMarkdownImageAssetService.pastedImageURL() else {
+                NSSound.beep()
+                return true
+            }
+            let temporary = NodeMarkdownImageAssetService.isTemporaryPastedImageURL(url)
+            defer { if temporary { try? FileManager.default.removeItem(at: url) } }
+            insertImage(url, useMenu: useMenu)
+            return true
+        }
+
+        private func insertImage(_ url: URL, useMenu: Bool) {
+            guard let result = NodeMarkdownImageAssetService.insertMarkdownImage(
+                selectedURL: url, markdownDirectoryURL: parent.directory
+            ) else {
+                NSSound.beep()
+                return
+            }
+            send("window.immersive.insertFromHost(text, epoch, useMenu, true)",
+                 ["text": result.htmlSnippet, "epoch": epoch, "useMenu": useMenu])
+        }
+
+        private func performMenuAction(_ action: String, selectedText: String, menuEpoch: Int) {
+            guard epoch == menuEpoch else { return }
+            switch action {
+            case "copy", "cut":
+                guard !selectedText.isEmpty else { return }
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(selectedText, forType: .string)
+                if action == "cut" {
+                    send("window.immersive.insertFromHost(text, epoch, true)", ["text": "", "epoch": epoch])
+                }
+            case "paste":
+                if !pasteNativeImage(useMenu: true), let text = NSPasteboard.general.string(forType: .string) {
+                    send("window.immersive.insertFromHost(text, epoch, true)", ["text": text, "epoch": epoch])
+                }
+            case "image":
+                let panel = NSOpenPanel()
+                panel.allowedContentTypes = [.image]
+                panel.allowsMultipleSelection = false
+                panel.canChooseDirectories = false
+                let completion: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+                    guard let self, self.epoch == menuEpoch, response == .OK, let url = panel.url else { return }
+                    self.insertImage(url, useMenu: true)
+                }
+                if let window = webView?.window {
+                    panel.beginSheetModal(for: window, completionHandler: completion)
+                } else {
+                    panel.begin(completionHandler: completion)
+                }
+            default:
+                break
+            }
+        }
+
+        private func showMenu(_ data: [String: Any]) {
+            guard let webView, let window = webView.window,
+                  let x = data["x"] as? Double, let y = data["y"] as? Double,
+                  let selectedText = data["text"] as? String else { return }
+            let menu = NSMenu()
+            menu.autoenablesItems = false
+            let titles = [("复制", "copy"), ("剪切", "cut"), ("粘贴", "paste"), ("插入图片", "image")]
+            let menuEpoch = epoch
+            let targets = titles.map { title, action in
+                let target = ImmersiveMenuAction { [weak self] in
+                    self?.performMenuAction(action, selectedText: selectedText, menuEpoch: menuEpoch)
+                }
+                let item = NSMenuItem(title: title, action: #selector(ImmersiveMenuAction.invoke), keyEquivalent: "")
+                item.target = target
+                item.isEnabled = !selectedText.isEmpty || action == "paste" || action == "image"
+                menu.addItem(item)
+                return target
+            }
+            let location = NSPoint(x: x, y: webView.isFlipped ? y : webView.bounds.height - y)
+            guard webView.bounds.contains(location), window.isVisible else { return }
+            withExtendedLifetime(targets) {
+                menu.popUp(positioning: nil, at: location, in: webView)
+            }
+        }
+        #endif
+
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
             action.targetFrame?.isMainFrame == true && action.request.url == indexURL ? .allow : .cancel
         }
@@ -267,11 +424,26 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
     }
 }
 
+#if os(macOS)
+private final class ImmersiveMenuAction: NSObject {
+    let action: () -> Void
+    init(_ action: @escaping () -> Void) { self.action = action }
+    @objc func invoke() { action() }
+}
+#endif
+
 private final class ImmersiveMarkdownImageLoader: NSObject, WKURLSchemeHandler {
     private let directory: URL
     private var requests: [ObjectIdentifier: Task<Void, Never>] = [:]
 
-    init(directory: URL) { self.directory = directory }
+    private let sharedImages: URL?
+
+    init(directory: URL) {
+        self.directory = directory
+        sharedImages = (try? ArchiveStorage.ensureWorkspace())?
+            .appendingPathComponent(ArchiveStorage.systemFolderName, isDirectory: true)
+            .appendingPathComponent("Markdown图片", isDirectory: true)
+    }
 
     func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
         guard let request = urlSchemeTask.request.url, request.host == "relative",
@@ -281,10 +453,11 @@ private final class ImmersiveMarkdownImageLoader: NSObject, WKURLSchemeHandler {
             return
         }
         let directory = self.directory
+        let sharedImages = self.sharedImages
         let key = ObjectIdentifier(urlSchemeTask as AnyObject)
         requests[key] = Task { @MainActor [weak self] in
             let payload = await Task.detached(priority: .utility) {
-                Self.readImage(path: path.removingPercentEncoding ?? path, directory: directory)
+                Self.readImage(path: path.removingPercentEncoding ?? path, directory: directory, sharedImages: sharedImages)
             }.value
             guard !Task.isCancelled, let self, self.requests.removeValue(forKey: key) != nil else { return }
             guard let (data, type) = payload else {
@@ -302,11 +475,13 @@ private final class ImmersiveMarkdownImageLoader: NSObject, WKURLSchemeHandler {
         requests.removeValue(forKey: ObjectIdentifier(urlSchemeTask as AnyObject))?.cancel()
     }
 
-    nonisolated private static func readImage(path: String, directory: URL) -> (Data, String)? {
+    nonisolated private static func readImage(path: String, directory: URL, sharedImages: URL?) -> (Data, String)? {
         let root = directory.resolvingSymlinksInPath().standardizedFileURL
         let url = root.appendingPathComponent(path).resolvingSymlinksInPath().standardizedFileURL
+        let workspaceImages = sharedImages?.resolvingSymlinksInPath().standardizedFileURL
         let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-        guard url.pathComponents.starts(with: root.pathComponents),
+        guard url.pathComponents.starts(with: root.pathComponents) ||
+                workspaceImages.map({ url.pathComponents.starts(with: $0.pathComponents) }) == true,
               values?.isRegularFile == true, let size = values?.fileSize, size <= 32 * 1024 * 1024,
               let type = UTType(filenameExtension: url.pathExtension), type.conforms(to: .image),
               type != .svg, let mime = type.preferredMIMEType,

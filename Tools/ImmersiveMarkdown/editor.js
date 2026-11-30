@@ -1,5 +1,5 @@
 import {EditorView, Decoration, ViewPlugin, WidgetType, keymap} from "@codemirror/view"
-import {EditorState, StateEffect, StateField, Transaction} from "@codemirror/state"
+import {EditorSelection, EditorState, StateEffect, StateField, Transaction} from "@codemirror/state"
 import {foldService, foldKeymap, foldedRanges, unfoldEffect, syntaxTree} from "@codemirror/language"
 import {markdown} from "@codemirror/lang-markdown"
 import {GFM} from "@lezer/markdown"
@@ -450,8 +450,9 @@ const preview = ViewPlugin.fromClass(class {
             const source = url ? state.sliceDoc(url.from, url.to).replace(/^<|>$/g, "") : attribute && (attribute[1] ?? attribute[2])
             if (source && !/^(?:[a-z][a-z0-9+.-]*:|[\/])/i.test(source) && !raw.includes("\n")) {
               const alt = name === "Image" ? state.sliceDoc(from + 2, node.node.getChildren("LinkMark")[1]?.from ?? to) : "课件图片"
-              const width = attribute ? Math.min(2000, Number(/\bwidth\s*=\s*["']?(\d+)/i.exec(raw)?.[1]) || 0) : 0
-              result.push(Decoration.replace({widget: new ImageWidget(source, alt, width)}).range(from, to))
+              const suffix = name === "Image" && /^\{width=(\d+)\}/.exec(state.sliceDoc(to, Math.min(to + 24, state.doc.lineAt(to).to)))
+              const width = Math.min(2000, Number(suffix?.[1] ?? (attribute && /\bwidth\s*=\s*["']?(\d+)/i.exec(raw)?.[1])) || 0)
+              result.push(Decoration.replace({widget: new ImageWidget(source, alt, width)}).range(from, to + (suffix?.[0].length ?? 0)))
               return false
             }
           }
@@ -601,6 +602,7 @@ const remote = Transaction.remote
 let editor
 let epoch = 0
 let lastScrollLine
+let menuSelection
 let inputRevision = 0
 let scrollFrame
 function scheduleScroll() {
@@ -620,10 +622,37 @@ function sendScroll() {
 
 window.immersive = {
   quickInput: configureQuickInput,
-  open(text, nextEpoch, line, bundledDiagramURL) {
+  requestMenu(x, y) {
+    if (!editor) return
+    const {doc, selection} = editor.state
+    menuSelection = {doc, selection}
+    const text = selection.ranges.map(range => doc.sliceString(range.from, range.to)).join("\n")
+    send({kind: "menu", epoch, x, y, text})
+  },
+  insertFromHost(text, sourceEpoch, useMenu = false, image = false) {
+    if (!editor || epoch !== sourceEpoch) return
+    if (useMenu && (!menuSelection || menuSelection.doc !== editor.state.doc)) return
+    const selection = useMenu ? menuSelection.selection : editor.state.selection
+    menuSelection = undefined
+    const state = editor.state
+    editor.focus()
+    if (image) {
+      const {from, to} = selection.main
+      const insert = to === state.doc.lineAt(to).to ? text + "\n" : text
+      editor.dispatch({changes: {from, to, insert}, selection: {anchor: from + insert.length}, userEvent: "input.image"})
+      return
+    }
+    const changes = selection.ranges.map(({from, to}) => ({from, to, insert: text}))
+    const changeSet = state.changes(changes)
+    const cursors = selection.ranges.map(range => EditorSelection.cursor(changeSet.mapPos(range.to, 1)))
+    editor.dispatch({changes: changeSet, selection: EditorSelection.create(cursors, selection.mainIndex),
+      userEvent: text ? "input.paste" : "delete.cut"})
+  },
+  open(text, nextEpoch, line, bundledDiagramURL, nativeMenu = false) {
     diagramURL = bundledDiagramURL
     epoch = nextEpoch
     lastScrollLine = undefined
+    menuSelection = undefined
     editor?.destroy()
     editor = new EditorView({
       doc: text,
@@ -655,6 +684,42 @@ window.immersive = {
         })
       ]
     })
+    if (nativeMenu) {
+      const preventSelectionChange = event => {
+        if (event.button === 2 || (event.button === 0 && event.ctrlKey)) {
+          event.preventDefault()
+          event.stopImmediatePropagation()
+        }
+      }
+      editor.dom.addEventListener("pointerdown", preventSelectionChange, true)
+      editor.dom.addEventListener("mousedown", preventSelectionChange, true)
+      editor.dom.addEventListener("contextmenu", event => {
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        window.immersive.requestMenu(event.clientX, event.clientY)
+      }, true)
+    }
+    editor.dom.addEventListener("paste", event => {
+      const item = [...(event.clipboardData?.items ?? [])].find(item => item.type.startsWith("image/"))
+      if (!item || !host) return
+      const file = item.getAsFile()
+      if (!nativeMenu && (!file || file.size > 16 * 1024 * 1024)) return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      if (nativeMenu) {
+        send({kind: "pasteImage", epoch})
+      } else {
+        const sourceEpoch = epoch
+        const {doc, selection} = editor.state
+        menuSelection = {doc, selection}
+        const reader = new FileReader()
+        reader.onload = () => {
+          if (epoch === sourceEpoch && typeof reader.result === "string")
+            send({kind: "pasteImage", epoch, image: reader.result.split(",", 2)[1]})
+        }
+        reader.readAsDataURL(file)
+      }
+    }, true)
     if (line > 0) {
       const anchor = editor.state.doc.line(Math.min(line + 1, editor.state.doc.lines)).from
       editor.dispatch({effects: EditorView.scrollIntoView(anchor, {y: "start"})})

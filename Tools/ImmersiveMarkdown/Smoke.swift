@@ -8,6 +8,7 @@ import WebKit
     let diagram = CommandLine.arguments.count > 2 ? URL(fileURLWithPath: CommandLine.arguments[2]) : nil
     let fixture = "# 标题\r\n\n## 下级\n\n正文 **粗体** 与 $x^2$。😀\n\n| 甲 | 乙 |\n|---|---|\n| 一 | 二 |\n\n- [ ] 作业\n\n$$\n\\frac{a}{b}\n$$\n\n# 后续\n"
     var edits = [[[Any]]]()
+    var menuText: String?
     func applicationDidFinishLaunching(_ notification: Notification) {
         let config = WKWebViewConfiguration()
         config.userContentController.add(self, name: "immersive")
@@ -21,6 +22,7 @@ import WebKit
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let data = message.body as? [String: Any], let kind = data["kind"] as? String else { return }
         if kind == "edit", let changes = data["changes"] as? [[Any]] { edits.append(changes) }
+        if kind == "menu" { menuText = data["text"] as? String }
         guard kind == "ready" else { return }
         Task { @MainActor in
             do {
@@ -75,6 +77,7 @@ import WebKit
                 try await checkHeadingAndListStyles()
                 try await checkActiveListAlignment()
                 try await checkHTMLAndQuickInput()
+                try await checkImageAndMenu()
                 let repeated = String(repeating: "中文课件 **加粗** 与 $x^2$。\n", count: 20_000)
                 let stats = try await view.callAsyncJavaScript("""
                 const begin = performance.now();
@@ -192,6 +195,39 @@ import WebKit
             exit(12)
         }
         print("PASS: nested HTML, safe HTML blocks, Markdown hard breaks and quick-input UTF-16 delta")
+    }
+
+    private func checkImageAndMenu() async throws {
+        let source = "第一行\n第二行"
+        let token = "![图片](../系统/Markdown图片/样例.png){width=320}"
+        let count = edits.count
+        _ = try await view.callAsyncJavaScript("""
+        window.immersive.open(source, 7, 0, '', true);
+        const content = document.querySelector('.cm-content');
+        content.focus();
+        window.immersive.reveal(3, -1, -1);
+        content.dispatchEvent(new KeyboardEvent('keydown', {
+          key:'ArrowLeft', shiftKey:true, bubbles:true, cancelable:true
+        }));
+        const line = document.querySelectorAll('.cm-line')[1];
+        const down = new MouseEvent('mousedown', {button:2, bubbles:true, cancelable:true});
+        line.dispatchEvent(down);
+        if (!down.defaultPrevented) throw Error('Right-button selection was not suppressed');
+        line.dispatchEvent(new MouseEvent('contextmenu', {button:2, bubbles:true, cancelable:true}));
+        window.immersive.insertFromHost(token, 7, true, true);
+        """, arguments: ["source": source, "token": token], contentWorld: .page)
+        try await Task.sleep(for: .milliseconds(100))
+        let image = try await view.callAsyncJavaScript("""
+        const img = document.querySelector('.md-image');
+        return img?.getAttribute('width') === '320' && !document.querySelector('.cm-content').textContent.includes('{width=');
+        """, contentWorld: .page)
+        guard menuText == "行", edits.count == count + 1, let edit = edits.last?.first,
+              edit[0] as? Int == 2, edit[1] as? Int == 3, edit[2] as? String == token + "\n",
+              image as? Bool == true else {
+            print("Image and menu:", menuText ?? "nil", Array(edits.dropFirst(count)), image ?? "nil")
+            exit(13)
+        }
+        print("PASS: right-click preserves insertion point and pasted image token previews at its requested width")
     }
 
     private func checkMarkdownBlocks() async throws {

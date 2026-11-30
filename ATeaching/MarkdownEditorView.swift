@@ -873,7 +873,7 @@ struct MarkdownEditorView: View {
     private var immersiveEditor: some View {
         #if os(macOS)
         let epoch = viewportBridge.modeEpoch
-        ImmersiveMarkdownEditor(
+        return ImmersiveMarkdownEditor(
             source: $markdownSource, targetOffset: $targetUTF16Offset,
             quickInputSettings: quickInputSettings, style: documentStyle,
             activeSearchRange: activeSearchRange, commitBridge: textKit2CommitBridge,
@@ -881,7 +881,7 @@ struct MarkdownEditorView: View {
             onScroll: { viewportBridge.publish(source: .web, sourceLine: $0, epoch: epoch) }
         )
         #else
-        ImmersiveMarkdownEditor(
+        return ImmersiveMarkdownEditor(
             source: $markdownSource, targetOffset: $targetUTF16Offset,
             quickInputSettings: quickInputSettings, style: documentStyle,
             activeSearchRange: activeSearchRange, commitBridge: textKit2CommitBridge,
