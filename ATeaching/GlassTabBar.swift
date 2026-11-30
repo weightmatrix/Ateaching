@@ -248,7 +248,7 @@ struct FrequentDocumentsView: View {
         let url = item.url
         let entry = ArchiveEntry(url: url, isDirectory: false, metaType: item.metaType)
 
-        Button { open(item) } label: { archiveStyleLabel(entry) }
+        Button { open(item) } label: { documentLabel(entry) }
             .buttonStyle(.plain)
             .listRowBackground(isFloatingLight ? Color.clear : nil)
             .listRowSeparator(isFloatingLight ? .hidden : .automatic)
@@ -261,21 +261,30 @@ struct FrequentDocumentsView: View {
             }
     }
 
-    private func archiveStyleLabel(_ entry: ArchiveEntry) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: entry.iconName)
-                .font(.system(size: 28, weight: .semibold))
-                .foregroundStyle(entry.iconColor)
-                .frame(width: 36, height: 36)
-            Text(entry.name)
-                .font(.system(size: 15, weight: .medium, design: .monospaced))
+    private func documentLabel(_ entry: ArchiveEntry) -> some View {
+        let fileExtension = entry.url.pathExtension
+        let stem = fileExtension.isEmpty ? entry.name : entry.url.deletingPathExtension().lastPathComponent
+        let suffix = fileExtension.isEmpty ? "" : "." + fileExtension
+        let symbol = entry.iconName.replacingOccurrences(of: ".fill", with: "")
+        let tint: Color = fileExtension.lowercased() == "md" ? .secondary : entry.iconColor
+
+        return HStack(spacing: 11) {
+            Image(systemName: symbol)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(tint)
+                .frame(width: 29, height: 29)
+                .background(tint.opacity(0.09), in: RoundedRectangle(cornerRadius: 8))
+                .accessibilityHidden(true)
+            Text("\(Text(stem))\(Text(suffix).foregroundColor(.secondary))")
+                .font(.callout.weight(.medium))
+                .foregroundStyle(.primary)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(minHeight: 44)
+        .frame(minHeight: 42)
         .padding(.horizontal, 6)
-        .padding(.vertical, 4)
         .contentShape(Rectangle())
+        .accessibilityLabel(entry.name)
     }
 
     private func pin(_ path: String) {
