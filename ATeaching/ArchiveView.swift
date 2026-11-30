@@ -327,7 +327,8 @@ struct ArchiveView: View {
     }
 
     private var archivePanelContent: some View {
-        VStack(spacing: 0) {
+        let isFloatingLight = AppBackgroundSettingsStore.load().designStyle == .floatingLight
+        return VStack(spacing: 0) {
             headerBar
 
             if isLoading {
@@ -341,7 +342,7 @@ struct ArchiveView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List(Array(entries.enumerated()), id: \.element.id) { index, entry in
-                    if index > 0,
+                    if !isFloatingLight, index > 0,
                        entries[index - 1].isDirectory,
                        !entry.isDirectory {
                         Divider()
@@ -380,6 +381,8 @@ struct ArchiveView: View {
                             openEntry(entry)
                         }
                     }
+                    .listRowBackground(isFloatingLight ? Color.clear : nil)
+                    .listRowSeparator(isFloatingLight ? .hidden : .automatic)
                     .contextMenu {
                         Button("改名") {
                             renameTarget = entry
@@ -397,6 +400,7 @@ struct ArchiveView: View {
                     }
                 }
                 .listStyle(.plain)
+                .scrollContentBackground(isFloatingLight ? .hidden : .automatic)
             }
 
             if isMultiSelecting {
@@ -1125,7 +1129,6 @@ struct ArchiveView: View {
         FrequentDocumentUsage.record(entry.url)
 
         let fileExtension = entry.url.pathExtension.lowercased()
-        let metaType = (ArchiveStorage.readMetaType(fileURL: entry.url) ?? "").lowercased()
         if fileExtension == "md" {
             #if os(macOS)
             ExternalMarkdownWindowPresenter.presentSingleMarkdownWindow(fileURL: entry.url)
@@ -1135,6 +1138,7 @@ struct ArchiveView: View {
             return
         }
 
+        let metaType = (entry.metaType ?? ArchiveStorage.readMetaType(fileURL: entry.url) ?? "").lowercased()
         if fileExtension == "csv", metaType == "singlelist" {
             singleListNavigationTarget = SingleListNavigationTarget(id: entry.url.path)
             return

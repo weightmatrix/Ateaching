@@ -1,7 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-fileprivate struct FrequentDocumentSnapshotItem: Codable, Hashable, Identifiable {
+nonisolated fileprivate struct FrequentDocumentSnapshotItem: Codable, Hashable, Identifiable, Sendable {
     let relativePath: String
     let absolutePath: String
     let metaType: String?
@@ -10,13 +10,19 @@ fileprivate struct FrequentDocumentSnapshotItem: Codable, Hashable, Identifiable
     var url: URL { URL(fileURLWithPath: absolutePath) }
 }
 
-enum FrequentDocumentUsage {
+nonisolated enum FrequentDocumentUsage {
     static let prefix = "frequent-document."
     private static let pinnedKey = "frequent-document.pinned-paths"
     private static let snapshotKey = "frequent-document.snapshot"
     private static let cachedCountsKey = "frequent-document.cached-device-counts"
+    private static let recordingQueue = DispatchQueue(label: "Han.ATeaching.frequent-document", qos: .utility)
+    static let snapshotDidChange = Notification.Name("frequent-document.snapshot-did-change")
 
     static func record(_ url: URL) {
+        recordingQueue.async { recordInBackground(url) }
+    }
+
+    private static func recordInBackground(_ url: URL) {
         guard let root = try? ArchiveStorage.ensureWorkspace(),
               isEligible(url, workspaceRoot: root) else { return }
         let relative = String(url.path.dropFirst(root.path.count + 1))
@@ -100,6 +106,9 @@ enum FrequentDocumentUsage {
         items.append(contentsOf: previous.filter { !included.contains($0.relativePath) })
         guard let data = try? JSONEncoder().encode(items) else { return }
         UserDefaults.standard.set(data, forKey: snapshotKey)
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: snapshotDidChange, object: nil)
+        }
     }
 
     static func isEligible(_ url: URL, workspaceRoot: URL) -> Bool {
@@ -135,23 +144,39 @@ struct FrequentDocumentsView: View {
     @State private var snapshot: [FrequentDocumentSnapshotItem] = []
     @State private var pinnedPaths: [String] = []
     @State private var draggedPinnedPath: String?
+    @State private var snapshotRevision = 0
+    @State private var hasLoadedSnapshot = false
+    @State private var destination: FrequentDocumentSnapshotItem?
+
+    private var isFloatingLight: Bool {
+        AppBackgroundSettingsStore.load().designStyle == .floatingLight
+    }
     #if os(macOS)
     @Environment(\.openWindow) private var openWindow
     #endif
 
     var body: some View {
         List {
-            let itemsByPath = Dictionary(uniqueKeysWithValues: snapshot.map { ($0.relativePath, $0) })
+            let itemsByPath = Dictionary(snapshot.map { ($0.relativePath, $0) }, uniquingKeysWith: { first, _ in first })
             let existingPinned = pinnedPaths.filter { itemsByPath[$0] != nil }
-            let regularItems = snapshot.filter { !existingPinned.contains($0.relativePath) }
-            let visibleRegularItems = Array(regularItems.prefix(max(0, limit - existingPinned.count)))
+            let pinnedSet = Set(existingPinned)
+            let visibleRegularItems = Array(snapshot.lazy.filter { !pinnedSet.contains($0.relativePath) }
+                .prefix(max(0, limit - existingPinned.count)))
 
             if existingPinned.isEmpty, visibleRegularItems.isEmpty {
-                ContentUnavailableView("暂无常用文件", systemImage: "star", description: Text("从档案打开文件后会显示在这里"))
+                Group {
+                    if hasLoadedSnapshot {
+                        ContentUnavailableView("暂无常用文件", systemImage: "star", description: Text("从档案打开文件后会显示在这里"))
+                    } else {
+                        ProgressView().controlSize(.small)
+                    }
+                }
+                .listRowBackground(isFloatingLight ? Color.clear : nil)
+                .listRowSeparator(isFloatingLight ? .hidden : .automatic)
             }
 
             if !existingPinned.isEmpty {
-                Section("置顶") {
+                documentSection("置顶") {
                     ForEach(existingPinned, id: \.self) { path in
                         if let item = itemsByPath[path] {
                             documentRow(item: item, isPinned: true)
@@ -174,7 +199,7 @@ struct FrequentDocumentsView: View {
             }
 
             if !visibleRegularItems.isEmpty {
-                Section(existingPinned.isEmpty ? "文件" : "常用") {
+                documentSection(existingPinned.isEmpty ? "文件" : "常用") {
                     ForEach(visibleRegularItems) { item in
                         documentRow(item: item, isPinned: false)
                     }
@@ -182,9 +207,39 @@ struct FrequentDocumentsView: View {
             }
         }
         .listStyle(.plain)
-        .onAppear {
-            snapshot = FrequentDocumentUsage.loadSnapshot()
-            pinnedPaths = FrequentDocumentUsage.pinnedPaths()
+        .scrollContentBackground(isFloatingLight ? .hidden : .automatic)
+        .onAppear { pinnedPaths = FrequentDocumentUsage.pinnedPaths() }
+        .onReceive(NotificationCenter.default.publisher(for: FrequentDocumentUsage.snapshotDidChange)) { _ in
+            snapshotRevision += 1
+        }
+        .task(id: snapshotRevision) {
+            let items = await Task.detached(priority: .userInitiated) {
+                FrequentDocumentUsage.loadSnapshot()
+            }.value
+            guard !Task.isCancelled else { return }
+            snapshot = items
+            hasLoadedSnapshot = true
+        }
+        .navigationDestination(item: $destination) { item in
+            FrequentDocumentDestination(item: item)
+        }
+    }
+
+    @ViewBuilder
+    private func documentSection<Content: View>(
+        _ title: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        if isFloatingLight {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .accessibilityAddTraits(.isHeader)
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+            content()
+        } else {
+            Section(title, content: content)
         }
     }
 
@@ -193,25 +248,17 @@ struct FrequentDocumentsView: View {
         let url = item.url
         let entry = ArchiveEntry(url: url, isDirectory: false, metaType: item.metaType)
 
-        Group {
-            #if os(macOS)
-            if opensInSeparateWindow(url) {
-                Button { open(url) } label: { archiveStyleLabel(entry) }
-                    .buttonStyle(.plain)
-            } else {
-                NavigationLink { FrequentDocumentDestination(url: url) } label: { archiveStyleLabel(entry) }
+        Button { open(item) } label: { archiveStyleLabel(entry) }
+            .buttonStyle(.plain)
+            .listRowBackground(isFloatingLight ? Color.clear : nil)
+            .listRowSeparator(isFloatingLight ? .hidden : .automatic)
+            .contextMenu {
+                if isPinned {
+                    Button("取消置顶", systemImage: "pin.slash") { unpin(item.relativePath) }
+                } else {
+                    Button("置顶", systemImage: "pin") { pin(item.relativePath) }
+                }
             }
-            #else
-            NavigationLink { FrequentDocumentDestination(url: url) } label: { archiveStyleLabel(entry) }
-            #endif
-        }
-        .contextMenu {
-            if isPinned {
-                Button("取消置顶", systemImage: "pin.slash") { unpin(item.relativePath) }
-            } else {
-                Button("置顶", systemImage: "pin") { pin(item.relativePath) }
-            }
-        }
     }
 
     private func archiveStyleLabel(_ entry: ArchiveEntry) -> some View {
@@ -246,24 +293,29 @@ struct FrequentDocumentsView: View {
         FrequentDocumentUsage.setPinnedPaths(pinnedPaths)
     }
 
-    #if os(macOS)
-    private func opensInSeparateWindow(_ url: URL) -> Bool {
-        let ext = url.pathExtension.lowercased()
-        let type = (ArchiveStorage.readMetaType(fileURL: url) ?? "").lowercased()
-        return ext == "md" || ext == "nodemarkdown" || ext == "nmd"
-            || type == "nodemarkdown" || type == "nodesmarkdown" || type == "lessonplan"
+    private func open(_ item: FrequentDocumentSnapshotItem) {
+        #if os(macOS)
+        let url = item.url
+        switch url.pathExtension.lowercased() {
+        case "md":
+            ExternalMarkdownWindowPresenter.presentSingleMarkdownWindow(fileURL: url)
+            return
+        case "nodemarkdown", "nmd":
+            openWindow(id: "nodemarkdown-editor", value: url.path)
+            return
+        default:
+            break
+        }
+
+        let type = (item.metaType ?? ArchiveStorage.readMetaType(fileURL: url))?.lowercased()
+        if type == "nodemarkdown" || type == "nodesmarkdown" || type == "lessonplan" {
+            openWindow(id: "nodemarkdown-editor", value: url.path)
+            return
+        }
+        #endif
+        destination = item
     }
 
-    private func open(_ url: URL) {
-        let ext = url.pathExtension.lowercased()
-        let type = (ArchiveStorage.readMetaType(fileURL: url) ?? "").lowercased()
-        if ext == "md" {
-            ExternalMarkdownWindowPresenter.presentSingleMarkdownWindow(fileURL: url)
-        } else if ext == "nodemarkdown" || ext == "nmd" || type == "nodemarkdown" || type == "nodesmarkdown" || type == "lessonplan" {
-            openWindow(id: "nodemarkdown-editor", value: url.path)
-        }
-    }
-    #endif
 }
 
 private struct FrequentPinnedDropDelegate: DropDelegate {
@@ -293,9 +345,12 @@ private struct FrequentPinnedDropDelegate: DropDelegate {
 }
 
 private struct FrequentDocumentDestination: View {
-    let url: URL
+    let item: FrequentDocumentSnapshotItem
+
     @ViewBuilder var body: some View {
-        let type = (ArchiveStorage.readMetaType(fileURL: url) ?? "").lowercased()
+        let url = item.url
+        let type = url.pathExtension.lowercased() == "md" ? nil
+            : (item.metaType ?? ArchiveStorage.readMetaType(fileURL: url))?.lowercased()
         if url.pathExtension.lowercased() == "md" {
             MarkdownEditorView(fileURL: url)
         } else if type == "singlelist" {
