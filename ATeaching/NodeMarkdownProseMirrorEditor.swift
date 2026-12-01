@@ -109,6 +109,19 @@ struct NodeMarkdownProseMirrorRepresentable: NSViewRepresentable {
         private var flickerSuppressed = 0
         private var flickerSequence = 0
         private var lastDiagnosticViewport: NSRect?
+        private struct ViewportWidthSample {
+            let outerWidth: CGFloat
+            let clipWidth: CGFloat
+            let clipHeight: CGFloat
+            let documentHeight: CGFloat
+            let scrollerStyle: NSScroller.Style
+            let scrollerHidden: Bool?
+            let scrollerWidth: CGFloat?
+        }
+
+        private var previousWidthSample: ViewportWidthSample?
+        private var lastWidthTrace: [Bool: TimeInterval] = [:]
+        private var widthTraceSequence = 0
         private var viewportObserver: NSObjectProtocol?
         private var lastExternalToken: Int
         private var lastNavigationToken: Int
@@ -2212,9 +2225,55 @@ struct NodeMarkdownProseMirrorRepresentable: NSViewRepresentable {
             }
         }
 
+        /// 在宽度重排之前记录实际 ClipView 变化，保留触发通知的调用栈。
+        private func traceViewportWidthChange(in scroll: NSScrollView) {
+            let clip = scroll.contentView.bounds
+            let scroller = scroll.verticalScroller
+            let current = ViewportWidthSample(
+                outerWidth: scroll.bounds.width,
+                clipWidth: clip.width,
+                clipHeight: clip.height,
+                documentHeight: scroll.documentView?.frame.height ?? 0,
+                scrollerStyle: scroll.scrollerStyle,
+                scrollerHidden: scroller?.isHidden,
+                scrollerWidth: scroller?.frame.width
+            )
+            let previous = previousWidthSample
+            previousWidthSample = current
+            guard let previous,
+                  abs(current.clipWidth - previous.clipWidth) >= 0.5,
+                  abs(current.outerWidth - previous.outerWidth) < 0.5,
+                  !scroll.inLiveResize else { return }
+
+            let narrowed = current.clipWidth < previous.clipWidth
+            let now = ProcessInfo.processInfo.systemUptime
+            if let last = lastWidthTrace[narrowed], now - last < 30 { return }
+            lastWidthTrace[narrowed] = now
+            widthTraceSequence += 1
+            let trace = "editor=\(sessionID) trace=\(widthTraceSequence)"
+            let dimensions = "outerWidth=\(current.outerWidth) clipWidth=\(previous.clipWidth)→\(current.clipWidth) clipHeight=\(previous.clipHeight)→\(current.clipHeight) documentHeight=\(previous.documentHeight)→\(current.documentHeight)"
+            let vertical = "style=\(previous.scrollerStyle.rawValue)→\(current.scrollerStyle.rawValue) preferredStyle=\(NSScroller.preferredScrollerStyle.rawValue) autoHide=\(scroll.autohidesScrollers) hasVertical=\(scroll.hasVerticalScroller) hidden=\(String(describing: previous.scrollerHidden))→\(String(describing: current.scrollerHidden)) scrollerWidth=\(String(describing: previous.scrollerWidth))→\(String(describing: current.scrollerWidth))"
+            let category = "NodeMarkdown.ViewportWidthSource"
+            TeachingDebugLogStore.append(
+                "\(trace) \(dimensions) \(vertical) window=\(scroll.window?.windowNumber ?? -1) generation=\(exactLayoutGeneration) ready=\(readyRowCount)",
+                category: category, force: true
+            )
+            let frames = Array(Thread.callStackSymbols.prefix(36))
+            for start in stride(from: 0, to: frames.count, by: 4) {
+                let end = min(start + 4, frames.count)
+                let chunk = frames[start..<end].map { String($0.prefix(700)) }.joined(separator: " | ")
+                TeachingDebugLogStore.append(
+                    "\(trace) frames=\(start)..<\(end) \(chunk)",
+                    category: category, force: true
+                )
+            }
+        }
+
         private func viewportDidChange() {
             let start = NodeMarkdownDiagnostic114.now()
-            if let viewport = tableView?.enclosingScrollView?.contentView.bounds {
+            if let scroll = tableView?.enclosingScrollView {
+                traceViewportWidthChange(in: scroll)
+                let viewport = scroll.contentView.bounds
                 if let previous = lastDiagnosticViewport,
                    previous.size != viewport.size || abs(previous.minY - viewport.minY) > max(1, viewport.height) {
                     recordFlickerContext("视口突变", details: "previous=\(previous)")
