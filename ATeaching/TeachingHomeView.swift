@@ -104,7 +104,7 @@ struct TeachingHomeView: View {
             guard scenePhase == .active else { return }
             while !Task.isCancelled {
                 await syncScheduleRoster()
-                do { try await Task.sleep(for: .seconds(30)) }
+                do { try await Task.sleep(for: .seconds(5)) }
                 catch { return }
             }
         }
@@ -684,6 +684,7 @@ struct TeachingHomeView: View {
                 guard !Task.isCancelled, scenePhase == .active,
                       TeachingScheduleConnection.load()?.code == connection.code else { return }
                 scheduleRoster = roster
+                try? await connection.publishCatalog()
                 guard selectedCourseStudent == nil, editingProfileStudent == nil,
                       !showAddStudentSheet, !isRunningStudentBackup else { continue }
                 try await TeachingScheduleStudentSync.pull(roster)
@@ -1200,6 +1201,7 @@ nonisolated struct TeachingStudentItem: Identifiable, Equatable, Codable {
     var scheduleStudentID: UUID?
     var scheduleTeacherID: UUID?
     var scheduleProfile: TeachingScheduleProfile?
+    var scheduleArchivePending: Bool?
 
     @MainActor var displayColor: Color {
         scheduleColorHex.flatMap(TeachingScheduleStudentColors.color) ?? color.value

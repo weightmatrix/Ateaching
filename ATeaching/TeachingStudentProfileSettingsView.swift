@@ -17,7 +17,6 @@ struct TeachingStudentProfileSettingsView: View {
     @State private var managerID: UUID?
     @State private var grade: Int?
     @State private var defaultPrice = ""
-    @State private var chargePrice = ""
     @State private var payment = "postpaid"
 
     @State private var settings = TeachingStudentProfileSettings()
@@ -74,8 +73,7 @@ struct TeachingStudentProfileSettingsView: View {
                             Text("\(value) 年级").tag(Optional(value))
                         }
                     }
-                    TextField("教师费用／小时", text: $defaultPrice)
-                    TextField("收费／小时", text: $chargePrice)
+                    TextField("课费（每小时）", text: $defaultPrice)
                     if let guardian = remote?.linkedOnlineUsername, !guardian.isEmpty {
                         LabeledContent("家长账号", value: guardian)
                     }
@@ -213,7 +211,6 @@ struct TeachingStudentProfileSettingsView: View {
                 managerID = remote.managerID
                 grade = remote.grade
                 defaultPrice = remote.defaultPrice ?? ""
-                chargePrice = remote.chargePrice ?? ""
                 payment = remote.paymentTiming ?? "postpaid"
             }
         } catch {
@@ -262,13 +259,10 @@ struct TeachingStudentProfileSettingsView: View {
                     fields["academic_manager"] = manager.id.uuidString
                     fields["institution"] = institution.uuidString
                 }
-                for (field, text, original) in [
-                    ("default_price", defaultPrice, remote.defaultPrice),
-                    ("charge_price", chargePrice, remote.chargePrice)
-                ] {
-                    let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard value != (original ?? "") else { continue }
-                    if value.isEmpty { cleared.append(field) } else { fields[field] = value }
+                let price = defaultPrice.trimmingCharacters(in: .whitespacesAndNewlines)
+                if price != (remote.defaultPrice ?? "") {
+                    if price.isEmpty { cleared.append("default_price") }
+                    else { fields["default_price"] = price }
                 }
                 if !fields.isEmpty || !cleared.isEmpty {
                     try await connection.writeStudent(id: remote.id, method: "PATCH", fields: fields, clearedFields: cleared)

@@ -11,7 +11,6 @@ struct TeachingAddStudentSheet: View {
     @State private var saving = false
     @State private var scheduleManager: UUID?
     @State private var scheduleTeacherPrice = ""
-    @State private var scheduleChargePrice = ""
     @State private var scheduleGrade: Int?
     @State private var schedulePayment = "postpaid"
     let onConfirm: (TeachingStudentItem, TeachingStudentProfileSettings) -> Void
@@ -51,8 +50,7 @@ struct TeachingAddStudentSheet: View {
                                 Text("\(grade) 年级").tag(Optional(grade))
                             }
                         }
-                        TextField("教师价格（每小时）", text: $scheduleTeacherPrice)
-                        TextField("收费价格（每小时）", text: $scheduleChargePrice)
+                        TextField("课费（每小时）", text: $scheduleTeacherPrice)
                         Picker("付款方式", selection: $schedulePayment) {
                             Text("课后付").tag("postpaid")
                             Text("预付").tag("prepaid")
@@ -229,13 +227,15 @@ struct TeachingAddStudentSheet: View {
 
     private var workbookSection: some View {
         Section("教辅（可选）") {
-            Picker("教辅模板", selection: $draftSettings.workbookFileID) {
-                Text("不选择").tag(Optional<String>.none)
-                ForEach(selectionData.checklistTemplates) { template in
-                    Text(template.title).tag(Optional(template.id))
-                }
+            if selectionData.checklistTemplates.isEmpty {
+                Text("暂无教辅模板").foregroundStyle(.secondary)
             }
-            .pickerStyle(.menu)
+            ForEach(selectionData.checklistTemplates) { template in
+                Toggle(template.title, isOn: Binding(
+                    get: { draftSettings.workbookFileID == template.id },
+                    set: { draftSettings.workbookFileID = $0 ? template.id : nil }
+                ))
+            }
         }
     }
 
@@ -354,7 +354,6 @@ struct TeachingAddStudentSheet: View {
                 if let scheduleManager { fields["academic_manager"] = scheduleManager.uuidString }
                 if let scheduleGrade { fields["grade"] = String(scheduleGrade) }
                 if !scheduleTeacherPrice.isEmpty { fields["default_price"] = scheduleTeacherPrice }
-                if !scheduleChargePrice.isEmpty { fields["charge_price"] = scheduleChargePrice }
                 try await connection.writeStudent(
                     id: studentID, method: "PUT", fields: fields,
                     profile: TeachingScheduleProfile(settings: draftSettings)
@@ -394,8 +393,8 @@ struct TeachingAddStudentSheet: View {
     }
 }
 
-private enum TeachingStudentSyncFolderFactory {
-    static func createStudentSyncFolder(baseFolderPath: String, studentName: String) throws -> URL {
+enum TeachingStudentSyncFolderFactory {
+    static func createStudentSyncFolder(baseFolderPath: String, studentName: String, reuseExisting: Bool = false) throws -> URL {
         try TeachingSecurityScopedAccess.withWritableAccess(toPath: baseFolderPath) { writableBaseURL in
             let fileManager = FileManager.default
             try fileManager.createDirectory(at: writableBaseURL, withIntermediateDirectories: true)
@@ -405,6 +404,17 @@ private enum TeachingStudentSyncFolderFactory {
                 includingPropertiesForKeys: [.isDirectoryKey],
                 options: [.skipsHiddenFiles]
             )
+            if reuseExisting, let existing = children.first(where: { url in
+                let name = url.lastPathComponent
+                return name.count > 6 && Int(name.prefix(5)) != nil &&
+                    name.dropFirst(5) == "-\(studentName)" &&
+                    (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+            }) {
+                try TeachingStudentSyncFolderService.ensureStructure(
+                    syncRootPath: existing.path, studentName: studentName, fileManager: fileManager
+                )
+                return existing
+            }
             let maxPrefix = children.compactMap { url -> Int? in
                 guard (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { return nil }
                 let name = url.lastPathComponent

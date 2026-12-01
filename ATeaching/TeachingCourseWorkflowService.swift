@@ -2736,7 +2736,8 @@ nonisolated enum TeachingCourseWorkflowService {
             classInfoContentKeyID: override?.classInfoContentKeyID ?? defaults.classInfoContentKeyID,
             classInfoTimeKeyID: override?.classInfoTimeKeyID ?? defaults.classInfoTimeKeyID,
             lessonPlanFolderIDs: override?.lessonPlanFolderIDs.isEmpty == false ? (override?.lessonPlanFolderIDs ?? []) : defaults.lessonPlanFolderIDs,
-            workbookFileID: override?.workbookFileID ?? defaults.workbookFileID,
+            workbookFileID: student.scheduleProfile?.workbookFileID == ""
+                ? nil : (override?.workbookFileID ?? defaults.workbookFileID),
             syncBaseFolderPath: override?.syncBaseFolderPath ?? defaults.syncBaseFolderPath
         )
     }

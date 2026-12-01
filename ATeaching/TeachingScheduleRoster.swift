@@ -17,7 +17,7 @@ struct TeachingScheduleRoster: Decodable {
         let managerID: UUID?
         let institutionName: String?
         let defaultPrice: String?
-        let chargePrice: String?
+        let teachingArchiveRequested: Bool?
         let paymentTiming: String?
         let linkedOnlineUsername: String?
         let linkedStudentUsername: String?
@@ -28,7 +28,7 @@ struct TeachingScheduleRoster: Decodable {
             case managerID = "academic_manager"
             case institutionName = "institution_name"
             case defaultPrice = "default_price"
-            case chargePrice = "charge_price"
+            case teachingArchiveRequested = "teaching_archive_requested"
             case paymentTiming = "payment_timing"
             case linkedOnlineUsername = "linked_online_username"
             case linkedStudentUsername = "linked_student_username"
@@ -99,6 +99,11 @@ nonisolated struct TeachingScheduleProfile: Codable, Equatable {
     }
 }
 
+@MainActor
+private enum TeachingPublishedCatalog {
+    static var last: (code: UUID, body: Data)?
+}
+
 extension TeachingScheduleConnection {
     func roster() async throws -> TeachingScheduleRoster {
         let data = try await Self.send(to: resource.appendingPathComponent("roster", isDirectory: true),
@@ -118,9 +123,21 @@ extension TeachingScheduleConnection {
         _ = try await Self.send(to: url, method: method, secret: secret, body: body)
     }
 
-    func publishCatalog() async throws {
+    @MainActor func publishCatalog() async throws {
         let selection = try TeachingStudentSelectionSupport.loadSelectionData()
+        let settings = try TeachingStudentSettingsStore.loadStudentSystemSettings()
+        let defaults = TeachingScheduleProfile(settings: TeachingStudentProfileSettings(
+            studentInfoTemplateID: settings.studentInfoTemplateID,
+            studentNameKeyID: settings.studentNameKeyID,
+            classInfoTemplateID: settings.classInfoTemplateID,
+            classInfoNameKeyID: settings.classInfoNameKeyID,
+            classInfoContentKeyID: settings.classInfoContentKeyID,
+            classInfoTimeKeyID: settings.classInfoTimeKeyID,
+            lessonPlanFolderIDs: settings.lessonPlanFolderIDs,
+            workbookFileID: settings.workbookFileID
+        ))
         let catalog: [String: Any] = [
+            "defaults": try JSONSerialization.jsonObject(with: JSONEncoder().encode(defaults)),
             "templates": selection.singleListTemplates.map { template in
                 ["id": template.id, "title": template.title,
                  "rows": template.rows.map { ["id": $0.id, "title": $0.title] }] as [String: Any]
@@ -128,8 +145,10 @@ extension TeachingScheduleConnection {
             "workbooks": selection.checklistTemplates.map { ["id": $0.id, "title": $0.title] },
             "lessonPlans": selection.lessonPlanFolders
         ]
-        let body = try JSONSerialization.data(withJSONObject: ["catalog": catalog])
+        let body = try JSONSerialization.data(withJSONObject: ["catalog": catalog], options: .sortedKeys)
+        if let last = TeachingPublishedCatalog.last, last.code == code, last.body == body { return }
         _ = try await Self.send(to: resource, method: "PATCH", secret: secret, body: body)
+        TeachingPublishedCatalog.last = (code, body)
     }
 }
 
@@ -177,7 +196,8 @@ enum TeachingScheduleStudentSync {
                 throw failure("已存在名为「\(cleanName)」的授课档案，请先选择对应学生。")
             }
             var student = TeachingStudentItem(id: remote.id, name: cleanName, scheduleColorHex: remote.color,
-                                              scheduleStudentID: remote.id, scheduleTeacherID: teacherID)
+                                              scheduleStudentID: remote.id, scheduleTeacherID: teacherID,
+                                              scheduleArchivePending: remote.teachingArchiveRequested == true ? true : nil)
             if let teaching = remote.teachingProfile, teaching.hasTeachingSettings {
                 var profile = TeachingStudentProfileSettings()
                 teaching.apply(to: &profile)
@@ -187,6 +207,35 @@ enum TeachingScheduleStudentSync {
             }
             snapshot.students.append(student)
         }
+        try TeachingStudentSettingsStore.saveSnapshot(snapshot)
+        NotificationCenter.default.post(name: .teachingStudentsDidChange, object: nil)
+        try finishRequestedArchive(studentID: remote.id)
+    }
+
+    private static func finishRequestedArchive(studentID: UUID) throws {
+        var snapshot = try TeachingStudentSettingsStore.loadSnapshot()
+        guard !snapshot.hasCloudConflict,
+              let index = snapshot.students.firstIndex(where: { $0.id == studentID }),
+              snapshot.students[index].scheduleArchivePending == true else { return }
+        let student = snapshot.students[index]
+        let defaults = try TeachingStudentSettingsStore.loadStudentSystemSettings()
+        var profile = snapshot.studentProfiles[studentID.uuidString] ?? TeachingStudentProfileSettings()
+        if profile.syncBaseFolderPath == nil,
+           let basePath = defaults.syncBaseFolderPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !basePath.isEmpty {
+            let folder = try TeachingStudentSyncFolderFactory.createStudentSyncFolder(
+                baseFolderPath: basePath, studentName: student.name, reuseExisting: true
+            )
+            profile.syncBaseFolderPath = folder.path
+        }
+        let flags = try TeachingStudentSettingsStore.loadFeatureFlags()
+        if flags.enableStudentProvisioning {
+            try TeachingStudentProvisioningService.provisionArchiveSkeleton(
+                for: student, defaultSettings: defaults, profileOverride: profile
+            )
+        }
+        snapshot.studentProfiles[studentID.uuidString] = profile
+        snapshot.students[index].scheduleArchivePending = nil
         try TeachingStudentSettingsStore.saveSnapshot(snapshot)
         NotificationCenter.default.post(name: .teachingStudentsDidChange, object: nil)
     }
@@ -295,7 +344,9 @@ enum TeachingScheduleStudentSync {
                     } else {
                         try applyRemoteProfile(remote, localID: local.id)
                     }
-                } else if UserDefaults.standard.bool(forKey: initializationKey(roster.teacherID)) {
+                    try finishRequestedArchive(studentID: local.id)
+                } else if remote.teachingArchiveRequested == true ||
+                            UserDefaults.standard.bool(forKey: initializationKey(roster.teacherID)) {
                     try await adopt(remote, teacherID: roster.teacherID, localID: nil)
                 }
             } catch {

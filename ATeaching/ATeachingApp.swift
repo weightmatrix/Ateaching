@@ -19,6 +19,10 @@ struct ATeachingApp: App {
                 .task {
                     await ATeachingLaunchBootstrapper.bootstrapIfNeeded()
                 }
+                .onOpenURL { url in
+                    guard url.scheme == "zhiben-teaching", url.host == "sync-students" else { return }
+                    NotificationCenter.default.post(name: .teachingScheduleConnectionChanged, object: nil)
+                }
                 #if os(macOS)
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                     closeChildWindowsBeforeTerminate()
