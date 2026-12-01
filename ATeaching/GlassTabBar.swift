@@ -354,6 +354,8 @@ private struct FrequentDocumentDestination: View {
 }
 
 struct ProjectUsageSettingsView: View {
+    @AppStorage("screenCastTabEnabled") private var screenCastTabEnabled = true
+
     var body: some View {
         AppSettingsPage(title: "项目设置", subtitle: "管理主界面项目的显示与使用方式") {
             AppSettingsCard(title: "排课联动", systemImage: "link") {
@@ -382,6 +384,17 @@ struct ProjectUsageSettingsView: View {
                 ) {
                     FrequentTabSettingsView()
                 }
+                Divider()
+                Toggle(isOn: $screenCastTabEnabled) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("显示投屏").font(.headline)
+                        Text("在主导航中显示投屏入口")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .toggleStyle(.switch)
+                .padding(.vertical, 8)
             }
         }
     }
@@ -485,13 +498,13 @@ enum TeachingTab: CaseIterable, Hashable {
 
 // MARK: - 玻璃分页栏 - v2 - 渲染底部统一图标按钮与选中态
 struct GlassTabBar: View {
-    @AppStorage("frequentTabEnabled") private var frequentTabEnabled = true
     @Binding var selectedTab: TeachingTab
+    let tabs: [TeachingTab]
 
     var body: some View {
         let style = AppBackgroundSettingsStore.load().designStyle
         HStack(spacing: 12) {
-            ForEach(TeachingTab.allCases.filter { frequentTabEnabled || $0 != .frequent }, id: \.self) { tab in
+            ForEach(tabs, id: \.self) { tab in
                 tabButton(for: tab)
             }
         }
@@ -543,7 +556,7 @@ struct GlassTabBar: View {
 }
 
 #Preview {
-    GlassTabBar(selectedTab: .constant(.teaching))
+    GlassTabBar(selectedTab: .constant(.teaching), tabs: TeachingTab.allCases)
         .padding()
         .background(.background)
 }

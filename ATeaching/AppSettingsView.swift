@@ -110,7 +110,7 @@ struct AppSettingsView: View {
                 AppDisplaySettingsView()
             }
             Divider()
-            macSettingsLink(title: "项目设置", subtitle: "常用栏与项目数量", systemImage: "square.grid.2x2") {
+            macSettingsLink(title: "项目设置", subtitle: "常用栏、投屏与项目显示", systemImage: "square.grid.2x2") {
                 ProjectUsageSettingsView()
             }
         }

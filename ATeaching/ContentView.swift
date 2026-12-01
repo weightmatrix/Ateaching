@@ -12,6 +12,7 @@ struct MainWindowSubpages: PreferenceKey {
 // MARK: - 主内容页 - v1 - 承载顶部导航与底部分页栏
 struct ContentView: View {
     @AppStorage("frequentTabEnabled") private var frequentTabEnabled = true
+    @AppStorage("screenCastTabEnabled") private var screenCastTabEnabled = true
     @State private var selectedTab: TeachingTab = .teaching
     @StateObject private var screenCastService = ScreenCastService()
     @State private var appearanceRevision = 0
@@ -21,6 +22,12 @@ struct ContentView: View {
     @State private var showsFloatingNavigation = true
     @ObservedObject private var externalMarkdownStore = ExternalMarkdownTabStore.shared
     #endif
+
+    private var visibleTabs: [TeachingTab] {
+        TeachingTab.allCases.filter { tab in
+            (frequentTabEnabled || tab != .frequent) && (screenCastTabEnabled || tab != .screenCast)
+        }
+    }
 
     private var displayTitle: String {
         AppDisplayTitle.mainWindowTitle(forPage: selectedTab.title, subpages: titleSubpages)
@@ -47,8 +54,8 @@ struct ContentView: View {
             TeachingDebugLogStore.flushPending()
         }
         #endif
-        .onChange(of: frequentTabEnabled) { _, enabled in
-            if !enabled && selectedTab == .frequent { selectedTab = .teaching }
+        .onChange(of: visibleTabs) { _, tabs in
+            if !tabs.contains(selectedTab) { selectedTab = .teaching }
         }
         .onChange(of: screenCastService.isConnected) { _, connected in
             if connected && screenCastService.isReceiving {
@@ -69,7 +76,7 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .clipped()
 
-                GlassTabBar(selectedTab: $selectedTab)
+                GlassTabBar(selectedTab: $selectedTab, tabs: visibleTabs)
                     .padding(.horizontal, 16)
                     .padding(.bottom, 10)
                     .fixedSize(horizontal: false, vertical: true)
@@ -148,7 +155,7 @@ struct ContentView: View {
                             .padding(.horizontal, isSoftGold ? 0 : 12)
                             .padding(.bottom, 18)
 
-                            ForEach(TeachingTab.allCases.filter { frequentTabEnabled || $0 != .frequent }, id: \.self) { tab in
+                            ForEach(visibleTabs, id: \.self) { tab in
                                 Button {
                                     selectedTab = tab
                                 } label: {
@@ -276,7 +283,7 @@ struct ContentView: View {
 
     private var floatingNavigationRail: some View {
         VStack(spacing: 3) {
-            ForEach(TeachingTab.allCases.filter { frequentTabEnabled || $0 != .frequent }, id: \.self) { tab in
+            ForEach(visibleTabs, id: \.self) { tab in
                 Button {
                     selectedTab = tab
                 } label: {
