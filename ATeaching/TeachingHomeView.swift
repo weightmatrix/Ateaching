@@ -15,6 +15,7 @@ struct TeachingHomeView: View {
     }
 
     @State private var statusMessage = ""
+    @AppStorage("teaching.schedule.showToday") private var showsToday = false
     @State private var scheduleRoster: TeachingScheduleRoster?
     @Environment(\.scenePhase) private var scenePhase
     @State private var scheduleSyncRunning = false
@@ -415,6 +416,14 @@ struct TeachingHomeView: View {
             }
     }
 
+    private func todayStudents(in visibleStudents: [TeachingStudentItem]) -> [TeachingStudentItem] {
+        guard showsToday, let roster = scheduleRoster, let today = roster.today, today.isCurrent else { return [] }
+        let linkedStudents = visibleStudents.filter { $0.scheduleTeacherID == roster.teacherID }
+        return today.studentIDs.compactMap { id in
+            linkedStudents.first { $0.scheduleStudentID == id }
+        }
+    }
+
     private var teachingMainPanel: some View {
         let query = isFloatingLight ? studentSearch.trimmingCharacters(in: .whitespacesAndNewlines) : ""
         let visibleStudents = query.isEmpty ? students : students.filter { $0.name.localizedCaseInsensitiveContains(query) }
@@ -455,109 +464,30 @@ struct TeachingHomeView: View {
                 let tasks = isReflectionTrackingEnabled ? reflectionTasks : [:]
                 let spacing: CGFloat = usesIconNavigation ? 12 : 14
                 let columns = [GridItem(.adaptive(minimum: isFloatingLight ? 175 : (isSoftGold ? 195 : 220), maximum: usesIconNavigation ? 270 : 320), spacing: spacing, alignment: .top)]
+                let today = todayStudents(in: visibleStudents)
+                let todayIDs = Set(today.map(\.id))
+                let others = visibleStudents.filter { !todayIDs.contains($0.id) }
                 ScrollView {
                     LazyVGrid(columns: columns, spacing: spacing) {
-                        ForEach(visibleStudents) { student in
-                            Button {
-                                let needsInitialize = pendingInitializationStudentIDs.contains(student.id) || !isStudentInitialized(student)
-                                selectedCourseInitialMode = needsInitialize ? .initialize : .teaching
-                                selectedCourseStudent = student
-                            } label: {
-                                HStack(spacing: 8) {
-                                    studentAvatar(iconName: student.iconName, color: student.displayColor)
-                                    Text(student.name)
-                                        .font(.callout.weight(.medium))
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(3)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                        .layoutPriority(1)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                    if isReflectionTrackingEnabled {
-                                        Color.clear.frame(width: 30, height: 30)
-                                    }
-                                }
-                                .frame(maxWidth: .infinity, minHeight: usesIconNavigation ? 48 : 58)
-                                .padding(usesIconNavigation ? 10 : 14)
-                                .background {
-                                    if isSoftGold {
-                                        TeachingSoftGoldCardBackground()
-                                    } else if !isFloatingLight {
-                                        RoundedRectangle(cornerRadius: designStyle == .minimal ? 8 : 16, style: .continuous)
-                                            .fill(designStyle == .apple ? Color.primary.opacity(0.045) : Color.primary.opacity(designStyle == .vibrant ? 0.07 : 0.025))
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: designStyle == .minimal ? 8 : 16, style: .continuous)
-                                                    .stroke(Color.secondary.opacity(designStyle == .apple ? 0.12 : 0.18), lineWidth: 1)
-                                            )
-                                            .shadow(color: designStyle == .apple ? Color.black.opacity(0.08) : .clear, radius: 12, y: 6)
-                                    }
-                                }
-                                .floatingLightGlass(in: RoundedRectangle(cornerRadius: 14), enabled: isFloatingLight, interactive: true)
-                                .contentShape(Rectangle())
+                        Section {
+                            ForEach(today) { student in
+                                rosterCard(student, tasks: tasks)
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(student.name)
-                            .accessibilityValue(isReflectionTrackingEnabled && tasks[student.id] == nil ? "课反已完成" : "")
-                            .help(student.name)
-                            .overlay(alignment: .trailing) {
-                                if isReflectionTrackingEnabled {
-                                    Group {
-                                        if let task = tasks[student.id] {
-                                            Button {
-                                                openReflection(student: student, task: task)
-                                            } label: {
-                                                TeachingReflectionBrushMark(isComplete: task.isComplete, isSubtle: usesIconNavigation)
-                                                    .frame(width: 30, height: 30)
-                                                    .contentShape(Rectangle())
-                                            }
-                                            .buttonStyle(.plain)
-                                            .accessibilityLabel(task.isComplete ? "课反已完成" : "打开待完成课反")
-                                        } else {
-                                            TeachingReflectionBrushMark(isComplete: true, isSubtle: usesIconNavigation)
-                                                .frame(width: 30, height: 30)
-                                                .allowsHitTesting(false)
-                                                .accessibilityHidden(true)
-                                        }
-                                    }
-                                    .padding(.trailing, usesIconNavigation ? 10 : 14)
-                                }
+                        } header: {
+                            if !today.isEmpty {
+                                Text("今日")
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .accessibilityAddTraits(.isHeader)
                             }
-                            .contextMenu {
-                                if isReflectionTrackingEnabled {
-                                    let isPending = tasks[student.id]?.isComplete == false
-                                    Button {
-                                        markReflectionComplete(for: student.id)
-                                    } label: {
-                                        Label("标为完成", systemImage: "checkmark.square")
-                                    }
-                                    .disabled(!isPending)
-
-                                    Button {
-                                        reopenReflection(for: student.id)
-                                    } label: {
-                                        Label("标为未完成", systemImage: "square")
-                                    }
-                                    .disabled(isPending)
-                                    Divider()
-                                }
-
-                                Button {
-                                    openStudentInformation(student)
-                                } label: {
-                                    Label("学生信息", systemImage: "person.text.rectangle")
-                                }
-
-                                Button {
-                                    openLatestClassInformation(student)
-                                } label: {
-                                    Label("上课记录", systemImage: "clock")
-                                }
-
+                        }
+                        Section {
+                            ForEach(others) { student in
+                                rosterCard(student, tasks: tasks)
+                            }
+                        } header: {
+                            if !today.isEmpty && !others.isEmpty {
                                 Divider()
-                                Button {
-                                    editingProfileStudent = student
-                                } label: {
-                                    Label("设置", systemImage: "slider.horizontal.3")
-                                }
                             }
                         }
                     }
@@ -568,6 +498,110 @@ struct TeachingHomeView: View {
         .padding(.vertical, 8)
         .frame(maxWidth: isFloatingLight ? 880 : (isSoftGold ? 1100 : .infinity), alignment: .leading)
         .frame(maxWidth: .infinity, alignment: isFloatingLight ? .top : .topLeading)
+    }
+
+    private func rosterCard(_ student: TeachingStudentItem, tasks: [UUID: TeachingReflectionTask]) -> some View {
+        Button {
+            let needsInitialize = pendingInitializationStudentIDs.contains(student.id) || !isStudentInitialized(student)
+            selectedCourseInitialMode = needsInitialize ? .initialize : .teaching
+            selectedCourseStudent = student
+        } label: {
+            HStack(spacing: 8) {
+                studentAvatar(iconName: student.iconName, color: student.displayColor)
+                Text(student.name)
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if isReflectionTrackingEnabled {
+                    Color.clear.frame(width: 30, height: 30)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: usesIconNavigation ? 48 : 58)
+            .padding(usesIconNavigation ? 10 : 14)
+            .background {
+                if isSoftGold {
+                    TeachingSoftGoldCardBackground()
+                } else if !isFloatingLight {
+                    RoundedRectangle(cornerRadius: designStyle == .minimal ? 8 : 16, style: .continuous)
+                        .fill(designStyle == .apple ? Color.primary.opacity(0.045) : Color.primary.opacity(designStyle == .vibrant ? 0.07 : 0.025))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: designStyle == .minimal ? 8 : 16, style: .continuous)
+                                .stroke(Color.secondary.opacity(designStyle == .apple ? 0.12 : 0.18), lineWidth: 1)
+                        )
+                        .shadow(color: designStyle == .apple ? Color.black.opacity(0.08) : .clear, radius: 12, y: 6)
+                }
+            }
+            .floatingLightGlass(in: RoundedRectangle(cornerRadius: 14), enabled: isFloatingLight, interactive: true)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(student.name)
+        .accessibilityValue(isReflectionTrackingEnabled && tasks[student.id] == nil ? "课反已完成" : "")
+        .help(student.name)
+        .overlay(alignment: .trailing) {
+            if isReflectionTrackingEnabled {
+                Group {
+                    if let task = tasks[student.id] {
+                        Button {
+                            openReflection(student: student, task: task)
+                        } label: {
+                            TeachingReflectionBrushMark(isComplete: task.isComplete, isSubtle: usesIconNavigation)
+                                .frame(width: 30, height: 30)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(task.isComplete ? "课反已完成" : "打开待完成课反")
+                    } else {
+                        TeachingReflectionBrushMark(isComplete: true, isSubtle: usesIconNavigation)
+                            .frame(width: 30, height: 30)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .padding(.trailing, usesIconNavigation ? 10 : 14)
+            }
+        }
+        .contextMenu {
+            if isReflectionTrackingEnabled {
+                let isPending = tasks[student.id]?.isComplete == false
+                Button {
+                    markReflectionComplete(for: student.id)
+                } label: {
+                    Label("标为完成", systemImage: "checkmark.square")
+                }
+                .disabled(!isPending)
+
+                Button {
+                    reopenReflection(for: student.id)
+                } label: {
+                    Label("标为未完成", systemImage: "square")
+                }
+                .disabled(isPending)
+                Divider()
+            }
+
+            Button {
+                openStudentInformation(student)
+            } label: {
+                Label("学生信息", systemImage: "person.text.rectangle")
+            }
+
+            Button {
+                openLatestClassInformation(student)
+            } label: {
+                Label("上课记录", systemImage: "clock")
+            }
+
+            Divider()
+            Button {
+                editingProfileStudent = student
+            } label: {
+                Label("设置", systemImage: "slider.horizontal.3")
+            }
+        }
     }
 
     @ViewBuilder

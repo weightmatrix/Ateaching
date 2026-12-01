@@ -50,13 +50,32 @@ struct TeachingScheduleRoster: Decodable {
         }
     }
 
+    struct Today: Decodable {
+        let date: String
+        let studentIDs: [UUID]
+
+        enum CodingKeys: String, CodingKey {
+            case date
+            case studentIDs = "student_ids"
+        }
+
+        @MainActor var isCurrent: Bool {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = TimeZone(identifier: "Asia/Shanghai")
+            formatter.dateFormat = "yyyy-MM-dd"
+            return date == formatter.string(from: Date())
+        }
+    }
+
+    let today: Today?
     let teacherID: UUID
     let managers: [Manager]
     let students: [Student]
 
     enum CodingKeys: String, CodingKey {
         case teacherID = "teacher_id"
-        case students, managers
+        case students, managers, today
     }
 }
 

@@ -361,10 +361,10 @@ struct ProjectUsageSettingsView: View {
             AppSettingsCard(title: "排课联动", systemImage: "link") {
                 AppSettingsNavigationRow(
                     title: "排课联动",
-                    subtitle: "打开联动或断开联动",
+                    subtitle: "管理教师授权与今日名单",
                     systemImage: "link"
                 ) {
-                    TeachingScheduleConnectionView()
+                    TeachingScheduleProjectSettingsView()
                 }
             }
             AppSettingsCard(title: "教案", systemImage: "book.closed") {
@@ -389,6 +389,37 @@ struct ProjectUsageSettingsView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("显示投屏").font(.headline)
                         Text("在主导航中显示投屏入口")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .toggleStyle(.switch)
+                .padding(.vertical, 8)
+            }
+        }
+    }
+}
+
+private struct TeachingScheduleProjectSettingsView: View {
+    @AppStorage("teaching.schedule.showToday") private var showsToday = false
+
+    var body: some View {
+        AppSettingsPage(title: "排课联动", subtitle: "管理教师授权与今日名单") {
+            AppSettingsCard(title: "账号联动", systemImage: "link") {
+                AppSettingsNavigationRow(
+                    title: "排课联动",
+                    subtitle: "打开联动或断开联动",
+                    systemImage: "link"
+                ) {
+                    TeachingScheduleConnectionView()
+                }
+            }
+
+            AppSettingsCard(title: "名单", systemImage: "person.2") {
+                Toggle(isOn: $showsToday) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("打开今日").font(.headline)
+                        Text("在授课首页将今天有课的学生排到前面")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
