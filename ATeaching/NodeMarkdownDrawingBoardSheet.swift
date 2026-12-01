@@ -13,7 +13,7 @@ final class NodeMarkdownDrawingBoardWindow: NSObject, NSWindowDelegate {
     init(onClose: @escaping (URL?) -> Void) {
         self.onClose = onClose
         window = NSWindow(
-            contentRect: NSApp.keyWindow?.screen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 980, height: 620),
+            contentRect: CGRect(x: 0, y: 0, width: 980, height: 620),
             styleMask: [.titled, .closable, .resizable],
             backing: .buffered,
             defer: false
@@ -21,7 +21,7 @@ final class NodeMarkdownDrawingBoardWindow: NSObject, NSWindowDelegate {
         super.init()
         window.title = "画图"
         window.isReleasedWhenClosed = false
-        window.collectionBehavior = [.fullScreenPrimary]
+        window.collectionBehavior = [.fullScreenNone]
         window.delegate = self
         window.contentViewController = NSHostingController(rootView: NodeMarkdownDrawingBoardSheet(
             onComplete: { [weak self] url in
@@ -33,8 +33,10 @@ final class NodeMarkdownDrawingBoardWindow: NSObject, NSWindowDelegate {
     }
 
     func present() {
+        if let screen = NSApp.keyWindow?.screen ?? NSScreen.main {
+            window.setFrame(screen.visibleFrame, display: false)
+        }
         window.makeKeyAndOrderFront(nil)
-        window.toggleFullScreen(nil)
     }
 
     func windowWillClose(_ notification: Notification) {
