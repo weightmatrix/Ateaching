@@ -394,6 +394,22 @@ struct TeachingAddStudentSheet: View {
 }
 
 enum TeachingStudentSyncFolderFactory {
+    static func ensureStudentSyncFolder(
+        studentName: String,
+        linkedPath: String?,
+        defaultBasePath: String?
+    ) throws -> String? {
+        if let path = linkedPath?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty {
+            try TeachingStudentSyncFolderService.ensureStructure(syncRootPath: path, studentName: studentName)
+            return path
+        }
+        guard let basePath = defaultBasePath?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !basePath.isEmpty else { return nil }
+        return try createStudentSyncFolder(
+            baseFolderPath: basePath, studentName: studentName, reuseExisting: true
+        ).path
+    }
+
     static func createStudentSyncFolder(baseFolderPath: String, studentName: String, reuseExisting: Bool = false) throws -> URL {
         try TeachingSecurityScopedAccess.withWritableAccess(toPath: baseFolderPath) { writableBaseURL in
             let fileManager = FileManager.default
@@ -404,16 +420,24 @@ enum TeachingStudentSyncFolderFactory {
                 includingPropertiesForKeys: [.isDirectoryKey],
                 options: [.skipsHiddenFiles]
             )
-            if reuseExisting, let existing = children.first(where: { url in
-                let name = url.lastPathComponent
-                return name.count > 6 && Int(name.prefix(5)) != nil &&
-                    name.dropFirst(5) == "-\(studentName)" &&
-                    (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
-            }) {
-                try TeachingStudentSyncFolderService.ensureStructure(
-                    syncRootPath: existing.path, studentName: studentName, fileManager: fileManager
-                )
-                return existing
+            if reuseExisting {
+                let matches = children.filter { url in
+                    let name = url.lastPathComponent
+                    guard let dash = name.firstIndex(of: "-"),
+                          name.distance(from: name.startIndex, to: dash) >= 5,
+                          Int(name[..<dash]) != nil else { return false }
+                    return name[name.index(after: dash)...] == studentName &&
+                        (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+                }
+                guard matches.count <= 1 else {
+                    throw TeachingScheduleStudentSync.failure("找到多个同名同步文件夹，请在学生设置中选择正确的文件夹。")
+                }
+                if let existing = matches.first {
+                    try TeachingStudentSyncFolderService.ensureStructure(
+                        syncRootPath: existing.path, studentName: studentName, fileManager: fileManager
+                    )
+                    return existing
+                }
             }
             let maxPrefix = children.compactMap { url -> Int? in
                 guard (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { return nil }

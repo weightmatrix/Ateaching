@@ -1038,28 +1038,13 @@ struct TeachingHomeView: View {
         defaults: TeachingStudentSystemSettings,
         profile: TeachingStudentProfileSettings
     ) throws -> TeachingStudentProfileSettings? {
-        if let path = profile.syncBaseFolderPath?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty {
-            return profile
-        }
-        guard let basePath = defaults.syncBaseFolderPath?.trimmingCharacters(in: .whitespacesAndNewlines), !basePath.isEmpty else {
-            return profile == TeachingStudentProfileSettings() ? nil : profile
-        }
-        let matched = try TeachingSecurityScopedAccess.withWritableAccess(toPath: basePath) { writableBaseURL in
-            let childURLs = try FileManager.default.contentsOfDirectory(
-                at: writableBaseURL,
-                includingPropertiesForKeys: [.isDirectoryKey],
-                options: [.skipsHiddenFiles]
-            )
-            return childURLs.first(where: { url in
-                let isDirectory = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-                return isDirectory && url.lastPathComponent.localizedCaseInsensitiveContains(student.name)
-            })
-        }
-        guard let matched else {
-            return profile == TeachingStudentProfileSettings() ? nil : profile
-        }
+        let path = try TeachingStudentSyncFolderFactory.ensureStudentSyncFolder(
+            studentName: student.name, linkedPath: profile.syncBaseFolderPath,
+            defaultBasePath: defaults.syncBaseFolderPath
+        )
+        guard let path, path != profile.syncBaseFolderPath else { return profile }
         var updated = profile
-        updated.syncBaseFolderPath = matched.path
+        updated.syncBaseFolderPath = path
         let normalized = updated.normalized()
         try TeachingStudentSettingsStore.saveStudentProfile(normalized, studentID: student.id)
         return normalized

@@ -184,6 +184,7 @@ enum TeachingScheduleStudentSync {
                 requireUnchangedName: true
             )
             try applyRemoteProfile(remote, localID: remote.id)
+            try finishRequestedArchive(studentID: remote.id)
             NotificationCenter.default.post(name: .teachingStudentsDidChange, object: nil)
             return
         } else {
@@ -215,25 +216,27 @@ enum TeachingScheduleStudentSync {
     private static func finishRequestedArchive(studentID: UUID) throws {
         var snapshot = try TeachingStudentSettingsStore.loadSnapshot()
         guard !snapshot.hasCloudConflict,
-              let index = snapshot.students.firstIndex(where: { $0.id == studentID }),
-              snapshot.students[index].scheduleArchivePending == true else { return }
+              let index = snapshot.students.firstIndex(where: { $0.id == studentID }) else { return }
         let student = snapshot.students[index]
-        let defaults = try TeachingStudentSettingsStore.loadStudentSystemSettings()
+        let pending = student.scheduleArchivePending == true
         var profile = snapshot.studentProfiles[studentID.uuidString] ?? TeachingStudentProfileSettings()
-        if profile.syncBaseFolderPath == nil,
-           let basePath = defaults.syncBaseFolderPath?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !basePath.isEmpty {
-            let folder = try TeachingStudentSyncFolderFactory.createStudentSyncFolder(
-                baseFolderPath: basePath, studentName: student.name, reuseExisting: true
-            )
-            profile.syncBaseFolderPath = folder.path
+        let missingLink = profile.syncBaseFolderPath?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true
+        guard pending || missingLink else { return }
+        let defaults = try TeachingStudentSettingsStore.loadStudentSystemSettings()
+        let syncPath = try TeachingStudentSyncFolderFactory.ensureStudentSyncFolder(
+            studentName: student.name, linkedPath: profile.syncBaseFolderPath,
+            defaultBasePath: defaults.syncBaseFolderPath
+        )
+        if pending {
+            let flags = try TeachingStudentSettingsStore.loadFeatureFlags()
+            if flags.enableStudentProvisioning {
+                try TeachingStudentProvisioningService.provisionArchiveSkeleton(
+                    for: student, defaultSettings: defaults, profileOverride: profile
+                )
+            }
         }
-        let flags = try TeachingStudentSettingsStore.loadFeatureFlags()
-        if flags.enableStudentProvisioning {
-            try TeachingStudentProvisioningService.provisionArchiveSkeleton(
-                for: student, defaultSettings: defaults, profileOverride: profile
-            )
-        }
+        guard pending || syncPath != nil else { return }
+        profile.syncBaseFolderPath = syncPath
         snapshot.studentProfiles[studentID.uuidString] = profile
         snapshot.students[index].scheduleArchivePending = nil
         try TeachingStudentSettingsStore.saveSnapshot(snapshot)
@@ -343,8 +346,8 @@ enum TeachingScheduleStudentSync {
                         try await adopt(remote, teacherID: roster.teacherID, localID: local.id)
                     } else {
                         try applyRemoteProfile(remote, localID: local.id)
+                        try finishRequestedArchive(studentID: local.id)
                     }
-                    try finishRequestedArchive(studentID: local.id)
                 } else if remote.teachingArchiveRequested == true ||
                             UserDefaults.standard.bool(forKey: initializationKey(roster.teacherID)) {
                     try await adopt(remote, teacherID: roster.teacherID, localID: nil)

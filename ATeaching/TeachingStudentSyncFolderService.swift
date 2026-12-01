@@ -16,7 +16,10 @@ enum TeachingStudentSyncFolderService {
             try ensureDirectory(questionPDF, fileManager: fileManager)
             try ensureDirectory(paperPDF, fileManager: fileManager)
             let manual = "\"1·教案\"内是上课的教案，与上课电子教案完全同步，\"随堂笔记·\(studentName).PDF\"和\"随堂笔记·\(studentName).HTML\"是上课完整笔记，内容是一样的。\"随堂笔记·\(studentName)·笔记按天切分内容相同\"内是按照上课日期切分后的每天的教案，内容上和完整PDF是一样的。\n\"2·问题\"是学生的问题汇集的PDF。\n\"3·试卷\"是学生历史考卷；后两个刚开始是没有内容的。\n"
-            try Data(manual.utf8).write(to: rootURL.appendingPathComponent("同步文件夹使用手册.txt"), options: .atomic)
+            let manualURL = rootURL.appendingPathComponent("同步文件夹使用手册.txt")
+            if !fileManager.fileExists(atPath: manualURL.path) {
+                try Data(manual.utf8).write(to: manualURL, options: .atomic)
+            }
 
             let questionFile = questionPDF.appendingPathComponent("问题·\(studentName).pdf", isDirectory: false)
             let paperFile = paperPDF.appendingPathComponent("试卷·\(studentName).pdf", isDirectory: false)

@@ -271,7 +271,19 @@ struct TeachingStudentProfileSettingsView: View {
                     }
                 }
             }
-            try await TeachingScheduleStudentSync.saveProfile(settings, for: current, icon: icon, color: chosenColor)
+            var draft = settings
+            if provision {
+                let defaults = try TeachingStudentSettingsStore.loadStudentSystemSettings()
+                draft.syncBaseFolderPath = try TeachingStudentSyncFolderFactory.ensureStudentSyncFolder(
+                    studentName: current.name, linkedPath: draft.syncBaseFolderPath,
+                    defaultBasePath: defaults.syncBaseFolderPath
+                )
+                try TeachingStudentProvisioningService.provisionArchiveSkeleton(
+                    for: current, defaultSettings: defaults, profileOverride: draft.normalized()
+                )
+            }
+            try await TeachingScheduleStudentSync.saveProfile(draft, for: current, icon: icon, color: chosenColor)
+            settings = draft
             if let chosenColor {
                 current.scheduleColorHex = chosenColor
                 currentStudent = current
@@ -279,16 +291,16 @@ struct TeachingStudentProfileSettingsView: View {
                     self.chosenColor = nil
                 }
             }
-            if provision {
-                try TeachingStudentProvisioningService.provisionArchiveSkeleton(
-                    for: current, defaultSettings: TeachingStudentSettingsStore.loadStudentSystemSettings(),
-                    profileOverride: settings.normalized()
-                )
-            }
-            if let path = settings.syncBaseFolderPath, !path.isEmpty {
+            if !provision, let path = draft.syncBaseFolderPath, !path.isEmpty {
                 try TeachingStudentSyncFolderService.ensureStructure(syncRootPath: path, studentName: current.name)
             }
-            statusMessage = provision ? "已完成建档。" : "已保存。"
+            if provision {
+                statusMessage = draft.syncBaseFolderPath == nil
+                    ? "档案已补齐。请在学生默认设置中选择同步总目录，再点重跑建档以创建同步文件夹。"
+                    : "已补齐档案和同步文件夹，并保存绑定。"
+            } else {
+                statusMessage = "已保存。"
+            }
         } catch {
             statusMessage = "保存失败：\(error.localizedDescription)"
         }
