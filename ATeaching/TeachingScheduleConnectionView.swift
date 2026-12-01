@@ -2,6 +2,7 @@ import Security
 import SwiftUI
 
 struct TeachingScheduleConnectionView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @State private var connection: TeachingScheduleConnection?
     @State private var state: String?
     @State private var status = ""
@@ -12,12 +13,14 @@ struct TeachingScheduleConnectionView: View {
             AppSettingsCard(title: "账号联动", systemImage: "link") {
                 if let connection {
                     if state == "connected" {
-                        Label("已通过教师账号授权", systemImage: "link")
-                    } else {
+                        Label("联动成功", systemImage: "link")
+                    } else if state == "pending" {
                         Text("在排课网或排课 App 的教师设置中打开「授权李知本·授课」，输入下方授权码。")
                         Text(connection.code.uuidString.lowercased()).textSelection(.enabled)
                         Button("检查授权") { perform { try await refresh(connection) } }
                             .disabled(busy)
+                    } else {
+                        Text("正在确认联动状态")
                     }
 
                     Button("断开联动", role: .destructive) {
@@ -45,15 +48,40 @@ struct TeachingScheduleConnectionView: View {
                 AppSettingsStatusMessage(message: status)
             }
         }
-        .task {
-            connection = TeachingScheduleConnection.load()
-            if let connection { perform { try await refresh(connection) } }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            while !Task.isCancelled {
+                if !busy {
+                    connection = TeachingScheduleConnection.load()
+                    if let connection {
+                        do { try await refresh(connection) }
+                        catch { if !Task.isCancelled { status = error.localizedDescription } }
+                    } else {
+                        state = nil
+                    }
+                }
+                do { try await Task.sleep(for: .seconds(5)) }
+                catch { return }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .teachingScheduleConnectionChanged)) { _ in
+            if TeachingScheduleConnection.load() == nil {
+                connection = nil
+                state = nil
+                status = "已断开联动"
+            }
         }
     }
 
     private func refresh(_ connection: TeachingScheduleConnection) async throws {
-        state = try await connection.status()
-        NotificationCenter.default.post(name: .teachingScheduleConnectionChanged, object: nil)
+        let latest = try await connection.status()
+        guard !Task.isCancelled, TeachingScheduleConnection.load()?.code == connection.code else { return }
+        if latest == "disconnected" {
+            try connection.clearAfterRevocation()
+        } else if state != latest {
+            state = latest
+            NotificationCenter.default.post(name: .teachingScheduleConnectionChanged, object: nil)
+        }
     }
 
     private func perform(_ action: @escaping @MainActor () async throws -> Void) {
@@ -92,12 +120,23 @@ struct TeachingScheduleConnection: Codable {
             let state: String
         }
 
-        let data = try await Self.send(to: resource, method: "GET", secret: secret)
-        return try JSONDecoder().decode(Result.self, from: data).state
+        do {
+            let data = try await Self.send(to: resource, method: "GET", secret: secret)
+            return try JSONDecoder().decode(Result.self, from: data).state
+        } catch let error as NSError where error.domain == "ATeaching.Schedule" &&
+            [403, 404, 410].contains(error.code) {
+            return "disconnected"
+        }
     }
 
     func revoke() async throws {
         _ = try await Self.send(to: resource, method: "DELETE", secret: secret)
+    }
+
+    func clearAfterRevocation() throws {
+        guard Self.load()?.code == code else { return }
+        try Self.save(nil)
+        NotificationCenter.default.post(name: .teachingScheduleConnectionChanged, object: nil)
     }
 
     var resource: URL {

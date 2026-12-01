@@ -690,6 +690,19 @@ struct TeachingHomeView: View {
                 try await TeachingScheduleStudentSync.pull(roster)
                 if statusMessage.hasPrefix("排课联动：") { statusMessage = "" }
             } catch {
+                let responseError = error as NSError
+                if !Task.isCancelled, responseError.domain == "ATeaching.Schedule",
+                   responseError.code == 403,
+                   (try? await connection.status()) == "disconnected",
+                   !Task.isCancelled, TeachingScheduleConnection.load()?.code == connection.code {
+                    do {
+                        try connection.clearAfterRevocation()
+                        scheduleRoster = nil
+                    } catch {
+                        statusMessage = "排课联动：\(error.localizedDescription)"
+                    }
+                    continue
+                }
                 if !Task.isCancelled, scheduleRoster != nil {
                     statusMessage = "排课联动：\(error.localizedDescription)"
                 }
