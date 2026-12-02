@@ -491,7 +491,17 @@ const preview = ViewPlugin.fromClass(class {
           let end = to
           while (end < line.to && /[ \t]/.test(state.sliceDoc(end, end + 1))) end++
           const active = editing(from, to)
-          const task = node.node.parent?.getChild("Task")
+          const item = node.node.parent
+          const task = item?.getChild("Task")
+          if (end === line.to && !task && !item?.getChild("Paragraph")) {
+            let depth = 0
+            let quoted = false
+            for (let parent = item; parent; parent = parent.parent) {
+              if (parent.name === "ListItem") depth++
+              if (parent.name === "Blockquote") quoted = true
+            }
+            if (!quoted) layoutBlock(from, to, 6 + Math.min(5, Math.max(1, depth)), visible)
+          }
           if (task) {
             if (!active) result.push(hidden.range(from, end))
           } else {
@@ -508,7 +518,10 @@ const preview = ViewPlugin.fromClass(class {
               }}).range(line.from))
               if (indent) result.push(Decoration.mark({class: "md-list-indent"}).range(line.from, from))
               if (active) {
-                result.push(Decoration.mark({class: "md-list-marker md-list-source"}).range(from, end))
+                result.push(Decoration.mark({class: "md-list-marker md-list-source",
+                  attributes: {"data-list-space": state.sliceDoc(to, end)}
+                }).range(from, end))
+                if (end > to) result.push(Decoration.mark({class: "md-list-source-space"}).range(to, end))
                 result.push(Decoration.mark({class: ordered ? "md-list-source-symbol md-list-number" : "md-list-source-symbol md-list-bullet"}).range(from, to))
               }
             }

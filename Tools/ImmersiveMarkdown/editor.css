@@ -85,7 +85,9 @@ body { background: var(--paper); color: var(--ink); }
 .cm-editor .md-list-hanging { padding-inline-start: calc(12px + var(--md-indent, 0px) + var(--list-hang)); text-indent: calc(-1 * var(--list-hang)); }
 .md-list-marker { display: inline-block; inline-size: var(--list-marker-width, 3ch); text-indent: 0; color: var(--list-marker-color, #d9474b); }
 .md-list-indent { display: inline-block; inline-size: var(--list-indent); text-indent: 0; }
-.md-list-source { white-space: pre; color: inherit; }
+.md-list-source { display: inline-grid; grid-template-columns: 1fr max-content; white-space: pre; color: inherit; }
+.md-list-source::after { content: attr(data-list-space); grid-area: 1 / 2; visibility: hidden; }
+.md-list-source-space { grid-area: 1 / 2; inline-size: 0; }
 .md-list-source-symbol { color: var(--list-marker-color, #d9474b); }
 .md-list-number { font-variant-numeric: tabular-nums; font-weight: 600; }
 .md-list-bullet { font-weight: 700; }

@@ -76,6 +76,7 @@ import WebKit
                 try await checkMarkdownBlocks()
                 try await checkHeadingAndListStyles()
                 try await checkActiveListAlignment()
+                try await checkEmptyListCaret()
                 try await checkHierarchyTabAndMarkerColor()
                 try await checkHTMLAndQuickInput()
                 try await checkImageAndMenu()
@@ -209,6 +210,46 @@ import WebKit
             exit(11)
         }
         print("PASS: ordered and bullet lists keep the same wrapped text coordinates while editing")
+    }
+
+    private func checkEmptyListCaret() async throws {
+        let result = try await view.callAsyncJavaScript("""
+        const cases = ['- ', '  - ', '- parent\\n  - ', '12. '];
+        const caretX = (node, offset) => {
+          const range = document.createRange();
+          range.setStart(node, offset);
+          range.collapse(true);
+          return range.getBoundingClientRect().left;
+        };
+        const checks = [];
+        for (const source of cases) {
+          window.immersive.open(source, 8, 0);
+          window.immersive.style({'--body-font': 'system-ui', '--body-size': '22px',
+            '--layout-7-indent': '16px', '--layout-8-indent': '34px'}, false);
+          window.immersive.reveal(source.length, -1, -1);
+          const marker = [...document.querySelectorAll('.md-list-source')].at(-1);
+          const whitespace = marker.querySelector('.md-list-source-space').firstChild;
+          const length = whitespace.length;
+          const before = caretX(whitespace, length);
+          whitespace.appendData('pin');
+          const composing = caretX(whitespace, length);
+          whitespace.deleteData(length, 3);
+          const markerRight = marker.getBoundingClientRect().right;
+          window.immersive.open(source + 'Text', 9, 0);
+          window.immersive.reveal(source.length, -1, -1);
+          const active = [...document.querySelectorAll('.md-list-source')].at(-1);
+          const after = caretX(active.nextSibling, 0);
+          checks.push([before, markerRight, after, composing]);
+        }
+        return checks;
+        """, contentWorld: .page)
+        guard let checks = result as? [[Double]], checks.count == 4, checks.allSatisfy({ coordinates in
+            coordinates.count == 4 && coordinates.dropFirst().allSatisfy { abs($0 - coordinates[0]) < 1 }
+        }) else {
+            print("Empty list caret coordinates:", result ?? "nil")
+            exit(21)
+        }
+        print("PASS: empty list caret matches the first text position for normal, indented, nested and ordered items")
     }
 
     private func checkHTMLAndQuickInput() async throws {
