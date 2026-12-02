@@ -346,10 +346,20 @@ struct MarkdownRoleStyle: Hashable {
 }
 
 // MARK: - 文档样式配置 - v5 - 聚合H1-H6正文注释并应用43号源码模式统一规则基线
+struct MarkdownLevelLayout: Codable, Hashable {
+    var before: Double = 0
+    var after: Double = 0
+    var lineHeight: Double = 1.62
+    var indentStep: Double = 0
+
+    static let titles = (1...6).map { "H\($0)" } + (1...5).map { "正文 \($0)" } + ["注释"]
+}
+
 struct MarkdownDocumentStyle: Hashable {
     var progressivelyIndentHeadings = false
     var progressiveIndentStep: Double = 24
     var immersiveShowsLineNumbers = true
+    var immersiveLayouts = Array(repeating: MarkdownLevelLayout(), count: 12)
     var listMarkerColor = markdownHexColor(0xD9474B)
     var h1 = MarkdownRoleStyle(fontName: appleSystemMonospacedFontName, fontSize: 30, color: markdownHexColor(0x26619C), semanticColor: nil)
     var h2 = MarkdownRoleStyle(fontName: appleSystemMonospacedFontName, fontSize: 26, color: markdownHexColor(0x1C39BB), semanticColor: nil)
@@ -511,6 +521,7 @@ struct MarkdownDocumentStyleRecord: Codable, Hashable {
     var progressivelyIndentHeadings: Bool?
     var progressiveIndentStep: Double?
     var immersiveShowsLineNumbers: Bool?
+    var immersiveLayouts: [MarkdownLevelLayout]?
     var listMarkerColor: MarkdownColorRecord?
     var h1: MarkdownRoleStyleRecord
     var h2: MarkdownRoleStyleRecord
@@ -525,6 +536,7 @@ struct MarkdownDocumentStyleRecord: Codable, Hashable {
         progressivelyIndentHeadings = style.progressivelyIndentHeadings
         progressiveIndentStep = style.progressiveIndentStep
         immersiveShowsLineNumbers = style.immersiveShowsLineNumbers
+        immersiveLayouts = style.immersiveLayouts
         listMarkerColor = MarkdownColorRecord(color: style.listMarkerColor, semanticColor: nil)
         h1 = MarkdownRoleStyleRecord(style: style.h1)
         h2 = MarkdownRoleStyleRecord(style: style.h2)
@@ -541,6 +553,16 @@ struct MarkdownDocumentStyleRecord: Codable, Hashable {
         value.progressivelyIndentHeadings = progressivelyIndentHeadings ?? false
         value.progressiveIndentStep = min(50, max(5, progressiveIndentStep ?? 24))
         value.immersiveShowsLineNumbers = immersiveShowsLineNumbers ?? true
+        if let immersiveLayouts {
+            for (index, layout) in immersiveLayouts.prefix(value.immersiveLayouts.count).enumerated() {
+                value.immersiveLayouts[index] = MarkdownLevelLayout(
+                    before: min(60, max(0, layout.before)), after: min(60, max(0, layout.after)),
+                    lineHeight: min(3, max(1, layout.lineHeight)), indentStep: min(50, max(0, layout.indentStep))
+                )
+            }
+        } else if value.progressivelyIndentHeadings {
+            for index in 1...6 { value.immersiveLayouts[index].indentStep = value.progressiveIndentStep }
+        }
         if let listMarkerColor { value.listMarkerColor = listMarkerColor.styleColor.0 }
         value.h1 = h1.style
         value.h2 = h2.style
@@ -1785,6 +1807,7 @@ struct MarkdownStyleSettingsView: View {
     @Binding var documentStyle: MarkdownDocumentStyle
     let fontOptions: [MarkdownFontOption]
     let onOpenQuickInput: () -> Void
+    @State private var selectedLayout = 0
     @State private var activeFontRole: MarkdownStyleRole?
     @State private var activeColorRole: MarkdownStyleRole?
 
@@ -1792,55 +1815,43 @@ struct MarkdownStyleSettingsView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 16) {
-                    Toggle("依次后错", isOn: $documentStyle.progressivelyIndentHeadings)
-                    HStack {
-                        Text("后错步长")
-                        Slider(value: $documentStyle.progressiveIndentStep, in: 5...50, step: 1)
-                        Text("\(Int(documentStyle.progressiveIndentStep)) pt").monospacedDigit()
-                    }
-                    .disabled(!documentStyle.progressivelyIndentHeadings)
-                    Text("开启后，H1–H6及正文依次后错；正文起始位置在H6后再错一级。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    Divider()
-
+            Form {
+                Section("显示") {
                     Toggle("沉浸编辑显示行号", isOn: $documentStyle.immersiveShowsLineNumbers)
                     ColorPicker("编号颜色", selection: $documentStyle.listMarkerColor, supportsOpacity: false)
-                    Divider()
-
-                    ForEach(MarkdownStyleRole.allCases) { role in
-                        MarkdownStyleRowView(
-                            role: role,
-                            style: Binding(
-                                get: { documentStyle.style(for: role) },
-                                set: { documentStyle.update($0, for: role) }
-                            ),
-                            fontOptions: fontOptions,
-                            paletteItems: paletteItems,
-                            onTapFont: {
-                                activeFontRole = role
-                            },
-                            onTapCustomColor: {
-                                activeColorRole = role
-                            }
-                        )
-                        Divider()
-                    }
-
-                    Button {
-                        onOpenQuickInput()
-                    } label: {
-                        Image(systemName: "bolt.circle")
-                    }
-                    .appGlassButtonStyle(.prominent)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .help("快捷输入设置")
+                    Button("快捷输入", systemImage: "bolt", action: onOpenQuickInput)
                 }
-                .padding(16)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                Section("沉浸编辑 · 层级排版") {
+                    Picker("层级", selection: $selectedLayout) {
+                        ForEach(MarkdownLevelLayout.titles.indices, id: \.self) { index in
+                            Text(MarkdownLevelLayout.titles[index]).tag(index)
+                        }
+                    }
+                    let layout = $documentStyle.immersiveLayouts[selectedLayout]
+                    layoutStepper("段前间隔", value: layout.before, in: 0...60)
+                    layoutStepper("段后间隔", value: layout.after, in: 0...60)
+                    layoutStepper("行距倍数", value: layout.lineHeight, in: 1...3, step: 0.05, decimals: 2)
+                    layoutStepper("缩进增加量", value: layout.indentStep, in: 0...50)
+                }
+                Section("字体与颜色") {
+                    ForEach(MarkdownStyleRole.allCases) { role in
+                        DisclosureGroup(role.rawValue) {
+                            MarkdownStyleRowView(
+                                role: role,
+                                style: Binding(
+                                    get: { documentStyle.style(for: role) },
+                                    set: { documentStyle.update($0, for: role) }
+                                ),
+                                fontOptions: fontOptions,
+                                paletteItems: paletteItems,
+                                onTapFont: { activeFontRole = role },
+                                onTapCustomColor: { activeColorRole = role }
+                            )
+                        }
+                    }
+                }
             }
+            .formStyle(.grouped)
             .navigationTitle("文档样式")
         }
         .sheet(item: $activeFontRole) { role in
@@ -1872,6 +1883,19 @@ struct MarkdownStyleSettingsView: View {
             )
         }
     }
+
+    private func layoutStepper(
+        _ title: String, value: Binding<Double>, in range: ClosedRange<Double>,
+        step: Double = 1, decimals: Int = 0
+    ) -> some View {
+        Stepper(value: value, in: range, step: step) {
+            LabeledContent(title) {
+                let number = value.wrappedValue.formatted(.number.precision(.fractionLength(decimals)))
+                Text(number + (decimals == 0 ? " pt" : " ×")).monospacedDigit()
+            }
+        }
+    }
+
 }
 
 // MARK: - 文档样式行 - v3 - 行内仅保留轻量操作并延迟打开字体选择器

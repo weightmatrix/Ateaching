@@ -430,6 +430,23 @@ const preview = ViewPlugin.fromClass(class {
         result.push(Decoration.line({class: name}).range(line.from))
       }
     }
+    const laidOut = new Set()
+    const layoutBlock = (from, to, level, visible) => {
+      const first = state.doc.lineAt(from).number
+      const last = state.doc.lineAt(Math.max(from, to - 1)).number
+      const start = Math.max(first, state.doc.lineAt(visible.from).number)
+      const end = Math.min(last, state.doc.lineAt(visible.to).number)
+      for (let number = start; number <= end; number++) {
+        const {from: position} = state.doc.line(number)
+        if (laidOut.has(position)) continue
+        laidOut.add(position)
+        const key = "--layout-" + level + "-"
+        const style = "--md-indent:var(" + key + "indent,0px);--md-height:var(" + key + "height,1.62)" +
+          (number === first ? ";--md-before:var(" + key + "before,0px)" : "") +
+          (number === last ? ";--md-after:var(" + key + "after,0px)" : "")
+        result.push(Decoration.line({class: "md-level-layout", attributes: {style}}).range(position))
+      }
+    }
     for (const visible of view.visibleRanges) syntaxTree(state).iterate({
       from: visible.from, to: visible.to,
       enter: node => {
@@ -437,9 +454,20 @@ const preview = ViewPlugin.fromClass(class {
         const level = headingLevel(name)
         if (level) {
           lineClass(from, "md-heading md-h" + level)
+          layoutBlock(from, state.doc.lineAt(from).to, level, visible)
           if (name.startsWith("Setext") && state.doc.lineAt(from).number !== state.doc.lineAt(to).number)
             lineClass(to, editing(from, to) ? "md-source-marker" : "md-setext-marker")
         }
+        if (name === "Paragraph" || name === "Task") {
+          let depth = 0
+          let quoted = false
+          for (let parent = node.node.parent; parent; parent = parent.parent) {
+            if (parent.name === "ListItem") depth++
+            if (parent.name === "Blockquote") quoted = true
+          }
+          if (!quoted) layoutBlock(from, to, 6 + Math.min(5, Math.max(1, depth)), visible)
+        }
+        if (name === "Blockquote") layoutBlock(from, to, 12, visible)
         if (name === "Blockquote" || name === "CodeBlock" || name === "FencedCode") {
           const first = state.doc.lineAt(Math.max(from, visible.from))
           const end = Math.min(to - 1, visible.to)
@@ -679,6 +707,7 @@ let editor
 let epoch = 0
 let lastScrollLine
 let menuSelection
+let geometry
 let inputRevision = 0
 let scrollFrame
 function scheduleScroll() {
@@ -886,8 +915,11 @@ window.immersive = {
   },
   style(properties, dark, lineNumbers = true) {
     document.documentElement.classList.toggle("hide-line-numbers", !lineNumbers)
-    editor?.requestMeasure()
     document.documentElement.classList.toggle("dark", dark)
+    const nextGeometry = JSON.stringify(Object.entries(properties).filter(([key]) =>
+      key.startsWith("--layout-") || key.endsWith("-size") || key.endsWith("-font")))
+    const anchor = editor && geometry !== nextGeometry ? editor.scrollSnapshot() : null
+    geometry = nextGeometry
     const css = document.documentElement.style
     for (let i = css.length - 1; i >= 0; i--) {
       const key = css.item(i)
@@ -895,6 +927,8 @@ window.immersive = {
     }
     for (const [key, value] of Object.entries(properties))
       document.documentElement.style.setProperty(key, value)
+    if (anchor) editor.dispatch({effects: anchor})
+    editor?.requestMeasure()
   },
   reveal(offset, start, end) {
     if (!editor) return

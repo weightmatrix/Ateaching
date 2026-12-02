@@ -103,6 +103,28 @@ import WebKit
                 """, contentWorld: .page)
                 guard lineNumbers as? Bool == true else { exit(19) }
                 print("PASS: toggle line numbers in place while keeping folding controls")
+                let layout = try await view.callAsyncJavaScript("""
+                const headings = Array.from({length:6}, (_,i) => '#'.repeat(i+1) + ' 标题' + (i+1));
+                const body = Array.from({length:5}, (_,i) => '  '.repeat(i) + '- 正文' + (i+1));
+                window.immersive.open([...headings.join('\\n\\n').split('\\n'), '', ...body, '', '> 注释'].join('\\n'), 14, 0);
+                const properties = {};
+                for (let level = 1; level <= 12; level++) {
+                  properties['--layout-' + level + '-before'] = level + 'px';
+                  properties['--layout-' + level + '-after'] = (level + 1) + 'px';
+                  properties['--layout-' + level + '-indent'] = (level * 2) + 'px';
+                  properties['--layout-' + level + '-height'] = '1.4';
+                }
+                window.immersive.style(properties, false);
+                const rows = [...document.querySelectorAll('.md-level-layout')];
+                return rows.length === 12 && rows.every((row,i) => {
+                  const css = getComputedStyle(row);
+                  return css.paddingBlockStart === (i+1) + 'px' && css.paddingBlockEnd === (i+2) + 'px' &&
+                    css.getPropertyValue('--md-indent').trim() === (2*(i+1)) + 'px' &&
+                    Math.abs(parseFloat(css.lineHeight) / parseFloat(css.fontSize) - 1.4) < .01;
+                });
+                """, contentWorld: .page)
+                guard layout as? Bool == true else { exit(20) }
+                print("PASS: all twelve layout levels receive paragraph spacing, line height and indent")
                 let repeated = String(repeating: "中文课件 **加粗** 与 $x^2$。\n", count: 20_000)
                 let stats = try await view.callAsyncJavaScript("""
                 const begin = performance.now();
