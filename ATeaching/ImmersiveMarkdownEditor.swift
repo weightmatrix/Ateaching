@@ -208,6 +208,9 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 let rgb = [marker.red, marker.green, marker.blue].map { Int((min(1, max(0, $0)) * 255).rounded()) }
                 properties["--list-marker-color"] = "rgb(\(rgb[0]), \(rgb[1]), \(rgb[2]))"
                 setStyle(parent.style.body, for: "body", properties: &properties)
+                for (index, role) in MarkdownStyleRole.bodyLevels.enumerated().dropFirst() {
+                    setStyle(parent.style.style(for: role), for: "body\(index + 1)", properties: &properties)
+                }
                 setStyle(parent.style.comment, for: "comment", properties: &properties)
                 for level in 1...6 {
                     setStyle(parent.style.headingStyle(level: level), for: "h\(level)", properties: &properties)

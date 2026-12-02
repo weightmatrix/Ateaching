@@ -315,8 +315,16 @@ enum MarkdownStyleRole: String, CaseIterable, Identifiable {
     case h4 = "H4"
     case h5 = "H5"
     case h6 = "H6"
-    case body = "正文"
+    case body = "正文 1"
+    case body2 = "正文 2"
+    case body3 = "正文 3"
+    case body4 = "正文 4"
+    case body5 = "正文 5"
     case comment = "注释"
+
+    static let headings: [Self] = [.h1, .h2, .h3, .h4, .h5, .h6]
+    static let bodyLevels: [Self] = [.body, .body2, .body3, .body4, .body5]
+    static let layoutRoles = headings + bodyLevels + [.comment]
 
     var id: String { rawValue }
 }
@@ -351,15 +359,13 @@ struct MarkdownLevelLayout: Codable, Hashable {
     var after: Double = 0
     var lineHeight: Double = 1.62
     var indentStep: Double = 0
-
-    static let titles = (1...6).map { "H\($0)" } + (1...5).map { "正文 \($0)" } + ["注释"]
 }
 
 struct MarkdownDocumentStyle: Hashable {
     var progressivelyIndentHeadings = false
     var progressiveIndentStep: Double = 24
     var immersiveShowsLineNumbers = true
-    var immersiveLayouts = Array(repeating: MarkdownLevelLayout(), count: 12)
+    var immersiveLayouts = Array(repeating: MarkdownLevelLayout(), count: MarkdownStyleRole.layoutRoles.count)
     var listMarkerColor = markdownHexColor(0xD9474B)
     var h1 = MarkdownRoleStyle(fontName: appleSystemMonospacedFontName, fontSize: 30, color: markdownHexColor(0x26619C), semanticColor: nil)
     var h2 = MarkdownRoleStyle(fontName: appleSystemMonospacedFontName, fontSize: 26, color: markdownHexColor(0x1C39BB), semanticColor: nil)
@@ -367,7 +373,14 @@ struct MarkdownDocumentStyle: Hashable {
     var h4 = MarkdownRoleStyle(fontName: appleSystemMonospacedFontName, fontSize: 20, color: markdownHexColor(0x702963), semanticColor: nil)
     var h5 = MarkdownRoleStyle(fontName: appleSystemMonospacedFontName, fontSize: 18, color: markdownHexColor(0xC41E3A), semanticColor: nil)
     var h6 = MarkdownRoleStyle(fontName: appleSystemMonospacedFontName, fontSize: 16, color: .primary, semanticColor: .adaptiveBlackWhite)
-    var body = MarkdownRoleStyle(fontName: appleSystemMonospacedFontName, fontSize: 15, color: .primary, semanticColor: .adaptiveBlackWhite)
+    private static let defaultBody = MarkdownRoleStyle(
+        fontName: appleSystemMonospacedFontName, fontSize: 15, color: .primary, semanticColor: .adaptiveBlackWhite
+    )
+    var body = Self.defaultBody
+    var body2 = Self.defaultBody
+    var body3 = Self.defaultBody
+    var body4 = Self.defaultBody
+    var body5 = Self.defaultBody
     var comment = MarkdownRoleStyle(fontName: appleSystemMonospacedFontName, fontSize: 14, color: .secondary, semanticColor: nil)
 
     mutating func update(_ style: MarkdownRoleStyle, for role: MarkdownStyleRole) {
@@ -379,6 +392,10 @@ struct MarkdownDocumentStyle: Hashable {
         case .h5: h5 = style
         case .h6: h6 = style
         case .body: body = style
+        case .body2: body2 = style
+        case .body3: body3 = style
+        case .body4: body4 = style
+        case .body5: body5 = style
         case .comment: comment = style
         }
     }
@@ -392,6 +409,10 @@ struct MarkdownDocumentStyle: Hashable {
         case .h5: h5
         case .h6: h6
         case .body: body
+        case .body2: body2
+        case .body3: body3
+        case .body4: body4
+        case .body5: body5
         case .comment: comment
         }
     }
@@ -530,6 +551,10 @@ struct MarkdownDocumentStyleRecord: Codable, Hashable {
     var h5: MarkdownRoleStyleRecord
     var h6: MarkdownRoleStyleRecord
     var body: MarkdownRoleStyleRecord
+    var body2: MarkdownRoleStyleRecord?
+    var body3: MarkdownRoleStyleRecord?
+    var body4: MarkdownRoleStyleRecord?
+    var body5: MarkdownRoleStyleRecord?
     var comment: MarkdownRoleStyleRecord
 
     init(style: MarkdownDocumentStyle) {
@@ -545,6 +570,10 @@ struct MarkdownDocumentStyleRecord: Codable, Hashable {
         h5 = MarkdownRoleStyleRecord(style: style.h5)
         h6 = MarkdownRoleStyleRecord(style: style.h6)
         body = MarkdownRoleStyleRecord(style: style.body)
+        body2 = MarkdownRoleStyleRecord(style: style.body2)
+        body3 = MarkdownRoleStyleRecord(style: style.body3)
+        body4 = MarkdownRoleStyleRecord(style: style.body4)
+        body5 = MarkdownRoleStyleRecord(style: style.body5)
         comment = MarkdownRoleStyleRecord(style: style.comment)
     }
 
@@ -571,6 +600,10 @@ struct MarkdownDocumentStyleRecord: Codable, Hashable {
         value.h5 = h5.style
         value.h6 = h6.style
         value.body = body.style
+        value.body2 = body2?.style ?? value.body
+        value.body3 = body3?.style ?? value.body
+        value.body4 = body4?.style ?? value.body
+        value.body5 = body5?.style ?? value.body
         value.comment = comment.style
         return value
     }
@@ -1802,70 +1835,93 @@ private struct MarkdownScaledPDFExportSheet: View {
     }
 }
 
-// MARK: - 文档样式设置页 - v4 - 使用延迟字体选择器避免首屏加载超大字体菜单
 struct MarkdownStyleSettingsView: View {
     @Binding var documentStyle: MarkdownDocumentStyle
     let fontOptions: [MarkdownFontOption]
     let onOpenQuickInput: () -> Void
-    @State private var selectedLayout = 0
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var expandedRole: MarkdownStyleRole?
     @State private var activeFontRole: MarkdownStyleRole?
     @State private var activeColorRole: MarkdownStyleRole?
 
     private let paletteItems = markdownPresetPalette()
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section("显示") {
-                    Toggle("沉浸编辑显示行号", isOn: $documentStyle.immersiveShowsLineNumbers)
-                    ColorPicker("编号颜色", selection: $documentStyle.listMarkerColor, supportsOpacity: false)
-                    Button("快捷输入", systemImage: "bolt", action: onOpenQuickInput)
-                }
-                Section("沉浸编辑 · 层级排版") {
-                    Picker("层级", selection: $selectedLayout) {
-                        ForEach(MarkdownLevelLayout.titles.indices, id: \.self) { index in
-                            Text(MarkdownLevelLayout.titles[index]).tag(index)
+        ScrollViewReader { scroll in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("显示与输入").font(.headline)
+                        VStack(spacing: 10) {
+                            LabeledContent("沉浸编辑显示行号") {
+                                Toggle("沉浸编辑显示行号", isOn: $documentStyle.immersiveShowsLineNumbers)
+                                    .toggleStyle(.switch)
+                                    .labelsHidden()
+                            }
+                            Divider()
+                            LabeledContent("编号颜色") {
+                                ColorPicker("编号颜色", selection: $documentStyle.listMarkerColor, supportsOpacity: false)
+                                    .labelsHidden()
+                            }
+                            Divider()
+                            Button(action: onOpenQuickInput) {
+                                HStack {
+                                    Label("快捷输入", systemImage: "bolt")
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
                         }
+                        .padding(14)
+                        .background(.quaternary.opacity(0.38), in: RoundedRectangle(cornerRadius: 18))
                     }
-                    let layout = $documentStyle.immersiveLayouts[selectedLayout]
-                    layoutStepper("段前间隔", value: layout.before, in: 0...60)
-                    layoutStepper("段后间隔", value: layout.after, in: 0...60)
-                    layoutStepper("行距倍数", value: layout.lineHeight, in: 1...3, step: 0.05, decimals: 2)
-                    layoutStepper("缩进增加量", value: layout.indentStep, in: 0...50)
-                }
-                Section("字体与颜色") {
-                    ForEach(MarkdownStyleRole.allCases) { role in
-                        DisclosureGroup(role.rawValue) {
-                            MarkdownStyleRowView(
-                                role: role,
-                                style: Binding(
-                                    get: { documentStyle.style(for: role) },
-                                    set: { documentStyle.update($0, for: role) }
-                                ),
-                                fontOptions: fontOptions,
-                                paletteItems: paletteItems,
-                                onTapFont: { activeFontRole = role },
-                                onTapCustomColor: { activeColorRole = role }
-                            )
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("分级样式").font(.headline)
+                        VStack(spacing: 0) {
+                            ForEach(Array(MarkdownStyleRole.layoutRoles.enumerated()), id: \.element) { index, role in
+                                if index > 0 { Divider().padding(.horizontal, 14) }
+                                roleRow(role, layout: $documentStyle.immersiveLayouts[index])
+                                    .id(role)
+                            }
                         }
+                        .background(.quaternary.opacity(0.38), in: RoundedRectangle(cornerRadius: 18))
                     }
+                }
+                .frame(maxWidth: 660)
+                .padding(20)
+                .frame(maxWidth: .infinity)
+            }
+            .onChange(of: expandedRole) { _, role in
+                guard let role else { return }
+                withAnimation(reduceMotion ? nil : .smooth(duration: 0.22)) {
+                    scroll.scrollTo(role, anchor: .top)
                 }
             }
-            .formStyle(.grouped)
-            .navigationTitle("文档样式")
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            HStack {
+                Text("文档样式").font(.title2.weight(.semibold))
+                Spacer()
+                Button("完成") { dismiss() }
+                    .appGlassButtonStyle(.prominent)
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 10)
+            .floatingLightGlass(in: RoundedRectangle(cornerRadius: 22))
+            .padding(.horizontal, 14)
+            .padding(.top, 8)
         }
         .sheet(item: $activeFontRole) { role in
             MarkdownFontSelectorView(
                 title: "\(role.rawValue) 字体",
                 fontOptions: fontOptions,
-                selectedFontName: Binding(
-                    get: { documentStyle.style(for: role).fontName },
-                    set: { newFont in
-                        var current = documentStyle.style(for: role)
-                        current.fontName = newFont
-                        documentStyle.update(current, for: role)
-                    }
-                )
+                selectedFontName: styleBinding(for: role).fontName
             )
         }
         .sheet(item: $activeColorRole) { role in
@@ -1884,115 +1940,203 @@ struct MarkdownStyleSettingsView: View {
         }
     }
 
-    private func layoutStepper(
-        _ title: String, value: Binding<Double>, in range: ClosedRange<Double>,
-        step: Double = 1, decimals: Int = 0
-    ) -> some View {
-        Stepper(value: value, in: range, step: step) {
-            LabeledContent(title) {
-                let number = value.wrappedValue.formatted(.number.precision(.fractionLength(decimals)))
-                Text(number + (decimals == 0 ? " pt" : " ×")).monospacedDigit()
+    private func styleBinding(for role: MarkdownStyleRole) -> Binding<MarkdownRoleStyle> {
+        Binding(
+            get: { documentStyle.style(for: role) },
+            set: { documentStyle.update($0, for: role) }
+        )
+    }
+
+    private func roleRow(_ role: MarkdownStyleRole, layout: Binding<MarkdownLevelLayout>) -> some View {
+        let style = documentStyle.style(for: role)
+        let expanded = expandedRole == role
+        let fontName = fontOptions.first { $0.postScriptName == style.fontName }?.displayName
+            ?? markdownLocalizedFontDisplayName(postScriptName: style.fontName)
+
+        return VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(reduceMotion ? nil : .smooth(duration: 0.22)) {
+                    expandedRole = expanded ? nil : role
+                }
+            } label: {
+                HStack(spacing: 12) {
+                    Text("Aa")
+                        .font(style.fontName == appleSystemMonospacedFontName
+                              ? .system(size: 17, design: .monospaced)
+                              : .custom(style.fontName, fixedSize: 17))
+                        .foregroundStyle(style.renderedColor)
+                        .frame(width: 40, height: 36)
+                        .background(.background.opacity(0.55), in: RoundedRectangle(cornerRadius: 10))
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(role.rawValue).font(.body.weight(.semibold))
+                        Text("\(fontName) · \(style.fontSize.formatted(.number.precision(.fractionLength(0...2)))) pt")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(expanded ? "已展开" : "已折叠")
+
+            if expanded {
+                MarkdownStyleRowView(
+                    style: styleBinding(for: role), layout: layout,
+                    fontName: fontName, paletteItems: paletteItems,
+                    onTapFont: { activeFontRole = role },
+                    onTapCustomColor: { activeColorRole = role }
+                )
+                .padding(.horizontal, 14)
+                .padding(.bottom, 14)
             }
         }
     }
-
 }
 
-// MARK: - 文档样式行 - v3 - 行内仅保留轻量操作并延迟打开字体选择器
-struct MarkdownStyleRowView: View {
-    let role: MarkdownStyleRole
+private struct MarkdownStyleRowView: View {
     @Binding var style: MarkdownRoleStyle
-    let fontOptions: [MarkdownFontOption]
+    @Binding var layout: MarkdownLevelLayout
+    let fontName: String
     let paletteItems: [MarkdownPaletteItem]
     let onTapFont: () -> Void
     let onTapCustomColor: () -> Void
 
-    private var selectedFontDisplayName: String {
-        if let matched = fontOptions.first(where: { $0.postScriptName == style.fontName }) {
-            return matched.displayName
-        }
-        return markdownLocalizedFontDisplayName(postScriptName: style.fontName)
-    }
+    private let pointPresets: [Double] = [0, 2, 4, 6, 8, 12, 16, 20, 24, 32, 40, 50, 60]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(style.renderedColor)
-                    .frame(width: 10, height: 10)
-                    .overlay(
-                        Circle().stroke(Color.white.opacity(0.55), lineWidth: 1)
-                    )
-                Text(role.rawValue)
-                    .font(.headline)
-            }
-
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 12) {
-                    fontPickerButton
-                    sizeStepper
-                }
-                VStack(alignment: .leading, spacing: 10) {
-                    fontPickerButton
-                    sizeStepper
-                }
-            }
-
-            HStack(spacing: 8) {
-                ForEach(paletteItems) { palette in
-                    let isSelected = palette.semanticColor == .adaptiveBlackWhite
-                        ? style.semanticColor == .adaptiveBlackWhite
-                        : style.semanticColor == nil && markdownWebColorHex(style.color) == markdownWebColorHex(palette.color)
-                    Button {
-                        style.color = palette.color
-                        style.semanticColor = palette.semanticColor
-                    } label: {
-                        Circle()
-                            .fill(palette.color)
-                            .frame(width: 18, height: 18)
-                            .overlay(
-                                Circle().stroke(Color.white.opacity(0.6), lineWidth: 1)
-                            )
-                            .overlay(
-                                Group {
-                                    if isSelected {
-                                        Image(systemName: "checkmark")
-                                            .font(.system(size: 9, weight: .bold))
-                                            .foregroundStyle(.white)
-                                    }
-                                }
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .help(palette.title)
-                }
-
-                Button(action: onTapCustomColor) {
-                    Image(systemName: "paintpalette")
+        VStack(alignment: .leading, spacing: 12) {
+            LabeledContent("字体") {
+                Button(action: onTapFont) {
+                    Label(fontName, systemImage: "chevron.up.chevron.down")
+                        .lineLimit(1)
                 }
                 .appGlassButtonStyle()
+            }
+
+            HStack(spacing: 12) {
+                Text("颜色").font(.subheadline)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 26, maximum: 34), spacing: 2)], spacing: 4) {
+                    ForEach(paletteItems) { palette in
+                        let selected = palette.semanticColor == .adaptiveBlackWhite
+                            ? style.semanticColor == .adaptiveBlackWhite
+                            : style.semanticColor == nil && markdownWebColorHex(style.color) == markdownWebColorHex(palette.color)
+                        Button {
+                            style.color = palette.color
+                            style.semanticColor = palette.semanticColor
+                        } label: {
+                            Circle()
+                                .fill(palette.color)
+                                .frame(width: 16, height: 16)
+                                .padding(4)
+                                .overlay {
+                                    Circle().strokeBorder(selected ? Color.accentColor : .clear, lineWidth: 2)
+                                }
+                                .frame(minWidth: 26, minHeight: 30)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(palette.title)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                        .help(palette.title)
+                    }
+                }
+                Button(action: onTapCustomColor) {
+                    Image(systemName: "eyedropper")
+                }
+                .appGlassButtonStyle()
+                .accessibilityLabel("自选颜色")
                 .help("自选颜色")
             }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
 
-    private var fontPickerButton: some View {
-        Button(action: onTapFont) {
-            HStack(spacing: 6) {
-                Text(selectedFontDisplayName)
-                    .lineLimit(1)
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.caption2)
+            Divider()
+
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 128), spacing: 10)], alignment: .leading, spacing: 12) {
+                MarkdownStyleNumberField(title: "字号", unit: "pt", value: $style.fontSize, range: 10...56,
+                                         presets: [10, 12, 14, 15, 16, 18, 20, 22, 24, 28, 32, 40, 56])
+                MarkdownStyleNumberField(title: "段前", unit: "pt", value: $layout.before, range: 0...60,
+                                         presets: pointPresets)
+                MarkdownStyleNumberField(title: "段后", unit: "pt", value: $layout.after, range: 0...60,
+                                         presets: pointPresets)
+                MarkdownStyleNumberField(title: "行距", unit: "×", value: $layout.lineHeight, range: 1...3,
+                                         presets: [1, 1.15, 1.25, 1.5, 1.62, 1.75, 2, 2.5, 3])
+                MarkdownStyleNumberField(title: "缩进增加量", unit: "pt", value: $layout.indentStep, range: 0...50,
+                                         presets: pointPresets.filter { $0 <= 50 })
             }
-            .frame(maxWidth: 260, alignment: .leading)
         }
-        .buttonStyle(.bordered)
+        .padding(12)
+        .background(.background.opacity(0.55), in: RoundedRectangle(cornerRadius: 14))
+    }
+}
+
+private struct MarkdownStyleNumberField: View {
+    let title: String
+    let unit: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let presets: [Double]
+    @State private var draft = ""
+    @FocusState private var focused: Bool
+    private let format = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(0...2))
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            HStack(spacing: 5) {
+                TextField(title, text: $draft)
+                    .labelsHidden()
+                    .accessibilityLabel(title)
+                    .textFieldStyle(.plain)
+                    .multilineTextAlignment(.trailing)
+                    .monospacedDigit()
+                    .focused($focused)
+                    .onSubmit { commit() }
+                Text(unit).font(.caption).foregroundStyle(.secondary)
+                Menu {
+                    ForEach(presets, id: \.self) { preset in
+                        Button(preset.formatted(format)) {
+                            draft = preset.formatted(format)
+                            value = preset
+                            focused = false
+                        }
+                    }
+                } label: {
+                    Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .accessibilityLabel("\(title)预设")
+            }
+            .padding(.horizontal, 8)
+            .frame(minHeight: 32)
+            .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 9))
+        }
+        .onAppear { draft = value.formatted(format) }
+        .onChange(of: value) { _, newValue in
+            if !focused { draft = newValue.formatted(format) }
+        }
+        .onChange(of: focused) { _, isFocused in
+            if !isFocused { commit() }
+        }
+        .onDisappear {
+            if focused { commit() }
+        }
     }
 
-    private var sizeStepper: some View {
-        Stepper("大小 \(Int(style.fontSize))", value: $style.fontSize, in: 10...56)
-            .frame(maxWidth: 180, alignment: .leading)
+    private func commit() {
+        if let number = try? format.parseStrategy.parse(draft), number.isFinite {
+            value = min(range.upperBound, max(range.lowerBound, number))
+        }
+        draft = value.formatted(format)
     }
 }
 

@@ -115,17 +115,30 @@ import WebKit
                   properties['--layout-' + level + '-indent'] = (level * 2) + 'px';
                   properties['--layout-' + level + '-height'] = '1.4';
                 }
+                properties['--body-size'] = '17px';
+                properties['--body-color'] = 'rgb(31,41,51)';
+                for (let level = 2; level <= 5; level++) {
+                  properties['--body' + level + '-font'] = level % 2 ? 'serif' : 'monospace';
+                  properties['--body' + level + '-size'] = (20 + level) + 'px';
+                  if (level !== 5) properties['--body' + level + '-color'] = 'rgb(' + (30 + level) + ',41,51)';
+                }
                 window.immersive.style(properties, false);
                 const rows = [...document.querySelectorAll('.md-level-layout')];
                 return rows.length === 12 && rows.every((row,i) => {
                   const css = getComputedStyle(row);
-                  return css.paddingBlockStart === (i+1) + 'px' && css.paddingBlockEnd === (i+2) + 'px' &&
+                  const bodyLevel = i - 5;
+                  const typographyMatches = bodyLevel < 1 || bodyLevel > 5 ||
+                    (css.fontSize === (bodyLevel === 1 ? 17 : 20 + bodyLevel) + 'px' &&
+                     css.color === (bodyLevel === 5 ? 'rgb(34, 34, 34)' : 'rgb(' + (30 + bodyLevel) + ', 41, 51)') &&
+                     (bodyLevel === 1 || css.fontFamily === (bodyLevel % 2 ? 'serif' : 'monospace')));
+                  return typographyMatches && css.paddingBlockStart === (i+1) + 'px' &&
+                    css.paddingBlockEnd === (i+2) + 'px' &&
                     css.getPropertyValue('--md-indent').trim() === (2*(i+1)) + 'px' &&
                     Math.abs(parseFloat(css.lineHeight) / parseFloat(css.fontSize) - 1.4) < .01;
                 });
                 """, contentWorld: .page)
                 guard layout as? Bool == true else { exit(20) }
-                print("PASS: all twelve layout levels receive paragraph spacing, line height and indent")
+                print("PASS: twelve layouts and independent typography for all five body levels")
                 let repeated = String(repeating: "中文课件 **加粗** 与 $x^2$。\n", count: 20_000)
                 let stats = try await view.callAsyncJavaScript("""
                 const begin = performance.now();

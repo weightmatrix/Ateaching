@@ -444,7 +444,10 @@ const preview = ViewPlugin.fromClass(class {
         const style = "--md-indent:var(" + key + "indent,0px);--md-height:var(" + key + "height,1.62)" +
           (number === first ? ";--md-before:var(" + key + "before,0px)" : "") +
           (number === last ? ";--md-after:var(" + key + "after,0px)" : "")
-        result.push(Decoration.line({class: "md-level-layout", attributes: {style}}).range(position))
+        const bodyLevel = level - 6
+        const className = bodyLevel >= 2 && bodyLevel <= 5
+          ? "md-level-layout md-body-" + bodyLevel : "md-level-layout"
+        result.push(Decoration.line({class: className, attributes: {style}}).range(position))
       }
     }
     for (const visible of view.visibleRanges) syntaxTree(state).iterate({
