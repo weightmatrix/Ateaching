@@ -13,6 +13,11 @@ body { background: var(--paper); color: var(--ink); }
 }
 .cm-editor.cm-focused { outline: none; }
 .cm-editor .cm-gutters { background: var(--paper); color: var(--muted); border-color: var(--line); }
+.cm-editor :is(.cm-lineNumbers, .cm-foldGutter) .cm-gutterElement {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
 .cm-editor .cm-activeLine, .cm-editor .cm-activeLineGutter { background: transparent; }
 .cm-editor .cm-selectionLayer { z-index: 1 !important; pointer-events: none; }
 .cm-editor .cm-selectionBackground { background: #3978cf56 !important; }

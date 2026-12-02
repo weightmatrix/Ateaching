@@ -1,3 +1,7 @@
+## 普通 Markdown 行号与折叠箭头居中（1.2612030725 / 1074）
+
+普通 Markdown 的沉浸编辑中，CodeMirror 行号与折叠栏按各自行块高度垂直居中，沿用行块测量和折叠事件处理。
+
 ## 工程迁移与应用标识调整（1.2612021540 / 1073）
 
 源码移至 `~/Downloads/李知本软件库/李知本·授课`，工程为 `李知本·授课.xcodeproj`，共享方案仍为 `ATeaching`。产品名为「李知本·授课」，应用标识改为 `Han.lizhiben-shouke`，iCloud 文档容器仍为 `iCloud.Han.ATeaching`。macOS 妙言编辑内核为默认关闭的实验分支，仅在开启 `Markdown.miaoyanCore` 且无需双栏联动时启用。
