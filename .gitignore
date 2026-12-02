@@ -10,7 +10,7 @@ iCloud重复Swift备份/
 *.xcresult
 
 # Misplaced compiler index cache; never source.
-/ATeaching.xcodeproj/-Xcc/
+/李知本·授课.xcodeproj/-Xcc/
 
 # Markdown126 experimental dependencies
 Experiments/Markdown126/node_modules/

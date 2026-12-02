@@ -1,3 +1,7 @@
+## 工程迁移与应用标识调整（1.2612021540 / 1073）
+
+源码移至 `~/Downloads/李知本软件库/李知本·授课`，工程为 `李知本·授课.xcodeproj`，共享方案仍为 `ATeaching`。产品名为「李知本·授课」，应用标识改为 `Han.lizhiben-shouke`，iCloud 文档容器仍为 `iCloud.Han.ATeaching`。macOS 妙言编辑内核为默认关闭的实验分支，仅在开启 `Markdown.miaoyanCore` 且无需双栏联动时启用。
+
 ## 沉浸编辑空列表光标（1.2612021447 / 1072）
 
 空列表项预先应用该级排版。编辑态列表标记为尾随空白保留独立宽度，避免组字内容改变起点。
@@ -933,7 +937,7 @@ Ateaching开发记录.MD
 /Users/Witten/Downloads/Temp/SoftWare/XcodeTemp/ATeaching
 ```
 
-- 图形界面构建位置由共享设置 `ATeaching.xcodeproj/project.xcworkspace/xcshareddata/WorkspaceSettings.xcsettings` 指定，指向该暂存目录。
+- 图形界面构建位置由共享设置 `李知本·授课.xcodeproj/project.xcworkspace/xcshareddata/WorkspaceSettings.xcsettings` 指定，指向该暂存目录。
 - 命令行构建固定通过 `Scripts/build.sh` 执行，内部统一加 `-derivedDataPath` 指向同一目录；`clean` 子命令可清空该 App 的暂存目录。
 - 项目目录内（含 `Vendor/SwiftMath` 包目录）不应出现任何 `build` 目录；源码树中的临时构建产物一律直接删除。
 - 注意：不要用 pbxproj 工程级 `SYMROOT` 收拢输出，它会触发 legacy build locations 导致 Swift 包依赖无法解析。

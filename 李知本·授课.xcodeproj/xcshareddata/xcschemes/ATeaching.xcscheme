@@ -18,7 +18,7 @@
                BlueprintIdentifier = "88C3760E2F95267100093CC3"
                BuildableName = "&#x674e;&#x77e5;&#x672c;&#xb7;&#x6388;&#x8bfe;.app"
                BlueprintName = "ATeaching"
-               ReferencedContainer = "container:ATeaching.xcodeproj">
+               ReferencedContainer = "container:李知本·授课.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
       </BuildActionEntries>
@@ -48,7 +48,7 @@
             BlueprintIdentifier = "88C3760E2F95267100093CC3"
             BuildableName = "&#x674e;&#x77e5;&#x672c;&#xb7;&#x6388;&#x8bfe;.app"
             BlueprintName = "ATeaching"
-            ReferencedContainer = "container:ATeaching.xcodeproj">
+            ReferencedContainer = "container:李知本·授课.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </LaunchAction>
@@ -65,7 +65,7 @@
             BlueprintIdentifier = "88C3760E2F95267100093CC3"
             BuildableName = "&#x674e;&#x77e5;&#x672c;&#xb7;&#x6388;&#x8bfe;.app"
             BlueprintName = "ATeaching"
-            ReferencedContainer = "container:ATeaching.xcodeproj">
+            ReferencedContainer = "container:李知本·授课.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </ProfileAction>

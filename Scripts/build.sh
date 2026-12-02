@@ -26,7 +26,7 @@ fi
 
 echo "构建位置: $DERIVED_DATA"
 xcodebuild build \
-    -project ATeaching.xcodeproj \
+    -project "李知本·授课.xcodeproj" \
     -scheme ATeaching \
     -configuration Debug \
     -destination "$DESTINATION" \

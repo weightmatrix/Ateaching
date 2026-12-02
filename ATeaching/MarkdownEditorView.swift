@@ -2688,19 +2688,26 @@ struct MarkdownTextKit2PlainModeView: View {
 
     var body: some View {
         #if os(macOS)
-        MarkdownTextKit2PlainTextEditor(
-            source: $markdownSource,
-            targetUTF16Offset: $targetUTF16Offset,
-            workingDirectoryURL: workingDirectoryURL,
-            documentStyle: documentStyle,
-            quickInputSettings: quickInputSettings,
-            searchQuery: searchQuery,
-            activeSearchRange: activeSearchRange,
-            scrollSyncBridge: viewportBridge,
-            commitBridge: commitBridge
-        )
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(8)
+        if UserDefaults.standard.bool(forKey: "Markdown.miaoyanCore"),
+           viewportBridge?.syncsPanes != true {
+            MiaoYanNativeMarkdownEditor(source: $markdownSource, targetUTF16Offset: $targetUTF16Offset,
+                                        style: documentStyle, commitBridge: commitBridge)
+                .padding(8)
+        } else {
+            MarkdownTextKit2PlainTextEditor(
+                source: $markdownSource,
+                targetUTF16Offset: $targetUTF16Offset,
+                workingDirectoryURL: workingDirectoryURL,
+                documentStyle: documentStyle,
+                quickInputSettings: quickInputSettings,
+                searchQuery: searchQuery,
+                activeSearchRange: activeSearchRange,
+                scrollSyncBridge: viewportBridge,
+                commitBridge: commitBridge
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(8)
+        }
         #else
         MarkdownIOSStyledTextEditor(
             text: $markdownSource.text,
@@ -2931,7 +2938,7 @@ private func parseHeadingLine(_ line: String) -> (level: Int, title: String)? {
     return title.isEmpty ? nil : (level, title)
 }
 
-private func parseCommentLine(_ line: String) -> String? {
+func parseCommentLine(_ line: String) -> String? {
     let trimmed = line.trimmingCharacters(in: .whitespaces)
     guard trimmed.hasPrefix(">") else { return nil }
     return String(trimmed.dropFirst()).trimmingCharacters(in: .whitespaces)
@@ -2946,14 +2953,14 @@ private func applyRoleStyle(_ style: MarkdownRoleStyle, to text: NSMutableAttrib
     ], range: range)
 }
 
-private func markdownResolvedFont(name: String, size: Double) -> NSFont {
+func markdownResolvedFont(name: String, size: Double) -> NSFont {
     if name == appleSystemMonospacedFontName {
         return NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
     }
     return NSFont(name: name, size: size) ?? NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
 }
 
-private func parseHeadingLevelForStyling(in line: String) -> Int? {
+func parseHeadingLevelForStyling(in line: String) -> Int? {
     var level = 0
     for char in line {
         if char == "#" {
@@ -2999,7 +3006,7 @@ private func markdownHangingPrefix(in line: String) -> String? {
     markdownSourceHangingPrefix(in: line)
 }
 
-private func markdownHeadingIndent(in line: String, enabled: Bool, step: Double = 24) -> CGFloat {
+func markdownHeadingIndent(in line: String, enabled: Bool, step: Double = 24) -> CGFloat {
     guard enabled else { return 0 }
     let level = parseHeadingLevelForStyling(in: line) ?? 7
     return CGFloat(max(0, level - 1)) * CGFloat(step)
@@ -3013,7 +3020,7 @@ private func markdownHangingParagraphStyle(prefix: String, font: NSFont, baseInd
     return paragraph
 }
 
-private func markdownHangingParagraphStyle(for line: String, font: NSFont, baseIndent: CGFloat = 0) -> NSParagraphStyle? {
+func markdownHangingParagraphStyle(for line: String, font: NSFont, baseIndent: CGFloat = 0) -> NSParagraphStyle? {
     if let prefix = markdownHangingPrefix(in: line) {
         return markdownHangingParagraphStyle(prefix: prefix, font: font, baseIndent: baseIndent)
     }
