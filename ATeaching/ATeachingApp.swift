@@ -2,9 +2,10 @@ import SwiftUI
 import AppIntents
 #if os(macOS)
 import AppKit
+import Carbon
 #endif
 
-// MARK: - 应用入口 - v4 - 启动主窗口并在退出前统一关闭子窗口
+// MARK: - 应用入口
 @main
 struct ATeachingApp: App {
     #if os(macOS)
@@ -12,6 +13,7 @@ struct ATeachingApp: App {
     #endif
 
     var body: some Scene {
+        #if !os(macOS)
         WindowGroup(AppDisplayTitle.defaultMainWindowTitle, id: ATeachingWindowID.main) {
             ATeachingRootWindowView()
                 .environment(\.font, .system(size: 14, weight: .regular))
@@ -19,25 +21,9 @@ struct ATeachingApp: App {
                 .task {
                     await ATeachingLaunchBootstrapper.bootstrapIfNeeded()
                 }
-                .onOpenURL { url in
-                    guard url.scheme == "zhiben-teaching", url.host == "sync-students" else { return }
-                    NotificationCenter.default.post(name: .teachingScheduleConnectionChanged, object: nil)
-                }
-                #if os(macOS)
-                .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
-                    closeChildWindowsBeforeTerminate()
-                }
-                #endif
+                .onOpenURL(perform: handleTeachingURL)
         }
-        #if os(macOS)
-        .defaultLaunchBehavior(.suppressed)
-        .restorationBehavior(.disabled)
-        .commands {
-            CommandGroup(replacing: .systemServices) { }
-        }
-        #endif
-
-        #if os(macOS)
+        #else
         Settings {
             NavigationStack {
                 AppSettingsView()
@@ -47,18 +33,8 @@ struct ATeachingApp: App {
             .frame(minWidth: 640, minHeight: 560)
         }
         .defaultSize(width: 900, height: 720)
-
-        WindowGroup(id: ATeachingExternalMarkdownWindowID.markdownEditor, for: String.self) { $filePath in
-            if let filePath {
-                MarkdownEditorView(fileURL: URL(fileURLWithPath: filePath))
-                    .environment(\.font, .system(size: 14, weight: .regular))
-                .modifier(TeachingSkinAppearance())
-            } else {
-                Text("未选择Markdown文件")
-            }
-        }
-        .defaultSize(width: 1080, height: 760)
-        .restorationBehavior(.disabled)
+        .defaultLaunchBehavior(.suppressed)
+        .handlesExternalEvents(matching: [])
 
         WindowGroup(id: "nodemarkdown-editor", for: String.self) { $filePath in
             if let filePath {
@@ -71,6 +47,11 @@ struct ATeachingApp: App {
         }
         .defaultSize(width: 1080, height: 760)
         .restorationBehavior(.disabled)
+        .defaultLaunchBehavior(.suppressed)
+        .handlesExternalEvents(matching: [])
+        .commands {
+            CommandGroup(replacing: .systemServices) { }
+        }
 
         WindowGroup(id: "teaching-course-page", for: String.self) { $studentID in
             if let studentID {
@@ -83,26 +64,20 @@ struct ATeachingApp: App {
         }
         .defaultSize(width: 980, height: 720)
         .restorationBehavior(.disabled)
+        .defaultLaunchBehavior(.suppressed)
+        .handlesExternalEvents(matching: [])
         #endif
     }
+}
 
-    #if os(macOS)
-    private func closeChildWindowsBeforeTerminate() {
-        for window in NSApplication.shared.windows {
-            if window.title.hasPrefix("📝·Markdown") {
-                window.close()
-            }
-        }
-    }
-    #endif
+@MainActor
+private func handleTeachingURL(_ url: URL) {
+    guard url.scheme == "zhiben-teaching", url.host == "sync-students" else { return }
+    NotificationCenter.default.post(name: .teachingScheduleConnectionChanged, object: nil)
 }
 
 private enum ATeachingWindowID {
     static let main = "main-window"
-}
-
-enum ATeachingExternalMarkdownWindowID {
-    static let markdownEditor = "markdown-editor"
 }
 
 private struct ATeachingRootWindowView: View {
@@ -146,83 +121,10 @@ private enum ATeachingLaunchBootstrapper {
 
 #if os(macOS)
 @MainActor
-private enum ATeachingExternalMarkdownOpenRouter {
-    static let didReceiveMarkdownFilesNotification = Notification.Name("ATeachingExternalMarkdownOpenRouter.didReceiveMarkdownFiles")
-    private(set) static var hasReceivedExternalMarkdownOpen = false
-
-    static func enqueue(_ urls: [URL], forwarded: Bool = false) {
-        let filePaths = urls
-            .filter(isMarkdownFile(_:))
-            .map(\.path)
-        guard !filePaths.isEmpty else { return }
-        if !forwarded, let peer = NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "Han.ATeaching")
-            .filter({ $0.processIdentifier != ProcessInfo.processInfo.processIdentifier && !$0.isTerminated
-                && ($0.launchDate ?? .distantFuture) < (NSRunningApplication.current.launchDate ?? .distantPast) })
-            .min(by: { ($0.launchDate ?? .distantFuture) < ($1.launchDate ?? .distantFuture) }) {
-            guard let applicationURL = peer.bundleURL else { return }
-            let configuration = NSWorkspace.OpenConfiguration()
-            configuration.createsNewApplicationInstance = false
-            configuration.activates = true
-            NSWorkspace.shared.open(urls.filter(isMarkdownFile(_:)), withApplicationAt: applicationURL,
-                                    configuration: configuration) { _, error in
-                Task { @MainActor in
-                    if let error {
-                        TeachingDebugLogStore.append("MD转交失败：\(error.localizedDescription)", category: "Markdown.Open", force: true)
-                        let alert = NSAlert()
-                        alert.messageText = "无法向已运行的授课打开文件"
-                        alert.informativeText = error.localizedDescription
-                        alert.runModal()
-                    } else {
-                        NSApp.terminate(nil)
-                    }
-                }
-            }
-            return
-        }
-        hasReceivedExternalMarkdownOpen = true
-        for path in filePaths {
-            ExternalMarkdownWindowPresenter.presentSingleMarkdownWindow(fileURL: URL(fileURLWithPath: path))
-        }
-        NotificationCenter.default.post(name: didReceiveMarkdownFilesNotification, object: nil)
-    }
-
-    static func isMarkdownFile(_ url: URL) -> Bool {
-        let ext = url.pathExtension.lowercased()
-        return ext == "md" || ext == "markdown"
-    }
-}
-
-@MainActor
 private final class ATeachingMacApplicationDelegate: NSObject, NSApplicationDelegate {
     #if DEBUG
     private var screenCastListenerProbe: ScreenCastService?
     #endif
-
-    private var forwardedSecurityScopedURLs: [URL] = []
-
-    func applicationWillFinishLaunching(_ notification: Notification) {
-        DistributedNotificationCenter.default().addObserver(
-            self, selector: #selector(receiveForwardedMarkdown(_:)),
-            name: Notification.Name("Han.ATeaching.openMarkdownInExistingInstance"),
-            object: nil
-        )
-    }
-
-    @objc private func receiveForwardedMarkdown(_ notification: Notification) {
-        guard let payload = notification.object as? String,
-              payload.hasPrefix(String(ProcessInfo.processInfo.processIdentifier) + ":"),
-              let separator = payload.firstIndex(of: ":"),
-              let data = Data(base64Encoded: String(payload[payload.index(after: separator)...])),
-              let bookmarks = try? JSONDecoder().decode([Data].self, from: data) else { return }
-        let urls = bookmarks.compactMap { bookmark -> URL? in
-            var stale = false
-            guard let url = try? URL(resolvingBookmarkData: bookmark, options: .withSecurityScope,
-                                     relativeTo: nil, bookmarkDataIsStale: &stale) else { return nil }
-            if url.startAccessingSecurityScopedResource() { forwardedSecurityScopedURLs.append(url) }
-            return url
-        }
-        ATeachingExternalMarkdownOpenRouter.enqueue(urls, forwarded: true)
-    }
 
     private var inputDiagnosticMonitor: Any?
     private var inputDiagnosticLastSample: TimeInterval = 0
@@ -241,6 +143,21 @@ private final class ATeachingMacApplicationDelegate: NSObject, NSApplicationDele
         }
     }
 
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        #if DEBUG
+        guard !ProcessInfo.processInfo.arguments.contains("--screen-cast-listener-probe") else { return }
+        #endif
+        // AppKit sends this event for a direct launch. File launches arrive through application(_:open:).
+        NSAppleEventManager.shared().setEventHandler(
+            self, andSelector: #selector(openApplication(_:reply:)),
+            forEventClass: AEEventClass(kCoreEventClass), andEventID: AEEventID(kAEOpenApplication)
+        )
+    }
+
+    @objc private func openApplication(_ event: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
+        ATeachingMacMainWindowPresenter.ensureMainWindowVisible()
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         installInputDiagnostics()
         #if DEBUG
@@ -251,7 +168,6 @@ private final class ATeachingMacApplicationDelegate: NSObject, NSApplicationDele
         #endif
         TeachingAppearanceIcon.shared.start()
         Task { await ATeachingLaunchBootstrapper.bootstrapIfNeeded() }
-        ATeachingMacLaunchMainWindowGate.scheduleAutomaticOpenIfNeeded()
     }
 
     #if DEBUG
@@ -275,20 +191,40 @@ private final class ATeachingMacApplicationDelegate: NSObject, NSApplicationDele
     #endif
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        ATeachingExternalMarkdownOpenRouter.enqueue(urls)
+        for url in urls {
+            if !openMarkdown(url) {
+                handleTeachingURL(url)
+            }
+        }
     }
 
     func application(_ sender: NSApplication, openFile filename: String) -> Bool {
-        let url = URL(fileURLWithPath: filename)
-        guard ATeachingExternalMarkdownOpenRouter.isMarkdownFile(url) else { return false }
-        ATeachingExternalMarkdownOpenRouter.enqueue([url])
+        openMarkdown(URL(fileURLWithPath: filename))
+    }
+
+    private func openMarkdown(_ url: URL) -> Bool {
+        guard url.isFileURL, ["md", "markdown"].contains(url.pathExtension.lowercased()) else { return false }
+        ExternalMarkdownWindowPresenter.presentSingleMarkdownWindow(fileURL: url)
+        return true
+    }
+
+    func applicationOpenUntitledFile(_ sender: NSApplication) -> Bool {
+        ATeachingMacMainWindowPresenter.ensureMainWindowVisible()
         return true
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        guard !flag else { return true }
-        ATeachingMacMainWindowPresenter.ensureMainWindowVisible()
+        guard flag else {
+            ATeachingMacMainWindowPresenter.ensureMainWindowVisible()
+            return false
+        }
         return true
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        for window in NSApp.windows where window.title.hasPrefix("📝·Markdown") {
+            window.close()
+        }
     }
 
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
@@ -309,69 +245,12 @@ private final class ATeachingMacApplicationDelegate: NSObject, NSApplicationDele
 }
 
 @MainActor
-private enum ATeachingMacLaunchMainWindowGate {
-    private static var pendingAutomaticOpen: DispatchWorkItem?
-    private static var didSuppressForExternalMarkdownOpen = false
-
-    static func scheduleAutomaticOpenIfNeeded() {
-        pendingAutomaticOpen?.cancel()
-        let workItem = DispatchWorkItem {
-            guard !didSuppressForExternalMarkdownOpen,
-                  !ATeachingExternalMarkdownOpenRouter.hasReceivedExternalMarkdownOpen else {
-                return
-            }
-            ATeachingMacMainWindowPresenter.ensureMainWindowVisible(markAsAutomaticLaunch: true)
-        }
-        pendingAutomaticOpen = workItem
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8, execute: workItem)
-    }
-
-    /// 外部Markdown打开已接管启动流程：取消自动开主窗口，并清理刚被SwiftUI为本次打开事件创建的主窗口。
-    static func suppressForExternalMarkdownOpen() {
-        didSuppressForExternalMarkdownOpen = true
-        pendingAutomaticOpen?.cancel()
-        pendingAutomaticOpen = nil
-        ATeachingMacMainWindowPresenter.closeMainWindowsOpenedForExternalMarkdown()
-    }
-}
-
-@MainActor
 private enum ATeachingMacMainWindowPresenter {
-    private static var fallbackWindow: NSWindow?
-    private static var automaticLaunchWindow: NSWindow?
-    private static var automaticLaunchWindowOpenedAt: Date?
+    private static var mainWindow: NSWindow?
 
-    static func ensureMainWindowVisible(markAsAutomaticLaunch: Bool = false) {
-        if focusMainWindow() {
-            return
-        }
-        presentFallbackMainWindow(markAsAutomaticLaunch: markAsAutomaticLaunch)
-    }
-
-    @discardableResult
-    static func focusMainWindow() -> Bool {
-        if let fallbackWindow {
-            show(fallbackWindow)
-            return true
-        }
-        guard let window = NSApplication.shared.windows.first(where: { window in
-            window.identifier?.rawValue == ATeachingWindowID.main ||
-            AppDisplayTitle.isMainWindowTitle(window.title)
-        }) else {
-            return false
-        }
-
-        show(window)
-        return true
-    }
-
-    private static func presentFallbackMainWindow(markAsAutomaticLaunch: Bool) {
-        if let fallbackWindow {
-            show(fallbackWindow)
-            if markAsAutomaticLaunch {
-                automaticLaunchWindow = fallbackWindow
-                automaticLaunchWindowOpenedAt = Date()
-            }
+    static func ensureMainWindowVisible() {
+        if let mainWindow {
+            show(mainWindow)
             return
         }
 
@@ -386,51 +265,9 @@ private enum ATeachingMacMainWindowPresenter {
         window.isReleasedWhenClosed = false
         window.isRestorable = false
         window.center()
-        window.contentView = NSHostingView(rootView: MacFallbackMainWindowRoot())
-        fallbackWindow = window
-        if markAsAutomaticLaunch {
-            automaticLaunchWindow = window
-            automaticLaunchWindowOpenedAt = Date()
-        }
+        window.contentView = NSHostingView(rootView: MacMainWindowRoot())
+        mainWindow = window
         show(window)
-    }
-
-    /// 外部Markdown打开时清理多余主窗口：刚自动弹出的主窗口和SwiftUI为打开事件新建的主窗口都关闭，
-    /// 只有用户已在使用的fallback主窗口保留。主窗口最多只有一个。
-    static func closeMainWindowsOpenedForExternalMarkdown() {
-        closeAutomaticLaunchWindowIfFresh()
-        closeStrayMainWindows()
-    }
-
-    /// 关闭除fallback主窗口之外的所有主窗口。SwiftUI会为访达打开事件异步新建主窗口，
-    /// 因此在事件后延时多轮兜底清理。
-    static func closeStrayMainWindows() {
-        for window in NSApplication.shared.windows {
-            guard isMainWindow(window) else { continue }
-            if window === fallbackWindow { continue }
-            window.close()
-        }
-    }
-
-    static func scheduleStrayMainWindowCleanup() {
-        for delay in [0.7, 1.5, 3.0] {
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-                closeStrayMainWindows()
-            }
-        }
-    }
-
-    private static func closeAutomaticLaunchWindowIfFresh() {
-        if let window = automaticLaunchWindow,
-           let openedAt = automaticLaunchWindowOpenedAt,
-           Date().timeIntervalSince(openedAt) < 4 {
-            window.close()
-            if fallbackWindow === window {
-                fallbackWindow = nil
-            }
-        }
-        automaticLaunchWindow = nil
-        automaticLaunchWindowOpenedAt = nil
     }
 
     private static func show(_ window: NSWindow) {
@@ -440,14 +277,9 @@ private enum ATeachingMacMainWindowPresenter {
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
-
-    private static func isMainWindow(_ window: NSWindow) -> Bool {
-        window.identifier?.rawValue == ATeachingWindowID.main ||
-        AppDisplayTitle.isMainWindowTitle(window.title)
-    }
 }
 
-private struct MacFallbackMainWindowRoot: View {
+private struct MacMainWindowRoot: View {
     var body: some View {
         ATeachingRootWindowView()
             .environment(\.font, .system(size: 14, weight: .regular))
