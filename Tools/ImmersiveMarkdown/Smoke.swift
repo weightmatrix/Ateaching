@@ -90,6 +90,19 @@ import WebKit
                 """, contentWorld: .page)
                 guard invisible as? Bool == true else { exit(18) }
                 print("PASS: zero-width spaces render without markers and remain in the text")
+                let lineNumbers = try await view.callAsyncJavaScript("""
+                window.immersive.open('# 标题' + String.fromCharCode(10) + '正文', 13, 0);
+                const gutter = document.querySelector('.cm-lineNumbers');
+                const fold = document.querySelector('.cm-foldGutter');
+                const visible = node => node && getComputedStyle(node).display !== 'none';
+                const before = visible(gutter);
+                window.immersive.style({}, false, false);
+                const hidden = !visible(gutter) && visible(fold);
+                window.immersive.style({}, true, true);
+                return before && hidden && visible(gutter) && gutter.isConnected;
+                """, contentWorld: .page)
+                guard lineNumbers as? Bool == true else { exit(19) }
+                print("PASS: toggle line numbers in place while keeping folding controls")
                 let repeated = String(repeating: "中文课件 **加粗** 与 $x^2$。\n", count: 20_000)
                 let stats = try await view.callAsyncJavaScript("""
                 const begin = performance.now();

@@ -99,3 +99,5 @@ body { background: var(--paper); color: var(--ink); }
 .cm-editor :is(.md-code-block, .md-table-header, .md-table-row, .md-table-rule) { margin-inline: 8px; }
 .cm-editor .md-box-start { border-start-start-radius: 8px; border-start-end-radius: 8px; }
 .cm-editor .md-box-end { border-end-start-radius: 8px; border-end-end-radius: 8px; }
+
+.hide-line-numbers .cm-editor .cm-lineNumbers { display: none !important; }

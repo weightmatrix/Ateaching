@@ -884,7 +884,9 @@ window.immersive = {
     }
     sendScroll()
   },
-  style(properties, dark) {
+  style(properties, dark, lineNumbers = true) {
+    document.documentElement.classList.toggle("hide-line-numbers", !lineNumbers)
+    editor?.requestMeasure()
     document.documentElement.classList.toggle("dark", dark)
     const css = document.documentElement.style
     for (let i = css.length - 1; i >= 0; i--) {

@@ -349,6 +349,7 @@ struct MarkdownRoleStyle: Hashable {
 struct MarkdownDocumentStyle: Hashable {
     var progressivelyIndentHeadings = false
     var progressiveIndentStep: Double = 24
+    var immersiveShowsLineNumbers = true
     var listMarkerColor = markdownHexColor(0xD9474B)
     var h1 = MarkdownRoleStyle(fontName: appleSystemMonospacedFontName, fontSize: 30, color: markdownHexColor(0x26619C), semanticColor: nil)
     var h2 = MarkdownRoleStyle(fontName: appleSystemMonospacedFontName, fontSize: 26, color: markdownHexColor(0x1C39BB), semanticColor: nil)
@@ -509,6 +510,7 @@ struct MarkdownRoleStyleRecord: Codable, Hashable {
 struct MarkdownDocumentStyleRecord: Codable, Hashable {
     var progressivelyIndentHeadings: Bool?
     var progressiveIndentStep: Double?
+    var immersiveShowsLineNumbers: Bool?
     var listMarkerColor: MarkdownColorRecord?
     var h1: MarkdownRoleStyleRecord
     var h2: MarkdownRoleStyleRecord
@@ -522,6 +524,7 @@ struct MarkdownDocumentStyleRecord: Codable, Hashable {
     init(style: MarkdownDocumentStyle) {
         progressivelyIndentHeadings = style.progressivelyIndentHeadings
         progressiveIndentStep = style.progressiveIndentStep
+        immersiveShowsLineNumbers = style.immersiveShowsLineNumbers
         listMarkerColor = MarkdownColorRecord(color: style.listMarkerColor, semanticColor: nil)
         h1 = MarkdownRoleStyleRecord(style: style.h1)
         h2 = MarkdownRoleStyleRecord(style: style.h2)
@@ -537,6 +540,7 @@ struct MarkdownDocumentStyleRecord: Codable, Hashable {
         var value = MarkdownDocumentStyle()
         value.progressivelyIndentHeadings = progressivelyIndentHeadings ?? false
         value.progressiveIndentStep = min(50, max(5, progressiveIndentStep ?? 24))
+        value.immersiveShowsLineNumbers = immersiveShowsLineNumbers ?? true
         if let listMarkerColor { value.listMarkerColor = listMarkerColor.styleColor.0 }
         value.h1 = h1.style
         value.h2 = h2.style
@@ -1802,6 +1806,7 @@ struct MarkdownStyleSettingsView: View {
                         .foregroundStyle(.secondary)
                     Divider()
 
+                    Toggle("沉浸编辑显示行号", isOn: $documentStyle.immersiveShowsLineNumbers)
                     ColorPicker("编号颜色", selection: $documentStyle.listMarkerColor, supportsOpacity: false)
                     Divider()
 
