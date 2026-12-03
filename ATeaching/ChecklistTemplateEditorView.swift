@@ -29,7 +29,8 @@ struct ChecklistTemplateEditorView: View {
                         onReturn: { insertSiblingAndFocus(index: index) },
                         onDelete: { removeTask(index: index) }
                     )
-                    .listRowSeparator(.visible)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
                 }
             }
             .listStyle(.plain)
@@ -218,6 +219,8 @@ private struct KeyAwareTaskField: View {
         )
         #else
         TextField("任务", text: Binding(get: { text }, set: onTextChange))
+            .font(.callout.weight(.medium))
+            .textFieldStyle(.plain)
         #endif
     }
 }
@@ -241,7 +244,7 @@ private struct MacKeyAwareTaskField: NSViewRepresentable {
         field.isBordered = false
         field.drawsBackground = false
         field.focusRingType = .none
-        field.font = .systemFont(ofSize: 14)
+        field.font = .systemFont(ofSize: NSFont.systemFontSize(for: .regular), weight: .medium)
         field.delegate = context.coordinator
         return field
     }

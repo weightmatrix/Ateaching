@@ -62,6 +62,7 @@ struct SingleListTemplateEditorView: View {
                 }
             }
             .listStyle(.plain)
+            .scrollContentBackground(.hidden)
 
             HStack {
                 Button {
@@ -88,6 +89,7 @@ struct SingleListTemplateEditorView: View {
                     .padding(.bottom, 8)
             }
         }
+        .background(AppBackgroundVisualStyle.pageBackground)
         .navigationTitle(meta.title.isEmpty ? fileURL.lastPathComponent : meta.title)
         .task {
             load()
@@ -120,7 +122,7 @@ struct SingleListTemplateEditorView: View {
         .frame(height: 24)
         .padding(.horizontal, 24)
         .padding(.vertical, 0)
-        .background(.bar)
+        .background(.ultraThinMaterial)
     }
 
     private func load() {

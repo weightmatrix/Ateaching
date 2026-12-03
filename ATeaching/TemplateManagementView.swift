@@ -62,39 +62,27 @@ struct TemplateManagementView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List(entries) { entry in
-                    if isMultiSelecting {
-                        Button {
-                            toggleSelect(entry.id)
-                        } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: selectedEntryIDs.contains(entry.id) ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(selectedEntryIDs.contains(entry.id) ? .blue : .secondary)
-                                Image(systemName: entry.iconName)
-                                    .font(.system(size: 28, weight: .semibold))
-                                    .foregroundStyle(entry.iconColor)
-                                Text(entry.name)
-                                    .font(.system(size: 24, weight: .medium))
-                                    .lineLimit(1)
+                    Group {
+                        if isMultiSelecting {
+                            Button {
+                                toggleSelect(entry.id)
+                            } label: {
+                                templateRow(entry, isSelected: selectedEntryIDs.contains(entry.id))
                             }
-                            .padding(.vertical, 4)
-                        }
-                        .buttonStyle(.plain)
-                    } else {
-                        let route = TemplateEditorRoute(fileURL: entry.url, category: selectedCategory)
-                        NavigationLink(destination: editorView(for: route)) {
-                            HStack(spacing: 10) {
-                                Image(systemName: entry.iconName)
-                                    .font(.system(size: 28, weight: .semibold))
-                                    .foregroundStyle(entry.iconColor)
-                                Text(entry.name)
-                                    .font(.system(size: 24, weight: .medium))
-                                    .lineLimit(1)
+                            .buttonStyle(.plain)
+                        } else {
+                            let route = TemplateEditorRoute(fileURL: entry.url, category: selectedCategory)
+                            NavigationLink(destination: editorView(for: route)) {
+                                templateRow(entry)
                             }
-                            .padding(.vertical, 4)
+                            .buttonStyle(.plain)
                         }
                     }
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
                 }
                 .listStyle(.plain)
+                .scrollContentBackground(.hidden)
             }
 
             if !statusMessage.isEmpty {
@@ -105,6 +93,9 @@ struct TemplateManagementView: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
             }
+        }
+        .background {
+            if showTopActionToolbar { AppBackgroundVisualStyle.pageBackground }
         }
         .navigationTitle(navigationTitle)
         .navigationDestination(isPresented: $showCreatedEditor) {
@@ -183,38 +174,57 @@ struct TemplateManagementView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
-                .background(.bar)
+                .background(.ultraThinMaterial)
             }
         }
     }
 
     private var selectorBar: some View {
-        HStack {
-            Spacer()
+        HStack(spacing: 4) {
             if allowCategorySwitch {
-                Picker("模板类型", selection: $selectedCategory) {
-                    ForEach(TemplateCategory.allCases) { category in
-                        Text(category.displayName).tag(category)
+                ForEach(TemplateCategory.allCases) { category in
+                    Button {
+                        selectedCategory = category
+                    } label: {
+                        categoryLabel(category)
                     }
+                    .appGlassButtonStyle(selectedCategory == category ? .prominent : .regular)
+                    .accessibilityAddTraits(selectedCategory == category ? .isSelected : [])
                 }
-                .pickerStyle(.segmented)
-                .frame(width: 320)
             } else {
-                Text(selectedCategory.displayName)
-                    .font(.headline)
+                categoryLabel(selectedCategory)
+                    .font(.callout.weight(.medium))
                     .foregroundStyle(.secondary)
-                    .padding(.vertical, 6)
-                    .padding(.horizontal, 12)
-                    .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(Color.secondary.opacity(0.12))
-                    )
-                }
-            Spacer()
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 16)
-        .padding(.top, 10)
-        .padding(.bottom, 6)
+        .padding(.vertical, 8)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("模板类型")
+    }
+
+    private func categoryLabel(_ category: TemplateCategory) -> some View {
+        Label(category.displayName, systemImage: category == .checklist ? "checklist" : "list.bullet.rectangle")
+            .lineLimit(1)
+    }
+
+    private func templateRow(_ entry: ArchiveEntry, isSelected: Bool? = nil) -> some View {
+        HStack(spacing: 10) {
+            if let isSelected {
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(isSelected ? appHighlightBlue : .secondary)
+                    .frame(width: 24, height: 24)
+                    .accessibilityHidden(true)
+            }
+            ArchiveEntryLabel(entry: entry)
+        }
+        .frame(minHeight: 44)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
+        .contentShape(Rectangle())
+        .accessibilityAddTraits(isSelected == true ? .isSelected : [])
     }
 
     @ViewBuilder
