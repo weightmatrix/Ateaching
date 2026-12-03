@@ -1704,6 +1704,169 @@ nonisolated enum TeachingCourseWorkflowService {
         return files.filter { FileManager.default.fileExists(atPath: $0.path) }
     }
 
+    static func lessonPickingRows(student: TeachingStudentItem, checklistURL: URL) throws -> [ChecklistTemplateRow] {
+        let lessonFolderIDs = try selectedLessonPlanFolders(effectiveSettings: resolveEffectiveSettings(student: student))
+        let studentFolder = try studentFolderURL(for: student)
+        guard let folderID = lessonFolderIDs.first(where: {
+            studentFolder.appendingPathComponent("教案_\($0)_完成情况_\(student.name).CSV").standardizedFileURL
+                == checklistURL.standardizedFileURL
+        }) else {
+            throw lessonPickingError("找不到这份完成清单对应的教案。")
+        }
+        let notebook = try NodeMarkdownFileManager.read(fileURL: notebookURL(for: student)).0
+        let insertedIDs = completedLessonPackageIDs(in: notebook)
+        return try buildTemplateRows(lessonFolderID: folderID).map { row in
+            var row = row
+            if let id = UUID(uuidString: row.sourceID), insertedIDs.contains(id) { row.status = 1 }
+            return row
+        }
+    }
+
+    static func removeLessonPackageFromNotebook(
+        student: TeachingStudentItem, row: ChecklistTemplateRow, checklistURL: URL
+    ) async throws {
+        let path = try await runStudentFolderTransaction(student: student, operation: "removeLessonPackageFromNotebook") {
+            let url = try notebookURL(for: student)
+            let payload = try NodeMarkdownFileManager.read(fileURL: url)
+            var document = payload.0
+            let meta = payload.1
+            guard let sourceID = UUID(uuidString: row.sourceID), row.level == 3 else {
+                throw lessonPickingError("找不到该词条的母本标识。")
+            }
+            let matches = document.nodes.indices.filter { index in
+                let node = document.nodes[index]
+                return node.level == 3 && !node.sourceFile.isEmpty &&
+                    (UUID(uuidString: node.sourceID.trimmingCharacters(in: .whitespacesAndNewlines)) ?? node.id) == sourceID
+            }
+            guard matches.count == 1, let index = matches.first else {
+                throw lessonPickingError("随堂笔记中找不到唯一的对应词条。")
+            }
+            let original = try TeachingCloudFileAccess.read(url)
+            guard TeachingCloudFileAccess.digest(original) == meta.diskDigest else {
+                throw lessonPickingError("随堂笔记已变化，请重新打开清单。")
+            }
+            guard document.removeH3Package(startingAt: index) > 0 else {
+                throw lessonPickingError("无法删除随堂笔记中的词条。")
+            }
+            let checklistOriginal = try TeachingCloudFileAccess.read(checklistURL)
+            let checklistPayload = try ArchiveStorage.readChecklistDocument(fileURL: checklistURL)
+            var checklist = checklistPayload.0
+            for index in checklist.indices where UUID(uuidString: checklist[index].sourceID) == sourceID {
+                checklist[index].status = 0
+            }
+            let digest = try NodeMarkdownFileManager.writeReturningDigest(document: document, meta: meta, to: url)
+            do {
+                try ArchiveStorage.writeChecklistDocument(
+                    fileURL: checklistURL, rows: checklist, meta: checklistPayload.1,
+                    expectedDigest: TeachingCloudFileAccess.digest(checklistOriginal)
+                )
+            } catch {
+                try restoreLessonPickingWrites([(url, original, digest)], after: error)
+            }
+            return url.standardizedFileURL.path
+        }
+        NotificationCenter.default.post(name: .teachingNotebookDidPersistChange, object: nil, userInfo: ["filePath": path])
+    }
+
+    static func moveLessonPackage(student: TeachingStudentItem, source: ChecklistTemplateRow,
+                                  target: ChecklistTemplateRow, before: Bool) async throws {
+        guard source.level == 3, target.level == 3,
+              let sourceID = UUID(uuidString: source.sourceID),
+              let targetID = UUID(uuidString: target.sourceID), sourceID != targetID,
+              let sourceURL = try sourceURLFromRelative(source.sourceFile)?.standardizedFileURL,
+              let targetURL = try sourceURLFromRelative(target.sourceFile)?.standardizedFileURL else {
+            throw lessonPickingError("请选择不同的教案词条作为拖动目标。")
+        }
+        let lessonRoot = try lessonPlanRootURL().standardizedFileURL
+        let folder = sourceURL.deletingLastPathComponent()
+        guard folder.deletingLastPathComponent() == lessonRoot,
+              targetURL.deletingLastPathComponent() == folder else {
+            throw lessonPickingError("目标必须在这份教案的章节中。")
+        }
+        let keys = Array(Set([sourceURL.path, targetURL.path, folder.path])).sorted()
+        let changedURLs = try await runStudentFolderTransaction(student: student, operation: "moveLessonPackage") {
+            await acquireWriteKeys(keys)
+            do {
+                let changed = try moveLessonPackageOnDisk(
+                    sourceID: sourceID, sourceURL: sourceURL, targetID: targetID, targetURL: targetURL, before: before
+                )
+                await releaseWriteKeys(keys)
+                return changed
+            } catch {
+                await releaseWriteKeys(keys)
+                throw error
+            }
+        }
+        for url in changedURLs {
+            NotificationCenter.default.post(name: .teachingNotebookDidPersistChange, object: nil,
+                                            userInfo: ["filePath": url.path, "reason": "lessonPackageMove"])
+        }
+    }
+
+    private static func moveLessonPackageOnDisk(
+        sourceID: UUID, sourceURL: URL, targetID: UUID, targetURL: URL, before: Bool
+    ) throws -> [URL] {
+        let sourcePayload = try NodeMarkdownFileManager.read(fileURL: sourceURL)
+        var sourceDocument = sourcePayload.0
+        let sourceMeta = sourcePayload.1
+        let originalSource = try TeachingCloudFileAccess.read(sourceURL)
+        guard TeachingCloudFileAccess.digest(originalSource) == sourceMeta.diskDigest,
+              let sourceRange = h3PackageRange(in: sourceDocument.nodes, sourceID: sourceID.uuidString) else {
+            throw lessonPickingError("原章节已变化，请重新打开清单。")
+        }
+        let moving = Array(sourceDocument.nodes[sourceRange.start..<sourceRange.end])
+        sourceDocument.nodes.removeSubrange(sourceRange.start..<sourceRange.end)
+        if sourceURL == targetURL {
+            guard let targetRange = h3PackageRange(in: sourceDocument.nodes, sourceID: targetID.uuidString) else {
+                throw lessonPickingError("找不到目标词条。")
+            }
+            sourceDocument.nodes.insert(contentsOf: moving, at: before ? targetRange.start : targetRange.end)
+            try NodeMarkdownFileManager.write(document: sourceDocument, meta: sourceMeta, to: sourceURL)
+            return [sourceURL]
+        }
+
+        let targetPayload = try NodeMarkdownFileManager.read(fileURL: targetURL)
+        var targetDocument = targetPayload.0
+        let targetMeta = targetPayload.1
+        let originalTarget = try TeachingCloudFileAccess.read(targetURL)
+        guard TeachingCloudFileAccess.digest(originalTarget) == targetMeta.diskDigest,
+              let targetRange = h3PackageRange(in: targetDocument.nodes, sourceID: targetID.uuidString) else {
+            throw lessonPickingError("目标章节已变化，请重新打开清单。")
+        }
+        if let collision = NodeMarkdownIdentityPolicy.firstCollision(inserting: moving, into: targetDocument) {
+            throw lessonPickingError("目标章节已有相同节点标识：\(collision.uuidString)。")
+        }
+        targetDocument.nodes.insert(contentsOf: moving, at: before ? targetRange.start : targetRange.end)
+        if sourceDocument.nodes.isEmpty { sourceDocument.nodes = [NodeMarkdownNode(level: 1, text: "")] }
+
+        var writes: [(URL, Data, String)] = []
+        do {
+            let sourceDigest = try NodeMarkdownFileManager.writeReturningDigest(document: sourceDocument, meta: sourceMeta, to: sourceURL)
+            writes.append((sourceURL, originalSource, sourceDigest))
+            let targetDigest = try NodeMarkdownFileManager.writeReturningDigest(document: targetDocument, meta: targetMeta, to: targetURL)
+            writes.append((targetURL, originalTarget, targetDigest))
+            try relinkNotebookPackagesAfterLessonMove(h3RootIDs: [sourceID], destinationLessonFileURL: targetURL)
+        } catch {
+            try restoreLessonPickingWrites(writes, after: error)
+        }
+        return [sourceURL, targetURL]
+    }
+
+    private static func restoreLessonPickingWrites(_ writes: [(URL, Data, String)], after error: Error) throws -> Never {
+        var failures: [String] = []
+        for (url, previous, digest) in writes.reversed() {
+            do { try TeachingCloudFileAccess.write(previous, to: url, expectedDigest: digest) }
+            catch { failures.append("\(url.lastPathComponent)：\(error.localizedDescription)") }
+        }
+        if failures.isEmpty { throw error }
+        throw lessonPickingError("\(error.localizedDescription)；外部改动阻止了部分回滚：\(failures.joined(separator: "；"))")
+    }
+
+    private static func lessonPickingError(_ message: String) -> NSError {
+        NSError(domain: "TeachingCourseWorkflowService.LessonPicking", code: 1,
+                userInfo: [NSLocalizedDescriptionKey: message])
+    }
+
     /// 随堂笔记真正删掉已入库H3包后，立即把该学生完成清单中的对应行退回未完成。
     /// 只根据已绑定的母本身份匹配，不会把同名H3或未入库新包误改。
     @discardableResult
@@ -1794,6 +1957,9 @@ nonisolated enum TeachingCourseWorkflowService {
                 changed = true
             }
             if changed {
+                guard TeachingCloudFileAccess.digest(oldData) == payload.1.diskDigest else {
+                    throw lessonPickingError("随堂笔记已变化：\(notebookURL.lastPathComponent)。请重试。")
+                }
                 writes.append((notebookURL, nextDocument, payload.1, oldData))
             }
         }
@@ -1801,13 +1967,8 @@ nonisolated enum TeachingCourseWorkflowService {
         var written: [(url: URL, oldData: Data, digest: String)] = []
         do {
             for write in writes {
-                try NodeMarkdownFileManager.write(document: write.document, meta: write.meta, to: write.url)
-                written.append((write.url, write.oldData, TeachingCloudFileAccess.digest(Data(NodeMarkdownFileManager.serialize(document: write.document, meta: write.meta).utf8))))
-                NotificationCenter.default.post(
-                    name: .teachingNotebookDidPersistChange,
-                    object: nil,
-                    userInfo: ["filePath": write.url.path, "reason": "lessonPackageMove"]
-                )
+                let digest = try NodeMarkdownFileManager.writeReturningDigest(document: write.document, meta: write.meta, to: write.url)
+                written.append((write.url, write.oldData, digest))
             }
         } catch {
             var rollbackErrors: [String] = []
@@ -1820,6 +1981,13 @@ nonisolated enum TeachingCourseWorkflowService {
                     "操作失败：\(error.localizedDescription)；部分回滚已停止以保护外部修改：\(rollbackErrors.joined(separator: "；"))"])
             }
             throw error
+        }
+        for write in written {
+            NotificationCenter.default.post(
+                name: .teachingNotebookDidPersistChange,
+                object: nil,
+                userInfo: ["filePath": write.url.path, "reason": "lessonPackageMove"]
+            )
         }
         return relinkedCount
     }

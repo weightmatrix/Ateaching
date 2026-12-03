@@ -6,13 +6,15 @@ struct TeachingLessonChecklistPickingTarget: Identifiable, Hashable {
 
 struct TeachingLessonChecklistPickerView: View {
     let lessonCompletionFiles: [URL]
+    let courseStudent: TeachingStudentItem?
+    let prepareNotebookMutation: (() async throws -> Void)?
     let onPick: ([ChecklistTemplateRow], String) -> Void
     let onClose: () -> Void
 
     @State private var courseChecklistPickingTarget: TeachingLessonChecklistPickingTarget?
 
     var body: some View {
-        NavigationStack {
+        MarkdownPopupPanel(title: "教案插入") {
             Group {
                 if lessonCompletionFiles.isEmpty {
                     ContentUnavailableView(
@@ -30,34 +32,30 @@ struct TeachingLessonChecklistPickerView: View {
                                 .lineLimit(1)
                         }
                     }
+                    .scrollContentBackground(.hidden)
                 }
             }
-            .frame(minWidth: 520, minHeight: 320)
-            .navigationTitle("教案完成清单")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") {
-                        onClose()
-                    }
-                }
-            }
+        } actions: {
+            Button("关闭", action: onClose)
+                .markdownGlassButton()
         }
+        .nodeMarkdownAdaptiveSheetSize(width: 520, height: 340)
         .onAppear {
             if lessonCompletionFiles.count == 1, let onlyFile = lessonCompletionFiles.first {
                 courseChecklistPickingTarget = TeachingLessonChecklistPickingTarget(id: onlyFile.path)
             }
         }
         .sheet(item: $courseChecklistPickingTarget) { target in
-            NavigationStack {
-                ChecklistDocumentEditorView(
-                    fileURL: URL(fileURLWithPath: target.id),
-                    mode: .coursePicking,
-                    onCoursePick: { rows in
-                        onPick(rows, target.id)
-                    }
-                )
-                .frame(minWidth: 720, minHeight: 520)
-            }
+            ChecklistDocumentEditorView(
+                fileURL: URL(fileURLWithPath: target.id),
+                mode: .coursePicking,
+                courseStudent: courseStudent,
+                prepareNotebookMutation: prepareNotebookMutation,
+                onCoursePick: { rows in
+                    onPick(rows, target.id)
+                }
+            )
+            .nodeMarkdownAdaptiveSheetSize(width: 720, height: 520)
         }
     }
 }

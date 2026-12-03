@@ -833,7 +833,8 @@ nonisolated enum ArchiveStorage {
     static func writeChecklistDocument(
         fileURL: URL,
         rows: [ChecklistTemplateRow],
-        meta: ChecklistDocumentMeta
+        meta: ChecklistDocumentMeta,
+        expectedDigest: String? = nil
     ) throws {
         let header = ["UUID", "Task", "Level", "Status", "SourceFile", "SourceID"]
         let records = rows.map { row in
@@ -857,7 +858,12 @@ nonisolated enum ArchiveStorage {
         lines.append(renderCSVRow(["[META_CREATED]", meta.createdAt]))
         let metaType = meta.type.trimmingCharacters(in: .whitespacesAndNewlines)
         lines.append(renderCSVRow(["[META_TYPE]", metaType.isEmpty ? "checklist" : metaType]))
-        try lines.joined(separator: "\n").write(to: fileURL, atomically: true, encoding: .utf8)
+        let text = lines.joined(separator: "\n")
+        if let expectedDigest {
+            try TeachingCloudFileAccess.write(Data(text.utf8), to: fileURL, expectedDigest: expectedDigest)
+        } else {
+            try text.write(to: fileURL, atomically: true, encoding: .utf8)
+        }
     }
 
     static func readMetaType(fileURL: URL) -> String? {

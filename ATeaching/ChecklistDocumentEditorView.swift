@@ -33,6 +33,8 @@ struct ChecklistDocumentEditorView: View {
     let fileURL: URL
     let mode: ChecklistDocumentEditorMode
     var onCoursePick: (([ChecklistTemplateRow]) -> Void)? = nil
+    private let courseStudent: TeachingStudentItem?
+    private let prepareNotebookMutation: (() async throws -> Void)?
 
     @Environment(\.dismiss) private var dismiss
     @State private var rows: [ChecklistTemplateRow] = []
@@ -45,18 +47,80 @@ struct ChecklistDocumentEditorView: View {
     @State private var expandMode: ChecklistPopupExpandMode = .l3
     @State private var expandedL1IDs: Set<String> = []
     @State private var dropTargetRowID: String?
+    @State private var showAllCourseRows = false
+    @State private var changingCourseRows = false
+    @State private var dropRowHeights: [String: CGFloat] = [:]
+    @State private var pendingRemoval: ChecklistTemplateRow?
 
     init(
         fileURL: URL,
         mode: ChecklistDocumentEditorMode = .standard,
+        courseStudent: TeachingStudentItem? = nil,
+        prepareNotebookMutation: (() async throws -> Void)? = nil,
         onCoursePick: (([ChecklistTemplateRow]) -> Void)? = nil
     ) {
         self.fileURL = fileURL
         self.mode = mode
+        self.courseStudent = courseStudent
+        self.prepareNotebookMutation = prepareNotebookMutation
         self.onCoursePick = onCoursePick
     }
 
     var body: some View {
+        Group {
+            if mode.isCoursePicking {
+                MarkdownPopupPanel(title: "教案插入") {
+                    checklistContent.disabled(changingCourseRows)
+                } actions: {
+                    Button("关闭") { dismiss() }
+                        .markdownGlassButton()
+                        .disabled(changingCourseRows)
+                    Button("插入") { commitCoursePicking() }
+                        .markdownGlassButton(prominent: true)
+                        .disabled(pickedRowIDs.isEmpty || changingCourseRows)
+                }
+            } else {
+                checklistContent
+                    .background(AppBackgroundVisualStyle.pageBackground)
+                    .navigationTitle(meta.title.isEmpty ? fileURL.lastPathComponent : meta.title)
+                    .toolbar {
+                        ToolbarItem(placement: .primaryAction) {
+                            Button("保存", systemImage: "square.and.arrow.down") { save() }
+                                .appGlassButtonStyle(.prominent)
+                                .keyboardShortcut("s", modifiers: .command)
+                        }
+                    }
+            }
+        }
+        .interactiveDismissDisabled(changingCourseRows)
+        .alert("从随堂笔记删除词条？", isPresented: Binding(
+            get: { pendingRemoval != nil },
+            set: { if !$0 { pendingRemoval = nil } }
+        ), presenting: pendingRemoval) { row in
+            Button("删除", role: .destructive) { removeCourseRow(row) }
+            Button("取消", role: .cancel) {}
+        } message: { row in
+            Text(row.task)
+        }
+        .task {
+            do {
+                if mode.isCoursePicking { try await prepareNotebookMutation?() }
+                load()
+                loadExpandMode()
+            } catch {
+                statusMessage = error.localizedDescription
+                isLoading = false
+            }
+        }
+        .onChange(of: expandMode) { _, _ in saveExpandMode() }
+        .onChange(of: rows) { _, _ in scheduleAutoSave() }
+        .onDisappear {
+            autoSaveTask?.cancel()
+            save()
+        }
+    }
+
+    private var checklistContent: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
@@ -70,6 +134,11 @@ struct ChecklistDocumentEditorView: View {
                     }
                     .pickerStyle(.segmented)
                     .frame(width: 120)
+                    if courseStudent != nil {
+                        Toggle("全部显示", isOn: $showAllCourseRows)
+                            .toggleStyle(.switch)
+                            .fixedSize()
+                    }
                 }
             }
             .padding(.horizontal, 12)
@@ -102,7 +171,7 @@ struct ChecklistDocumentEditorView: View {
             } else {
                 if mode.isCoursePicking {
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 6) {
+                        LazyVStack(alignment: .leading, spacing: 6) {
                             checklistRows
                         }
                         .padding(.horizontal, 12)
@@ -127,42 +196,6 @@ struct ChecklistDocumentEditorView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(AppBackgroundVisualStyle.pageBackground)
-        .navigationTitle(meta.title.isEmpty ? fileURL.lastPathComponent : meta.title)
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    save()
-                } label: {
-                    Image(systemName: "square.and.arrow.down")
-                }
-                .appGlassButtonStyle(.prominent)
-                .help("保存")
-                .keyboardShortcut("s", modifiers: .command)
-            }
-            if mode.isCoursePicking {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("插入") {
-                        commitCoursePicking()
-                    }
-                    .disabled(pickedRowIDs.isEmpty)
-                }
-            }
-        }
-        .task {
-            load()
-            loadExpandMode()
-        }
-        .onChange(of: expandMode) { _, _ in
-            saveExpandMode()
-        }
-        .onChange(of: rows) { _, _ in
-            scheduleAutoSave()
-        }
-        .onDisappear {
-            autoSaveTask?.cancel()
-            save()
-        }
     }
 
     @ViewBuilder
@@ -177,64 +210,104 @@ struct ChecklistDocumentEditorView: View {
 
     @ViewBuilder
     private func checklistRow(at index: Int) -> some View {
-        let targetID = rows[index].id
-        let row = ChecklistDocumentRowView(
-            row: $rows[index],
-            mode: mode,
-            showsExpandToggle: shouldShowExpandToggle(for: rows[index]),
-            isExpanded: expandedL1IDs.contains(rows[index].id),
-            onExpandToggle: { toggleExpand(for: rows[index].id) },
-            onCourseHierarchyActivate: { activateCourseH1(at: index) },
-            pickIndex: pickedRowIDs.firstIndex(of: rows[index].id).map { $0 + 1 },
-            onPickToggle: { togglePickedRow(id: rows[index].id) }
-        )
-        .listRowSeparator(.visible)
-
-        if mode.isCoursePicking, rows[index].isCoursePickable {
-            row
-                .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(dropTargetRowID == targetID ? Color.accentColor.opacity(0.18) : Color.clear)
-                )
-                .draggable(targetID)
-                .dropDestination(for: String.self) { draggedIDs, _ in
-                    guard let draggedID = draggedIDs.first else { return false }
-                    return reorderCourseRow(id: draggedID, relativeTo: targetID)
-                } isTargeted: { isTargeted in
-                    dropTargetRowID = isTargeted ? targetID : nil
+        let item = rows[index]
+        let canMove = mode.isCoursePicking && showAllCourseRows && courseStudent != nil
+            && item.isLinkedCoursePackage && !changingCourseRows
+        let row = HStack(spacing: 5) {
+            ChecklistDocumentRowView(
+                row: $rows[index],
+                mode: mode,
+                showsExpandToggle: shouldShowExpandToggle(for: item),
+                isExpanded: expandedL1IDs.contains(item.id),
+                onExpandToggle: { toggleExpand(for: item.id) },
+                onCourseHierarchyActivate: { activateCourseH1(at: index) },
+                pickIndex: pickedRowIDs.firstIndex(of: item.id).map { $0 + 1 },
+                showsRemoval: showAllCourseRows && courseStudent != nil && item.isLinkedCoursePackage && item.status != 0,
+                onPickToggle: {
+                    if item.status != 0 { pendingRemoval = item }
+                    else { togglePickedRow(id: item.id) }
                 }
+            )
+            if canMove {
+                Image(systemName: "line.3.horizontal")
+                    .foregroundStyle(.secondary)
+                    .frame(width: 34, height: 32)
+                    .contentShape(Rectangle())
+                    .help("拖动教案词条")
+                    .accessibilityLabel("拖动 \(item.task)")
+                    .draggable(item.id)
+            }
+        }
+        .listRowSeparator(.visible)
+        if mode.isCoursePicking {
+            let card = row.padding(.horizontal, 5).markdownStyleSurface(radius: 10)
+            if canMove {
+                card
+                    .background(dropTargetRowID == item.id ? Color.accentColor.opacity(0.25) : .clear,
+                                in: RoundedRectangle(cornerRadius: 10))
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+                        dropRowHeights[item.id] = $0
+                    }
+                    .dropDestination(for: String.self) { items, position in
+                        guard let id = items.first, let source = rows.first(where: { $0.id == id }),
+                              source.id != item.id, source.isLinkedCoursePackage,
+                              let student = courseStudent else { return false }
+                        let before = position.y < dropRowHeights[item.id, default: 38] / 2
+                        changeCourseRows {
+                            try await TeachingCourseWorkflowService.moveLessonPackage(
+                                student: student, source: source, target: item, before: before
+                            )
+                        }
+                        return true
+                    } isTargeted: { targeted in
+                        if targeted { dropTargetRowID = item.id }
+                        else if dropTargetRowID == item.id { dropTargetRowID = nil }
+                    }
+            } else {
+                card
+            }
         } else {
             row
         }
     }
 
-    private func reorderCourseRow(id sourceID: String, relativeTo targetID: String) -> Bool {
-        guard mode.isCoursePicking,
-              let sourceIndex = rows.firstIndex(where: { $0.id == sourceID }),
-              let originalTargetIndex = rows.firstIndex(where: { $0.id == targetID }),
-              sourceIndex != originalTargetIndex,
-              rows[sourceIndex].isCoursePickable,
-              rows[originalTargetIndex].isCoursePickable else { return false }
-
-        withAnimation(.easeOut(duration: 0.12)) {
-            let moved = rows.remove(at: sourceIndex)
-            let destination = rows.firstIndex(where: { $0.id == targetID })
-                .map { min($0 + 1, rows.endIndex) } ?? rows.endIndex
-            rows.insert(moved, at: destination)
+    private func removeCourseRow(_ row: ChecklistTemplateRow) {
+        guard let student = courseStudent else { return }
+        changeCourseRows {
+            try await TeachingCourseWorkflowService.removeLessonPackageFromNotebook(
+                student: student, row: row, checklistURL: fileURL
+            )
         }
+    }
+
+    private func changeCourseRows(_ action: @escaping () async throws -> Void) {
+        guard !changingCourseRows else { return }
+        changingCourseRows = true
         dropTargetRowID = nil
-        let selectedIDs = Set(pickedRowIDs)
-        pickedRowIDs = rows.map(\.id).filter { selectedIDs.contains($0) }
-        save()
-        statusMessage = "已调整教案词条顺序"
-        return true
+        Task {
+            defer { changingCourseRows = false }
+            do {
+                try await prepareNotebookMutation?()
+                try await action()
+                load()
+                let pickable = Set(rows.filter(\.isCoursePickable).map(\.id))
+                pickedRowIDs.removeAll { !pickable.contains($0) }
+            } catch {
+                statusMessage = error.localizedDescription
+            }
+        }
     }
 
     private func load() {
         do {
             let loaded = try ArchiveStorage.readChecklistDocument(fileURL: fileURL)
-            rows = loaded.0
+            if let courseStudent, mode.isCoursePicking {
+                rows = try TeachingCourseWorkflowService.lessonPickingRows(student: courseStudent, checklistURL: fileURL)
+            } else {
+                rows = loaded.0
+            }
             meta = loaded.1
+            statusMessage = ""
             isLoading = false
         } catch {
             statusMessage = error.localizedDescription
@@ -243,7 +316,7 @@ struct ChecklistDocumentEditorView: View {
     }
 
     private func save() {
-        guard !isLoading else { return }
+        guard !isLoading, !mode.isCoursePicking else { return }
         do {
             meta.title = fileURL.deletingPathExtension().lastPathComponent
             try ArchiveStorage.writeChecklistDocument(fileURL: fileURL, rows: rows, meta: meta)
@@ -254,7 +327,7 @@ struct ChecklistDocumentEditorView: View {
     }
 
     private func scheduleAutoSave() {
-        guard !isLoading else { return }
+        guard !isLoading, !mode.isCoursePicking else { return }
         autoSaveTask?.cancel()
         autoSaveTask = Task {
             try? await Task.sleep(nanoseconds: 60_000_000_000)
@@ -268,7 +341,7 @@ struct ChecklistDocumentEditorView: View {
     private var visibleRowIndices: [Int] {
         rows.indices.filter { index in
             guard mode.hideCompletedItems else { return true }
-            guard rows[index].status == 0 else { return false }
+            guard showAllCourseRows || rows[index].status == 0 else { return false }
             let row = rows[index]
             if mode.isCoursePicking,
                row.level == 2,
@@ -278,8 +351,8 @@ struct ChecklistDocumentEditorView: View {
             if !searchQuery.isEmpty {
                 return row.task.localizedCaseInsensitiveContains(searchQuery)
             }
-            if !mode.isCoursePicking {
-                return true
+            if !mode.isCoursePicking || showAllCourseRows {
+                return row.level <= 3
             }
             switch expandMode {
             case .l3:
@@ -405,34 +478,9 @@ struct ChecklistDocumentEditorView: View {
             TeachingCourseDiagnostic116.record("清单提交终止 reason=ordered为空")
             return
         }
-        let markStart = TeachingCourseDiagnostic116.now()
-        markPickedRowsDoneBeforeInsert(ordered)
-        TeachingCourseDiagnostic116.record(
-            "清单预标完成 duration=\(String(format: "%.2f", TeachingCourseDiagnostic116.elapsedMilliseconds(since: markStart)))ms callback即将执行 rows=\(ordered.count)"
-        )
         onCoursePick?(ordered)
         TeachingCourseDiagnostic116.record("清单callback返回，准备dismiss")
         dismiss()
-    }
-
-    private func markPickedRowsDoneBeforeInsert(_ pickedRows: [ChecklistTemplateRow]) {
-        let pickedIDs = Set(pickedRows.map(\.id))
-        let pickedPackageKeys = Set(pickedRows.map { row in
-            "\(row.sourceFile.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())#\(row.sourceID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
-        })
-        var touched = false
-        for index in rows.indices where rows[index].level == 3 {
-            let key = "\(rows[index].sourceFile.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())#\(rows[index].sourceID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
-            if pickedIDs.contains(rows[index].id) || pickedPackageKeys.contains(key) {
-                if rows[index].status != 1 {
-                    rows[index].status = 1
-                    touched = true
-                }
-            }
-        }
-        if touched {
-            save()
-        }
     }
 
     private var emptyStateDescription: String {
@@ -452,6 +500,7 @@ private struct ChecklistDocumentRowView: View {
     let onExpandToggle: () -> Void
     let onCourseHierarchyActivate: () -> Void
     let pickIndex: Int?
+    let showsRemoval: Bool
     let onPickToggle: () -> Void
 
     var body: some View {
@@ -492,7 +541,11 @@ private struct ChecklistDocumentRowView: View {
                                     .font(.system(size: 16, weight: .medium))
                             }
                         } else {
-                            if canToggle {
+                            if showsRemoval {
+                                Image(systemName: "minus.circle")
+                                    .foregroundStyle(.red)
+                                    .font(.system(size: 16, weight: .medium))
+                            } else if canToggle {
                                 Image(systemName: "circle")
                                     .foregroundStyle(Color.secondary)
                                     .font(.system(size: 16, weight: .medium))
@@ -505,11 +558,15 @@ private struct ChecklistDocumentRowView: View {
                             .strikethrough(false)
                             .foregroundStyle(.primary)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                        if showsRemoval {
+                            Text("已插入").font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(row.level != 1 && !canToggle)
+                .accessibilityHint(showsRemoval ? "从当前随堂笔记删除" : "")
             } else {
                 Button {
                     row.status = row.status == 0 ? 1 : 0
@@ -535,7 +592,7 @@ private struct ChecklistDocumentRowView: View {
 
     private var canToggle: Bool {
         if mode.isCoursePicking {
-            return row.isCoursePickable
+            return row.isCoursePickable || showsRemoval
         }
         if mode.allowToggleLevel1AndLevel2 {
             return true
@@ -553,9 +610,12 @@ private struct ChecklistDocumentRowView: View {
 
 private extension ChecklistTemplateRow {
     var isCoursePickable: Bool {
-        level >= 3
-            && status == 0
-            && !sourceID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        isLinkedCoursePackage && status == 0
+    }
+
+    var isLinkedCoursePackage: Bool {
+        level == 3
+            && UUID(uuidString: sourceID.trimmingCharacters(in: .whitespacesAndNewlines)) != nil
             && !sourceFile.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 }

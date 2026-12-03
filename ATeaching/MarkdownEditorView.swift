@@ -1998,7 +1998,6 @@ struct MarkdownStyleSettingsView: View {
     let onOpenQuickInput: () -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var colorScheme
     @State private var expandedRole: MarkdownStyleRole?
     @State private var activeFontRole: MarkdownStyleRole?
     @State private var activeColorRole: MarkdownStyleRole?
@@ -2070,7 +2069,7 @@ struct MarkdownStyleSettingsView: View {
             .padding(.horizontal, 14)
             .padding(.top, 8)
         }
-        .background { paletteLight.ignoresSafeArea() }
+        .background { MarkdownPopupBackdrop().ignoresSafeArea() }
         .sheet(item: $activeFontRole) { role in
             MarkdownFontSelectorView(
                 title: "\(role.rawValue) 字体",
@@ -2090,27 +2089,6 @@ struct MarkdownStyleSettingsView: View {
                         documentStyle.update(current, for: role)
                     }
                 )
-            )
-        }
-    }
-
-    private var paletteLight: some View {
-        let dark = colorScheme == .dark
-        return ZStack {
-            LinearGradient(
-                colors: dark
-                    ? [markdownHexColor(0x133849), markdownHexColor(0x1F2B4D), markdownHexColor(0x362044)]
-                    : [markdownHexColor(0xBCEBFA), markdownHexColor(0xDFE6FF), markdownHexColor(0xF6D6F0)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            RadialGradient(
-                colors: [markdownHexColor(0xA6B5FF).opacity(dark ? 0.46 : 0.82), .clear],
-                center: .topTrailing, startRadius: 8, endRadius: 510
-            )
-            RadialGradient(
-                colors: [markdownHexColor(0xF0AECF).opacity(dark ? 0.25 : 0.62), .clear],
-                center: .bottomTrailing, startRadius: 12, endRadius: 440
             )
         }
     }
@@ -2320,7 +2298,32 @@ private struct MarkdownStyleNumberField: View {
     }
 }
 
-private extension View {
+struct MarkdownPopupBackdrop: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let dark = colorScheme == .dark
+        return ZStack {
+            LinearGradient(
+                colors: dark
+                    ? [markdownHexColor(0x133849), markdownHexColor(0x1F2B4D), markdownHexColor(0x362044)]
+                    : [markdownHexColor(0xBCEBFA), markdownHexColor(0xDFE6FF), markdownHexColor(0xF6D6F0)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            RadialGradient(
+                colors: [markdownHexColor(0xA6B5FF).opacity(dark ? 0.46 : 0.82), .clear],
+                center: .topTrailing, startRadius: 8, endRadius: 510
+            )
+            RadialGradient(
+                colors: [markdownHexColor(0xF0AECF).opacity(dark ? 0.25 : 0.62), .clear],
+                center: .bottomTrailing, startRadius: 12, endRadius: 440
+            )
+        }
+    }
+}
+
+extension View {
     @ViewBuilder
     func markdownGlassButton(prominent: Bool = false) -> some View {
         if #available(macOS 26.0, iOS 26.0, *) {
@@ -2353,6 +2356,30 @@ private extension View {
         let shape = RoundedRectangle(cornerRadius: radius)
         return background(.background.opacity(0.38), in: shape)
             .overlay { shape.strokeBorder(.white.opacity(0.27)).allowsHitTesting(false) }
+    }
+}
+
+struct MarkdownPopupPanel<Content: View, Actions: View>: View {
+    let title: String
+    @ViewBuilder var content: Content
+    @ViewBuilder var actions: Actions
+
+    var body: some View {
+        content
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                HStack(spacing: 8) {
+                    Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 8)
+                    actions
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .markdownGlassControl(in: RoundedRectangle(cornerRadius: 18), interactive: false, clear: false)
+                .padding(.horizontal, 10)
+                .padding(.top, 8)
+            }
+            .background { MarkdownPopupBackdrop().ignoresSafeArea() }
     }
 }
 

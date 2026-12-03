@@ -122,7 +122,6 @@ struct NodeMarkdownEditorView: View {
     @State private var pendingClassUpdateCount = 0
     @State private var dirtyPackageItems: [TeachingCoursePackageChangeTracker.PackageDisplayItem] = []
     @State private var newPackageItems: [TeachingCoursePackageChangeTracker.PackageDisplayItem] = []
-    @State private var selectedNewPackageIDs: Set<String> = []
     @State private var pendingCutPackageNodes: [NodeMarkdownNode] = []
     @State private var pendingCutPackageOriginalIndex: Int?
     @State private var showPendingCutGuardAlert = false
@@ -134,11 +133,7 @@ struct NodeMarkdownEditorView: View {
     @State private var isPackageSyncRunning = false
     @State private var pendingPackageSync = false
 
-    @State private var showClassUpdateSheet = false
-    @State private var showNewPackagePlacementSheet = false
-    @State private var classUpdatePreview = TeachingCourseUpdatePreview(dirtyPackageCount: 0, newPackageCount: 0, chapterTargets: [])
-    @State private var selectedUpdateChapterPath = ""
-    @State private var selectedUpdateAnchorID = ""
+    @State private var classUpdatePresentation: NodeMarkdownClassUpdatePresentation?
     @State private var reflectionPresentation: ReflectionPresentation?
     @State private var reflectionFiles: [URL] = []
     @State private var reflectionIndex = 0
@@ -400,6 +395,8 @@ struct NodeMarkdownEditorView: View {
         .sheet(isPresented: $showLessonChecklistSheet) {
             TeachingLessonChecklistPickerView(
                 lessonCompletionFiles: lessonCompletionFiles,
+                courseStudent: resolveStudentForNotebook(),
+                prepareNotebookMutation: prepareNotebookForChecklistMutation,
                 onPick: { rows, checklistPath in
                     showLessonChecklistSheet = false
                     applyCoursePickedRows(rows, completionChecklistPath: checklistPath)
@@ -416,152 +413,45 @@ struct NodeMarkdownEditorView: View {
                 pendingCourseInsertAnchor = nil
             }
         ) { target in
-            NavigationStack {
-                ChecklistDocumentEditorView(
-                    fileURL: URL(fileURLWithPath: target.id),
-                    mode: .coursePicking,
-                    onCoursePick: { rows in
-                        courseChecklistPickingTarget = nil
-                        applyCoursePickedRows(rows, completionChecklistPath: target.id)
-                    }
-                )
-                .frame(minWidth: 720, minHeight: 520)
-            }
+            ChecklistDocumentEditorView(
+                fileURL: URL(fileURLWithPath: target.id),
+                mode: .coursePicking,
+                courseStudent: resolveStudentForNotebook(),
+                prepareNotebookMutation: prepareNotebookForChecklistMutation,
+                onCoursePick: { rows in
+                    courseChecklistPickingTarget = nil
+                    applyCoursePickedRows(rows, completionChecklistPath: target.id)
+                }
+            )
+            .nodeMarkdownAdaptiveSheetSize(width: 720, height: 520)
         }
-        .sheet(isPresented: $showClassUpdateSheet) {
-            NavigationStack {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("本次更新预览")
-                        .font(.headline)
-                    Text("脏包：\(max(classUpdatePreview.dirtyPackageCount, dirtyPackageItems.count))")
-                    Text("新包（将进入上课收集）：\(max(classUpdatePreview.newPackageCount, newPackageItems.count))")
-                    // 上课期间母本有更新机制暂停。上课中教师不修改母本，母本不会比随堂更新。
-                    // 若需恢复，取消下面注释：
-                    // if classUpdatePreview.sourceUpdatePackageCount > 0 {
-                    //     Text("母本有更新：\(classUpdatePreview.sourceUpdatePackageCount)")
-                    // }
-                    if classUpdatePreview.conflictPackageCount > 0 {
-                        Text("双方冲突：\(classUpdatePreview.conflictPackageCount)")
-                            .foregroundStyle(.red)
-                    }
-                    if !dirtyPackageItems.isEmpty {
-                        Divider()
-                        Text("脏包实时列表")
-                            .font(.subheadline.weight(.semibold))
-                        List(dirtyPackageItems) { item in
-                            Text(item.title.isEmpty ? "(空标题H3)" : item.title)
-                                .font(.body)
-                        }
-                        .frame(minHeight: 120, maxHeight: 180)
-                    }
-                    if !newPackageItems.isEmpty {
-                        Divider()
-                        Text("新包实时列表")
-                            .font(.subheadline.weight(.semibold))
-                        HStack(spacing: 10) {
-                            Button("全选") {
-                                selectedNewPackageIDs = Set(newPackageItems.map(\.id))
-                            }
-                            .buttonStyle(.plain)
-                            Button("全不选") {
-                                selectedNewPackageIDs.removeAll()
-                            }
-                            .buttonStyle(.plain)
-                            Text("已选 \(selectedNewPackageIDs.count) / \(newPackageItems.count)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        List(newPackageItems) { item in
-                            Button {
-                                if selectedNewPackageIDs.contains(item.id) {
-                                    selectedNewPackageIDs.remove(item.id)
-                                } else {
-                                    selectedNewPackageIDs.insert(item.id)
-                                }
-                            } label: {
-                                HStack(alignment: .top, spacing: 8) {
-                                    Image(systemName: selectedNewPackageIDs.contains(item.id) ? "checkmark.circle.fill" : "circle")
-                                        .foregroundStyle(selectedNewPackageIDs.contains(item.id) ? Color.accentColor : .secondary)
-                                    Text(item.title.isEmpty ? "(空标题H3)" : item.title)
-                                        .font(.body)
-                                    Spacer(minLength: 0)
-                                }
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        .frame(minHeight: 120, maxHeight: 180)
-                    }
-                    if !newPackageItems.isEmpty && !classUpdatePreview.chapterTargets.isEmpty {
-                        Divider()
-                        newPackagePlacementControls
-                    }
-                    Spacer()
-                }
-                .padding(16)
-                .navigationTitle("更新")
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("取消") { showClassUpdateSheet = false }
-                    }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("执行更新") {
-                            showClassUpdateSheet = false
-                            if !selectedNewPackageIDs.isEmpty, !classUpdatePreview.chapterTargets.isEmpty {
-                                showNewPackagePlacementSheet = true
-                            } else {
-                                runClassUpdate()
-                            }
-                        }
-                    }
-                }
+        .sheet(item: $classUpdatePresentation) { presentation in
+            NodeMarkdownClassUpdatePanel(presentation: presentation) { selectedIDs, placement in
+                classUpdatePresentation = nil
+                runClassUpdate(selectedNewPackageIDs: selectedIDs ?? [], placementTarget: placement)
             }
-        }
-        .sheet(isPresented: $showNewPackagePlacementSheet) {
-            NavigationStack {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("已选新包：\(selectedNewPackageIDs.count)")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                    newPackagePlacementControls
-                    Spacer()
-                }
-                .padding(16)
-                .frame(minWidth: 520, minHeight: 260)
-                .navigationTitle("新包插入位置")
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("返回") {
-                            showNewPackagePlacementSheet = false
-                            TeachingDebugLogStore.append("placement local=\(newPackageItems.count) preview=\(classUpdatePreview.newPackageCount) targets=\(classUpdatePreview.chapterTargets.count) selected=\(selectedNewPackageIDs.count)", category: "诊断·124·新包落位", force: true)
-                            showClassUpdateSheet = true
-                        }
-                    }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("完成") {
-                            showNewPackagePlacementSheet = false
-                            runClassUpdate()
-                        }
-                        .disabled(selectedUpdateChapterPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    }
-                }
-            }
+            .nodeMarkdownAdaptiveSheetSize(width: 540, height: 530)
         }
         .sheet(item: $reflectionPresentation) { presentation in
             reflectionSheetContent(openingURL: presentation.fileURL)
         }
         .sheet(isPresented: $showSyncFailureSheet) {
-            NavigationStack {
-                List(syncFailureMessages, id: \.self) { message in
-                    Text(message)
-                        .font(.body)
-                }
-                .navigationTitle("更新失败明细")
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("关闭") { showSyncFailureSheet = false }
+            MarkdownPopupPanel(title: "更新失败明细") {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(syncFailureMessages, id: \.self) { message in
+                            Text(message).frame(maxWidth: .infinity, alignment: .leading)
+                        }
                     }
+                    .padding(12)
+                    .markdownStyleSurface(radius: 14)
+                    .padding(12)
                 }
+            } actions: {
+                Button("关闭") { showSyncFailureSheet = false }
+                    .markdownGlassButton()
             }
+            .nodeMarkdownAdaptiveSheetSize(width: 540, height: 360)
         }
         .alert("剪切包未处理", isPresented: $showPendingCutGuardAlert) {
             Button("回退剪切") {
@@ -2341,6 +2231,11 @@ struct NodeMarkdownEditorView: View {
         )
     }
 
+    private func prepareNotebookForChecklistMutation() async throws {
+        commitPendingDraftBeforeSyncIfNeeded()
+        try await persistCurrentDocumentToDiskForSync()
+    }
+
     private func applyCoursePickedRows(_ rows: [ChecklistTemplateRow], completionChecklistPath: String?) {
         let diagnosticID = String(UUID().uuidString.prefix(8))
         TeachingCourseDiagnostic116.record(
@@ -2629,38 +2524,7 @@ struct NodeMarkdownEditorView: View {
         newPackageItems = packageChangeTracker.newPackageDisplayItems(
             document: document, structuralIndex: index, affectedH3IDs: affectedH3IDs
         )
-        let availableIDs = Set(newPackageItems.map(\.id))
-        if selectedNewPackageIDs.isEmpty, !availableIDs.isEmpty {
-            selectedNewPackageIDs = availableIDs
-        } else {
-            selectedNewPackageIDs = selectedNewPackageIDs.intersection(availableIDs)
-        }
         pendingClassUpdateCount = packageChangeTracker.localPendingCount()
-    }
-
-    private var selectedUpdateChapterTarget: TeachingCourseUpdateChapterTarget? {
-        classUpdatePreview.chapterTargets.first(where: { $0.relativePath == selectedUpdateChapterPath })
-    }
-
-    private var newPackagePlacementControls: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("新包落位")
-                .font(.subheadline.weight(.semibold))
-            Picker("目标章", selection: $selectedUpdateChapterPath) {
-                ForEach(classUpdatePreview.chapterTargets) { target in
-                    Text(target.displayName).tag(target.relativePath)
-                }
-            }
-            .pickerStyle(.menu)
-
-            Picker("插入位置", selection: $selectedUpdateAnchorID) {
-                Text("章末").tag("")
-                ForEach(selectedUpdateChapterTarget?.anchors ?? []) { anchor in
-                    Text("跟在：\(anchor.displayName)").tag(anchor.sourceID)
-                }
-            }
-            .pickerStyle(.menu)
-        }
     }
 
     private func requestClassUpdatePreview() {
@@ -2675,7 +2539,6 @@ struct NodeMarkdownEditorView: View {
                 try await persistCurrentDocumentToDiskForSync()
                 let preview = try await packageChangeTracker.loadPreview(student: student)
                 await MainActor.run {
-                    classUpdatePreview = preview
                     refreshLocalPackageListsAndLight()
                     let localDirtyCount = dirtyPackageItems.count
                     let localNewCount = newPackageItems.count
@@ -2687,22 +2550,13 @@ struct NodeMarkdownEditorView: View {
                         pendingClassUpdateCount,
                         preview.totalPendingCount
                     )
-                    if !newPackageItems.isEmpty {
-                        selectedNewPackageIDs = Set(newPackageItems.map(\.id))
-                    }
-                    if let first = preview.chapterTargets.first {
-                        selectedUpdateChapterPath = first.relativePath
-                        selectedUpdateAnchorID = ""
-                    } else {
-                        selectedUpdateChapterPath = ""
-                        selectedUpdateAnchorID = ""
-                    }
                     TeachingDebugLogStore.append(
                         "open update sheet counts | local(dirty:\(localDirtyCount),new:\(localNewCount)) preview(dirty:\(previewDirtyCount),new:\(previewNewCount),source:\(preview.sourceUpdatePackageCount),conflict:\(preview.conflictPackageCount)) display(dirty:\(displayDirtyCount),new:\(displayNewCount)) pending:\(pendingClassUpdateCount)",
                         category: "TeachingCourse.UpdatePreview"
                     )
-                    showClassUpdateSheet = true
-                    TeachingDebugLogStore.append("placement local=\(newPackageItems.count) preview=\(preview.newPackageCount) targets=\(preview.chapterTargets.count) selected=\(selectedNewPackageIDs.count)", category: "诊断·124·新包落位", force: true)
+                    classUpdatePresentation = NodeMarkdownClassUpdatePresentation(
+                        preview: preview, dirtyItems: dirtyPackageItems, newItems: newPackageItems
+                    )
                     statusMessage = "更新预览就绪。"
                 }
             } catch {
@@ -2713,23 +2567,14 @@ struct NodeMarkdownEditorView: View {
         }
     }
 
-    private func runClassUpdate() {
+    private func runClassUpdate(
+        selectedNewPackageIDs: Set<String>, placementTarget: TeachingCourseUpdatePlacementTarget?
+    ) {
         commitPendingDraftBeforeSyncIfNeeded()
         guard let student = resolveStudentForNotebook() else {
             statusMessage = "无法识别当前学生，更新失败。"
             return
         }
-        let placementTarget: TeachingCourseUpdatePlacementTarget? = {
-            guard !selectedNewPackageIDs.isEmpty,
-                  !selectedUpdateChapterPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                return nil
-            }
-            let anchor = selectedUpdateAnchorID.trimmingCharacters(in: .whitespacesAndNewlines)
-            return TeachingCourseUpdatePlacementTarget(
-                sourceFile: selectedUpdateChapterPath,
-                anchorSourceID: anchor.isEmpty ? nil : anchor
-            )
-        }()
         let preservedActiveNodeID = activeEditorRowIndex.flatMap { rowIndex in
             document.nodes.indices.contains(rowIndex) ? document.nodes[rowIndex].id : nil
         }
@@ -2933,8 +2778,7 @@ struct NodeMarkdownEditorView: View {
                 headings: headings(includingBody: isTeachingNotebookFile),
                 usesNotebookSearchScope: isTeachingNotebookFile,
                 expandMode: $tocExpandMode,
-                allowsReordering: !isReadOnlyRendered
-                    && (activeClassSession?.kind == .teaching || isLessonPlanEditor),
+                allowsReordering: !isReadOnlyRendered,
                 onMove: moveNodePackageFromTOC
             ) { selected in
                 activeSearchRowIndex = selected.rowIndex
@@ -2942,8 +2786,7 @@ struct NodeMarkdownEditorView: View {
                 textKit2NavigationRequestToken = requestToken
                 showTOCPopover = false
             }
-            .frame(width: 300, height: 360)
-            .padding(12)
+            .frame(width: 330, height: 390)
         }
     }
 
@@ -3505,7 +3348,7 @@ struct NodeMarkdownEditorView: View {
     }
 
     /// 移动目录项和它的全部下级节点。
-    private func moveNodePackageFromTOC(sourceID: UUID, after targetID: UUID) -> Bool {
+    private func moveNodePackageFromTOC(sourceID: UUID, targetID: UUID, before: Bool) -> Bool {
         guard sourceID != targetID else { return false }
         commitPendingDraftBeforeSyncIfNeeded()
         guard let sourceRow = documentIndex.row(for: sourceID),
@@ -3546,7 +3389,7 @@ struct NodeMarkdownEditorView: View {
                 statusMessage = "移动失败：找不到目标节点。"
                 return false
             }
-            insertIndex = reducedTargetRange.upperBound
+            insertIndex = before ? reducedTargetRange.lowerBound : reducedTargetRange.upperBound
         }
         document.nodes.insert(contentsOf: movingNodes, at: insertIndex)
         guard document != previousDocument else { return false }
@@ -4231,6 +4074,156 @@ struct NodeMarkdownEditorView: View {
 }
 
 // MARK: - NodeMarkdown设置页 - v1 - 提供背景主题12层图标与共享快捷输入配置入口
+struct NodeMarkdownClassUpdatePresentation: Identifiable {
+    let id = UUID()
+    let preview: TeachingCourseUpdatePreview
+    let dirtyItems: [TeachingCoursePackageChangeTracker.PackageDisplayItem]
+    let newItems: [TeachingCoursePackageChangeTracker.PackageDisplayItem]?
+}
+
+struct NodeMarkdownClassUpdatePanel: View {
+    let presentation: NodeMarkdownClassUpdatePresentation
+    let onApply: (Set<String>?, TeachingCourseUpdatePlacementTarget?) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var selectedNewPackageIDs: Set<String>
+    @State private var selectedUpdateChapterPath: String
+    @State private var selectedUpdateAnchorID = ""
+
+    init(presentation: NodeMarkdownClassUpdatePresentation,
+         onApply: @escaping (Set<String>?, TeachingCourseUpdatePlacementTarget?) -> Void) {
+        self.presentation = presentation
+        self.onApply = onApply
+        _selectedNewPackageIDs = State(initialValue: Set((presentation.newItems ?? []).map(\.id)))
+        _selectedUpdateChapterPath = State(initialValue: presentation.preview.chapterTargets.first?.relativePath ?? "")
+    }
+
+    private var classUpdatePreview: TeachingCourseUpdatePreview { presentation.preview }
+    private var dirtyPackageItems: [TeachingCoursePackageChangeTracker.PackageDisplayItem] { presentation.dirtyItems }
+    private var newPackageItems: [TeachingCoursePackageChangeTracker.PackageDisplayItem] { presentation.newItems ?? [] }
+    private var hasNewPackages: Bool { classUpdatePreview.newPackageCount > 0 || !newPackageItems.isEmpty }
+    private var selectedPackages: Set<String>? { presentation.newItems == nil ? nil : selectedNewPackageIDs }
+    private var willWriteNewPackages: Bool { hasNewPackages && selectedPackages?.isEmpty != true }
+
+    var body: some View {
+        MarkdownPopupPanel(title: "更新") {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 16) {
+                        Label("脏包 \(max(classUpdatePreview.dirtyPackageCount, dirtyPackageItems.count))",
+                              systemImage: "pencil")
+                        Label("新包 \(max(classUpdatePreview.newPackageCount, newPackageItems.count))",
+                              systemImage: "plus.circle")
+                        if classUpdatePreview.conflictPackageCount > 0 {
+                            Label("冲突 \(classUpdatePreview.conflictPackageCount)", systemImage: "exclamationmark.triangle")
+                                .foregroundStyle(.red)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                    .markdownStyleSurface(radius: 14)
+                    if hasNewPackages {
+                        Group {
+                            if classUpdatePreview.chapterTargets.isEmpty {
+                                Text("没有可选章节。选中的新包将进入上课收集。")
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                newPackagePlacementControls
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                        .markdownStyleSurface(radius: 14)
+                    }
+                    if !newPackageItems.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text("新包").font(.headline)
+                                Text("已选 \(selectedNewPackageIDs.count) / \(newPackageItems.count)")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                Spacer()
+                                Button("全选") { selectedNewPackageIDs = Set(newPackageItems.map(\.id)) }
+                                    .markdownGlassButton()
+                                Button("全不选") { selectedNewPackageIDs.removeAll() }
+                                    .markdownGlassButton()
+                            }
+                            ForEach(newPackageItems) { item in
+                                Toggle(item.title.isEmpty ? "空标题 H3" : item.title, isOn: Binding(
+                                    get: { selectedNewPackageIDs.contains(item.id) },
+                                    set: { checked in
+                                        if checked { selectedNewPackageIDs.insert(item.id) }
+                                        else { selectedNewPackageIDs.remove(item.id) }
+                                    }
+                                ))
+                            }
+                        }
+                        .padding(12)
+                        .markdownStyleSurface(radius: 14)
+                    }
+                    if !dirtyPackageItems.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("脏包").font(.headline)
+                            ForEach(dirtyPackageItems) { item in
+                                Text(item.title.isEmpty ? "空标题 H3" : item.title)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                        .markdownStyleSurface(radius: 14)
+                    }
+                }
+                .padding(12)
+            }
+        } actions: {
+            Button("取消") { dismiss() }
+                .markdownGlassButton()
+            Button("执行更新") {
+                let placement = !willWriteNewPackages ? nil : selectedUpdateChapterTarget.map { target in
+                    TeachingCourseUpdatePlacementTarget(
+                        sourceFile: target.relativePath,
+                        anchorSourceID: selectedUpdateAnchorID.isEmpty ? nil : selectedUpdateAnchorID
+                    )
+                }
+                onApply(selectedPackages, placement)
+            }
+            .markdownGlassButton(prominent: true)
+            .disabled(willWriteNewPackages && !classUpdatePreview.chapterTargets.isEmpty
+                      && selectedUpdateChapterTarget == nil)
+        }
+    }
+
+    private var selectedUpdateChapterTarget: TeachingCourseUpdateChapterTarget? {
+        classUpdatePreview.chapterTargets.first(where: { $0.relativePath == selectedUpdateChapterPath })
+    }
+
+    private var newPackagePlacementControls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("新包落位")
+                .font(.subheadline.weight(.semibold))
+            Picker("目标章", selection: Binding(
+                get: { selectedUpdateChapterPath },
+                set: { path in
+                    selectedUpdateChapterPath = path
+                    selectedUpdateAnchorID = ""
+                }
+            )) {
+                ForEach(classUpdatePreview.chapterTargets) { target in
+                    Text(target.displayName).tag(target.relativePath)
+                }
+            }
+            .pickerStyle(.menu)
+
+            Picker("插入位置", selection: $selectedUpdateAnchorID) {
+                Text("章末").tag("")
+                ForEach(selectedUpdateChapterTarget?.anchors ?? []) { anchor in
+                    Text("跟在：\(anchor.displayName)").tag(anchor.sourceID)
+                }
+            }
+            .pickerStyle(.menu)
+        }
+    }
+
+}
+
 private struct NodeMarkdownSettingsSheet: View {
     @Binding var documentStyle: NodeMarkdownDocumentStyle
     @Binding var quickInputSettings: MarkdownQuickInputSettings
@@ -4248,7 +4241,7 @@ private struct NodeMarkdownSettingsSheet: View {
     private let editableStyleRoles = NodeMarkdownStyleRole.orderedByLevel
 
     var body: some View {
-        NavigationStack {
+        MarkdownPopupPanel(title: "文档设置") {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     Text("编辑器主题")
@@ -4270,7 +4263,7 @@ private struct NodeMarkdownSettingsSheet: View {
                     } label: {
                         Label("清除背景色", systemImage: "eraser")
                     }
-                    .appGlassButtonStyle()
+                    .markdownGlassButton()
                     .help("恢复为跟随深浅色背景")
                     Picker("深浅模式", selection: Binding(
                         get: { documentStyle.preferredScheme },
@@ -4327,7 +4320,7 @@ private struct NodeMarkdownSettingsSheet: View {
                             }
                             .frame(maxWidth: 320, alignment: .leading)
                         }
-                        .buttonStyle(.bordered)
+                        .markdownGlassButton()
 
                         HStack {
                             Text("字号")
@@ -4443,7 +4436,7 @@ private struct NodeMarkdownSettingsSheet: View {
                             } label: {
                                 Image(systemName: "paintpalette")
                             }
-                            .appGlassButtonStyle()
+                            .markdownGlassButton()
                             .help("自选颜色")
                         }
 
@@ -4487,7 +4480,7 @@ private struct NodeMarkdownSettingsSheet: View {
                         } label: {
                             Image(systemName: "arrow.counterclockwise")
                         }
-                        .appGlassButtonStyle()
+                        .markdownGlassButton()
                         .help("重置图标")
                     }
 
@@ -4518,25 +4511,16 @@ private struct NodeMarkdownSettingsSheet: View {
                         } label: {
                             Image(systemName: "bolt.circle")
                         }
-                            .appGlassButtonStyle()
+                            .markdownGlassButton()
                         .help("编辑快捷输入")
                     }
                 }
                 .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .navigationTitle("Node 设置")
-            .toolbar {
-                ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        dismiss()
-                    } label: {
-                        Image(systemName: "checkmark")
-                    }
-                    .appGlassButtonStyle(.prominent)
-                    .help("完成")
-                }
-            }
+        } actions: {
+            Button("完成", systemImage: "checkmark") { dismiss() }
+                .markdownGlassButton(prominent: true)
         }
         .sheet(isPresented: $showQuickInputSheet) {
             MarkdownQuickInputSettingsView(
@@ -4848,46 +4832,43 @@ private func nodeMarkdownBuildSearchResults(in nodes: [NodeMarkdownNode], query:
     }
 }
 
-private struct NodeMarkdownTOCDragSource: ViewModifier {
-    let nodeID: UUID
-    let enabled: Bool
-
-    func body(content: Content) -> some View {
-        if enabled {
-            content.draggable(nodeID.uuidString)
-        } else {
-            content
-        }
-    }
-}
-
 private struct NodeMarkdownTOCPanelView: View {
     let headings: [NodeMarkdownHeading]
     let usesNotebookSearchScope: Bool
     @AppStorage("teachingNotebookTOCSearchScope") private var notebookTOCSearchScope = NodeMarkdownSearchScope.l3
     @Binding var expandMode: NodeMarkdownTOCExpandMode
     let allowsReordering: Bool
-    let onMove: (UUID, UUID) -> Bool
+    let onMove: (UUID, UUID, Bool) -> Bool
     let onSelect: (NodeMarkdownHeading) -> Void
     @State private var searchText = ""
     @State private var expandedL1NodeIDs: Set<UUID> = []
     @State private var dropTargetNodeID: UUID?
+    @State private var draggingNodeID: UUID?
+    @State private var dragLocation: CGPoint?
     @State private var rowFrames: [UUID: CGRect] = [:]
     @State private var scrollViewportHeight: CGFloat = 0
     @State private var autoScrollTask: Task<Void, Never>?
 
     var body: some View {
+        MarkdownPopupPanel(title: "目录") {
+            outlineContent.padding(10)
+        } actions: {
+            Picker("展开层级", selection: $expandMode) {
+                ForEach(NodeMarkdownTOCExpandMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 104)
+        }
+    }
+
+    private var outlineContent: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 TextField("搜索", text: $searchText)
                     .textFieldStyle(.roundedBorder)
-                Picker("", selection: $expandMode) {
-                    ForEach(NodeMarkdownTOCExpandMode.allCases) { mode in
-                        Text(mode.title).tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 104)
             }
             if usesNotebookSearchScope {
                 NodeMarkdownSearchScopePicker(scope: $notebookTOCSearchScope)
@@ -4926,15 +4907,13 @@ private struct NodeMarkdownTOCPanelView: View {
                     }
                     .onPreferenceChange(NodeMarkdownTOCRowFramePreferenceKey.self) { frames in
                         rowFrames = frames
+                        updateDropTarget()
+                    }
+                    .onChange(of: dragLocation) { _, _ in
+                        updateDropTarget()
                         updateAutoScroll(using: proxy)
                     }
-                    .onChange(of: dropTargetNodeID) { _, _ in
-                        updateAutoScroll(using: proxy)
-                    }
-                    .onDisappear {
-                        autoScrollTask?.cancel()
-                        autoScrollTask = nil
-                    }
+                    .onDisappear { clearDrag() }
                 }
             }
         }
@@ -5029,47 +5008,87 @@ private struct NodeMarkdownTOCPanelView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .modifier(NodeMarkdownTOCDragSource(nodeID: heading.nodeID, enabled: canReorder))
+            if canReorder {
+                Image(systemName: "line.3.horizontal")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 32, height: 30)
+                    .contentShape(Rectangle())
+                    .help("拖动节点包")
+                    .accessibilityLabel("拖动 \(heading.title)")
+                    .gesture(
+                        DragGesture(minimumDistance: 4, coordinateSpace: .named("NodeMarkdownTOCScroll"))
+                            .onChanged { value in
+                                draggingNodeID = heading.nodeID
+                                dragLocation = value.location
+                            }
+                            .onEnded { value in
+                                dragLocation = value.location
+                                updateDropTarget()
+                                defer { clearDrag() }
+                                guard let targetID = dropTargetNodeID, let frame = rowFrames[targetID] else { return }
+                                _ = onMove(heading.nodeID, targetID, value.location.y < frame.midY)
+                            }
+                    )
+            }
         }
+        .markdownStyleSurface(radius: 9)
         .background(
-            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .fill(dropTargetNodeID == heading.nodeID ? Color.accentColor.opacity(0.18) : Color.clear)
+            dropTargetNodeID == heading.nodeID ? Color.accentColor.opacity(0.25) : Color.clear,
+            in: RoundedRectangle(cornerRadius: 9)
         )
 
-        if canReorder {
-            row
-                .contentShape(Rectangle())
-                .dropDestination(for: String.self) { items, _ in
-                    guard let rawID = items.first,
-                          let sourceID = UUID(uuidString: rawID) else { return false }
-                    return onMove(sourceID, heading.nodeID)
-                } isTargeted: { isTargeted in
-                    if isTargeted {
-                        dropTargetNodeID = heading.nodeID
-                    } else if dropTargetNodeID == heading.nodeID {
-                        dropTargetNodeID = nil
-                    }
-                }
-        } else {
-            row
+        row
+    }
+
+    private func updateDropTarget() {
+        guard let point = dragLocation, point.y >= 0, point.y <= scrollViewportHeight else {
+            dropTargetNodeID = nil
+            return
         }
+        dropTargetNodeID = displayHeadings.first { heading in
+            guard heading.nodeID != draggingNodeID, heading.level <= 3,
+                  let frame = rowFrames[heading.nodeID] else { return false }
+            return frame.insetBy(dx: 0, dy: -3).contains(point)
+        }?.nodeID
+    }
+
+    private func clearDrag() {
+        draggingNodeID = nil
+        dragLocation = nil
+        dropTargetNodeID = nil
+        autoScrollTask?.cancel()
+        autoScrollTask = nil
+    }
+
+    private enum ScrollDirection: Int { case up = -1, down = 1 }
+
+    private var scrollDirection: ScrollDirection? {
+        guard let point = dragLocation, scrollViewportHeight > 0 else { return nil }
+        if point.y < 28 { return .up }
+        if point.y > scrollViewportHeight - 28 { return .down }
+        return nil
     }
 
     private func updateAutoScroll(using proxy: ScrollViewProxy) {
-        autoScrollTask?.cancel()
-        autoScrollTask = nil
-        guard let targetID = dropTargetNodeID,
-              let frame = rowFrames[targetID],
-              scrollViewportHeight > 0,
-              frame.maxY >= scrollViewportHeight - 56,
-              let startIndex = displayHeadings.firstIndex(where: { $0.nodeID == targetID }) else { return }
-
+        guard scrollDirection != nil else {
+            autoScrollTask?.cancel()
+            autoScrollTask = nil
+            return
+        }
+        guard autoScrollTask == nil else { return }
         autoScrollTask = Task { @MainActor in
-            var index = startIndex
-            while !Task.isCancelled, dropTargetNodeID != nil, index < displayHeadings.count - 1 {
-                index = min(displayHeadings.count - 1, index + 5)
-                withAnimation(.linear(duration: 0.08)) {
-                    proxy.scrollTo(displayHeadings[index].nodeID, anchor: .bottom)
+            while !Task.isCancelled, let direction = scrollDirection {
+                let visible = displayHeadings.indices.filter { index in
+                    guard let frame = rowFrames[displayHeadings[index].nodeID] else { return false }
+                    return frame.maxY > 0 && frame.minY < scrollViewportHeight
+                }
+                let edge = direction == .up ? visible.first : visible.last
+                if let edge {
+                    let next = edge + direction.rawValue
+                    if displayHeadings.indices.contains(next) {
+                        proxy.scrollTo(displayHeadings[next].nodeID, anchor: direction == .up ? .top : .bottom)
+                    }
                 }
                 try? await Task.sleep(for: .milliseconds(85))
             }
@@ -5993,7 +6012,7 @@ nonisolated private struct NodeMarkdownRenderStyleCache {
     }
 }
 
-private extension View {
+extension View {
     @ViewBuilder
     func nodeMarkdownAdaptiveSheetSize(width: CGFloat, height: CGFloat) -> some View {
         #if os(macOS)

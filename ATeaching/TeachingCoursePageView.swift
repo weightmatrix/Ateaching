@@ -94,16 +94,9 @@ struct TeachingCoursePageView: View {
     @State private var isNotesSessionActive = false
     @State private var showLessonChecklistSheet = false
     @State private var lessonCompletionFiles: [URL] = []
-    @State private var showUpdatePreviewSheet = false
-    @State private var updatePreview = TeachingCourseUpdatePreview(
-        dirtyPackageCount: 0,
-        newPackageCount: 0,
-        chapterTargets: []
-    )
+    @State private var updatePresentation: NodeMarkdownClassUpdatePresentation?
     @State private var pendingUpdateCount = 0
     @State private var packageChangeTracker = TeachingCoursePackageChangeTracker()
-    @State private var selectedUpdateChapterPath = ""
-    @State private var selectedUpdateAnchorID = ""
     @State private var showReflectionSheet = false
     @State private var reflectionOpeningFileURL: URL?
     @State private var reflectionFiles: [URL] = []
@@ -262,107 +255,35 @@ struct TeachingCoursePageView: View {
             }
             #endif
             .sheet(isPresented: $showLessonChecklistSheet) {
-                NavigationStack {
-                    Group {
-                        if lessonCompletionFiles.isEmpty {
-                            ContentUnavailableView(
-                                "暂无可用完成清单",
-                                systemImage: "doc.text.magnifyingglass",
-                                description: Text("请先执行上课准备，生成“教案_*_完成情况_*”文件。")
-                            )
-                        } else {
-                            List(lessonCompletionFiles, id: \.path) { fileURL in
-                                Button {
-                                    courseChecklistPickingTarget = CourseChecklistPickingTarget(id: fileURL.path)
-                                    showLessonChecklistSheet = false
-                                } label: {
-                                    Text(fileURL.deletingPathExtension().lastPathComponent)
-                                        .font(.body)
-                                        .lineLimit(1)
-                                }
-                            }
-                        }
-                    }
-                    .frame(minWidth: 520, minHeight: 320)
-                    .navigationTitle("教案完成清单")
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("关闭") {
-                                showLessonChecklistSheet = false
-                            }
-                        }
-                    }
-                }
+                TeachingLessonChecklistPickerView(
+                    lessonCompletionFiles: lessonCompletionFiles,
+                    courseStudent: student,
+                    prepareNotebookMutation: nil,
+                    onPick: { rows, path in
+                        showLessonChecklistSheet = false
+                        applyCoursePickedRows(rows, completionChecklistPath: path)
+                    },
+                    onClose: { showLessonChecklistSheet = false }
+                )
             }
             .sheet(item: $courseChecklistPickingTarget) { target in
-                NavigationStack {
-                    ChecklistDocumentEditorView(
-                        fileURL: URL(fileURLWithPath: target.id),
-                        mode: .coursePicking,
-                        onCoursePick: { rows in
-                            applyCoursePickedRows(rows, completionChecklistPath: target.id)
-                        }
-                    )
-                    .frame(minWidth: 720, minHeight: 520)
-                }
+                ChecklistDocumentEditorView(
+                    fileURL: URL(fileURLWithPath: target.id),
+                    mode: .coursePicking,
+                    courseStudent: student,
+                    onCoursePick: { rows in
+                        courseChecklistPickingTarget = nil
+                        applyCoursePickedRows(rows, completionChecklistPath: target.id)
+                    }
+                )
+                .nodeMarkdownAdaptiveSheetSize(width: 720, height: 520)
             }
-            .sheet(isPresented: $showUpdatePreviewSheet) {
-                NavigationStack {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("本次更新预览")
-                            .font(.headline)
-                        Text("脏包：\(updatePreview.dirtyPackageCount)")
-                        Text("新包（将进入上课收集）：\(updatePreview.newPackageCount)")
-                        // 上课期间母本有更新机制暂停。上课中教师不修改母本，母本不会比随堂更新。
-                        // 若需恢复，取消下面注释：
-                        // if updatePreview.sourceUpdatePackageCount > 0 {
-                        //     Text("母本有更新：\(updatePreview.sourceUpdatePackageCount)")
-                        // }
-                        if updatePreview.conflictPackageCount > 0 {
-                            Text("双方冲突：\(updatePreview.conflictPackageCount)")
-                                .foregroundStyle(.red)
-                        }
-                        if updatePreview.newPackageCount > 0 && !updatePreview.chapterTargets.isEmpty {
-                            Divider()
-                            Text("新包落位")
-                                .font(.subheadline.weight(.semibold))
-                            Picker("目标章", selection: $selectedUpdateChapterPath) {
-                                ForEach(updatePreview.chapterTargets) { target in
-                                    Text(target.displayName).tag(target.relativePath)
-                                }
-                            }
-                            .pickerStyle(.menu)
-
-                            Picker("插入位置", selection: $selectedUpdateAnchorID) {
-                                Text("章末").tag("")
-                                ForEach(selectedUpdateChapterTarget?.anchors ?? []) { anchor in
-                                    Text("跟在：\(anchor.displayName)").tag(anchor.sourceID)
-                                }
-                            }
-                            .pickerStyle(.menu)
-                        }
-                        Text("说明：脏包回传母本；母本更新写入随堂笔记；双方冲突不会自动覆盖；新包可按上方目标落位。")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                    }
-                    .padding(16)
-                    .navigationTitle("更新")
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("取消") {
-                                showUpdatePreviewSheet = false
-                            }
-                        }
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("执行更新") {
-                                showUpdatePreviewSheet = false
-                                runUpdate()
-                            }
-                            .disabled(isRunningWorkflow)
-                        }
-                    }
+            .sheet(item: $updatePresentation) { presentation in
+                NodeMarkdownClassUpdatePanel(presentation: presentation) { _, placement in
+                    updatePresentation = nil
+                    runUpdate(placementTarget: placement)
                 }
+                .nodeMarkdownAdaptiveSheetSize(width: 540, height: 390)
             }
             .sheet(isPresented: $showReflectionSheet) {
                 NavigationStack {
@@ -949,7 +870,7 @@ struct TeachingCoursePageView: View {
         "🗓️·课程页·\(student.name)"
     }
 
-    private func runUpdate() {
+    private func runUpdate(placementTarget: TeachingCourseUpdatePlacementTarget?) {
         guard !isRunningWorkflow else { return }
         let preflight = TeachingCommercialReadinessVerifier.preflight(students: [student], requireSyncPath: false)
         guard preflight.canProceed else {
@@ -958,17 +879,6 @@ struct TeachingCoursePageView: View {
         }
         isRunningWorkflow = true
         modeStatusMessage = "正在回传更新..."
-        let placementTarget: TeachingCourseUpdatePlacementTarget? = {
-            guard updatePreview.newPackageCount > 0,
-                  !selectedUpdateChapterPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                return nil
-            }
-            let anchor = selectedUpdateAnchorID.trimmingCharacters(in: .whitespacesAndNewlines)
-            return TeachingCourseUpdatePlacementTarget(
-                sourceFile: selectedUpdateChapterPath,
-                anchorSourceID: anchor.isEmpty ? nil : anchor
-            )
-        }()
         Task(priority: .userInitiated) {
             do {
                 let summary = try await TeachingCoursePackageSyncExecutor.syncDirtyPackages(
@@ -998,15 +908,9 @@ struct TeachingCoursePageView: View {
                 let preview = try await packageChangeTracker.loadPreview(student: student)
                 await MainActor.run {
                     isRunningWorkflow = false
-                    updatePreview = preview
-                    if let first = preview.chapterTargets.first {
-                        selectedUpdateChapterPath = first.relativePath
-                        selectedUpdateAnchorID = ""
-                    } else {
-                        selectedUpdateChapterPath = ""
-                        selectedUpdateAnchorID = ""
-                    }
-                    showUpdatePreviewSheet = true
+                    updatePresentation = NodeMarkdownClassUpdatePresentation(
+                        preview: preview, dirtyItems: [], newItems: nil
+                    )
                     modeStatusMessage = "更新预览就绪。"
                 }
             } catch {
@@ -1295,10 +1199,6 @@ struct TeachingCoursePageView: View {
     private func exportReflectionCurrentFile() {
         guard currentReflectionFileURL != nil else { return }
         reflectionExportImageToken += 1
-    }
-
-    private var selectedUpdateChapterTarget: TeachingCourseUpdateChapterTarget? {
-        updatePreview.chapterTargets.first { $0.relativePath == selectedUpdateChapterPath }
     }
 
     private func schedulePendingUpdateRefresh(
