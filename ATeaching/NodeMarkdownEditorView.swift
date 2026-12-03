@@ -4235,6 +4235,8 @@ private struct NodeMarkdownSettingsSheet: View {
         MarkdownFontOption(postScriptName: appleSystemMonospacedFontName, displayName: "Apple 系统等宽", isChinese: false),
         MarkdownFontOption(postScriptName: "PingFangSC-Regular", displayName: "苹方-简 常规", isChinese: true)
     ]
+    @AppStorage(TeachingAnnotationInk.colorKey) private var annotationColor = Data()
+    @AppStorage(TeachingAnnotationInk.widthKey) private var annotationWidth = TeachingAnnotationInk.defaultWidth
     @Environment(\.dismiss) private var dismiss
 
     private let paletteItems = markdownPresetPalette()
@@ -4274,6 +4276,18 @@ private struct NodeMarkdownSettingsSheet: View {
                         Text("固定深色").tag(NodeMarkdownPreferredScheme.dark)
                     }
                     .pickerStyle(.segmented)
+
+                    Divider()
+
+                    Text("批注笔迹").font(.headline)
+                    ColorPicker("笔迹颜色", selection: Binding(
+                        get: { TeachingAnnotationInk.color(from: annotationColor) },
+                        set: { annotationColor = TeachingAnnotationInk.encode($0) }
+                    ), supportsOpacity: false)
+                    MarkdownStyleNumberField(title: "笔迹粗细", unit: "pt", value: $annotationWidth,
+                                             range: TeachingAnnotationInk.widthRange,
+                                             presets: [1, 2, 3, 4, 6, 8, 12, 16])
+                        .frame(maxWidth: 160, alignment: .leading)
 
                     Divider()
 

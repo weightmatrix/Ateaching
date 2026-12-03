@@ -5,6 +5,24 @@ import Combine
 import AppKit
 #endif
 
+struct TeachingAnnotationInk {
+    static let colorKey = "teaching.annotation.inkColor"
+    static let widthKey = "teaching.annotation.inkWidth"
+    static let defaultWidth = 3.0
+    static let widthRange = 1.0...16.0
+
+    var color: Color
+    var width: Double
+
+    static func color(from data: Data) -> Color {
+        (try? JSONDecoder().decode(NodeMarkdownColorRecord.self, from: data))?.styleColor.0 ?? .red
+    }
+
+    static func encode(_ color: Color) -> Data {
+        (try? JSONEncoder().encode(NodeMarkdownColorRecord(color: color, semanticColor: nil))) ?? Data()
+    }
+}
+
 // MARK: - 上课批注 - v1 - 临时图层：批注/橡皮/清除，批注内容跟随页面滚动，属于上层临时内容
 // 895：上课时在左上角按键组右端加批注按钮群；屏蔽点击编辑、可滚动、内容跟随页面、临时、清除清空、颜色红色
 // 896：批注/橡皮按钮激活时高亮；激活状态下再次点击关闭批注状态；笔/橡皮状态互相切换
@@ -118,12 +136,18 @@ struct TeachingAnnotationToolbarControl: View {
 // MARK: - 批注画布宿主 - SwiftUI 挂载层；macOS 提供原生覆盖画布，iOS 为空视图
 struct TeachingAnnotationCanvasHost: View {
     @ObservedObject var controller: TeachingAnnotationController
+    @AppStorage(TeachingAnnotationInk.colorKey) private var inkColor = Data()
+    @AppStorage(TeachingAnnotationInk.widthKey) private var inkWidth = TeachingAnnotationInk.defaultWidth
 
     var body: some View {
+        let range = TeachingAnnotationInk.widthRange
+        let width = inkWidth.isFinite ? min(range.upperBound, max(range.lowerBound, inkWidth))
+            : TeachingAnnotationInk.defaultWidth
+        let ink = TeachingAnnotationInk(color: TeachingAnnotationInk.color(from: inkColor), width: width)
         #if os(macOS)
-        AnnotationCanvasRepresentable(controller: controller)
+        AnnotationCanvasRepresentable(controller: controller, ink: ink)
         #else
-        TeachingMobileAnnotationCanvas(controller: controller)
+        TeachingMobileAnnotationCanvas(controller: controller, ink: ink)
         #endif
     }
 }
@@ -131,12 +155,14 @@ struct TeachingAnnotationCanvasHost: View {
 #if os(iOS)
 private struct TeachingMobileAnnotationCanvas: View {
     @ObservedObject var controller: TeachingAnnotationController
-    @State private var strokes: [[CGPoint]] = []
+    let ink: TeachingAnnotationInk
+    @State private var strokes: [TeachingAnnotationStroke] = []
     @State private var isDrawing = false
 
     var body: some View {
         Canvas { context, _ in
-            for points in strokes {
+            for stroke in strokes {
+                let points = stroke.points
                 guard let first = points.first else { continue }
                 var path = Path()
                 path.move(to: first)
@@ -145,7 +171,7 @@ private struct TeachingMobileAnnotationCanvas: View {
                 } else {
                     for point in points.dropFirst() { path.addLine(to: point) }
                 }
-                context.stroke(path, with: .color(.red), style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
+                context.stroke(path, with: .color(stroke.color), style: StrokeStyle(lineWidth: stroke.lineWidth, lineCap: .round, lineJoin: .round))
             }
         }
         .contentShape(Rectangle())
@@ -154,11 +180,14 @@ private struct TeachingMobileAnnotationCanvas: View {
                 guard controller.isActive else { return }
                 if controller.tool == .eraser {
                     strokes.removeAll { points in
-                        points.contains { hypot($0.x - value.location.x, $0.y - value.location.y) < 14 }
+                        points.points.contains { hypot($0.x - value.location.x, $0.y - value.location.y) < 14 }
                     }
                 } else {
-                    if !isDrawing { strokes.append([]); isDrawing = true }
-                    strokes[strokes.count - 1].append(value.location)
+                    if !isDrawing || strokes.isEmpty {
+                        strokes.append(TeachingAnnotationStroke(points: [], color: ink.color, lineWidth: ink.width))
+                        isDrawing = true
+                    }
+                    strokes[strokes.count - 1].points.append(value.location)
                 }
                 controller.handleStrokesDidChange(strokes.count)
             }
@@ -174,6 +203,7 @@ private struct TeachingMobileAnnotationCanvas: View {
 #if os(macOS)
 private struct AnnotationCanvasRepresentable: NSViewRepresentable {
     @ObservedObject var controller: TeachingAnnotationController
+    let ink: TeachingAnnotationInk
 
     func makeNSView(context: Context) -> TeachingAnnotationCanvasView {
         let view = TeachingAnnotationCanvasView()
@@ -183,6 +213,7 @@ private struct AnnotationCanvasRepresentable: NSViewRepresentable {
 
     func updateNSView(_ nsView: TeachingAnnotationCanvasView, context: Context) {
         nsView.controller = controller
+        nsView.ink = ink
         nsView.updateInput(active: controller.isActive, tool: controller.tool)
         if nsView.lastAppliedClearToken != controller.clearToken {
             nsView.lastAppliedClearToken = controller.clearToken
@@ -256,8 +287,14 @@ final class TeachingAnnotationCanvasView: NSView {
     private weak var scrollView: NSScrollView?
     private weak var observedClipView: NSClipView?
 
-    static let strokeColor = Color.red
-    static let strokeLineWidth: CGFloat = 3
+    var ink = TeachingAnnotationInk(color: .red, width: TeachingAnnotationInk.defaultWidth)
+    private let documentMask = CAShapeLayer()
+    private var lastDrawingRect: NSRect?
+    private var contentLayoutObservation: NSKeyValueObservation?
+    private var gestureNumber: Int?
+    private var receivedDrags = 0
+    private static let penCursor = makeCursor(eraser: false)
+    private static let eraserCursor = makeCursor(eraser: true)
     static let eraserHitRadius: CGFloat = 10
 
     override var isFlipped: Bool { true }
@@ -265,18 +302,87 @@ final class TeachingAnnotationCanvasView: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { isInputActive }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        guard isInputActive, let window, let superview,
-              window.contentLayoutRect.contains(superview.convert(point, to: nil)) else { return nil }
+        guard isInputActive, let superview,
+              drawingRect.contains(convert(point, from: superview)) else { return nil }
         return super.hitTest(point)
     }
 
+    // Same viewport for cursor, drawing and the layer mask; the latter hides already cached ink.
+    private var drawingRect: NSRect {
+        guard let window else { return .zero }
+        return convert(window.contentLayoutRect, from: nil).intersection(visibleRect)
+    }
+
+    private func refreshDrawingClip() {
+        let rect = drawingRect
+        guard lastDrawingRect != rect else { return }
+        lastDrawingRect = rect
+        // The AppKit backing layer may use the opposite Y-axis from this flipped NSView.
+        let layerPath = rect.isEmpty ? nil : CGPath(rect: convertToLayer(rect), transform: nil)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        documentMask.frame = layer?.bounds ?? bounds
+        documentMask.path = layerPath
+        layer?.mask = documentMask
+        CATransaction.commit()
+        setNeedsDisplay(bounds)
+        window?.invalidateCursorRects(for: self)
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        let rect = drawingRect
+        guard isInputActive, !rect.isEmpty else { return }
+        addCursorRect(rect, cursor: tool == .pen ? Self.penCursor : Self.eraserCursor)
+    }
+
+    private static func makeCursor(eraser: Bool) -> NSCursor {
+        let size = NSSize(width: 13, height: 13)
+        let image = NSImage(size: size, flipped: false) { _ in
+            if eraser {
+                let shape = NSBezierPath()
+                shape.move(to: NSPoint(x: 2.6, y: 5.1))
+                shape.line(to: NSPoint(x: 7.3, y: 10.4))
+                shape.line(to: NSPoint(x: 10.8, y: 7.3))
+                shape.line(to: NSPoint(x: 6.1, y: 2))
+                shape.close()
+                NSColor.white.setFill()
+                shape.fill()
+                NSColor.black.setStroke()
+                shape.lineWidth = 0.9
+                shape.stroke()
+            } else {
+                NSColor.white.setFill()
+                NSBezierPath(ovalIn: NSRect(x: 4, y: 4, width: 5, height: 5)).fill()
+                NSColor.black.setFill()
+                NSBezierPath(ovalIn: NSRect(x: 5, y: 5, width: 3, height: 3)).fill()
+            }
+            return true
+        }
+        return NSCursor(image: image, hotSpot: NSPoint(x: size.width / 2, y: size.height / 2))
+    }
+
+    private func reportInput(_ phase: String) {
+        TeachingDebugLogStore.append(
+            "canvas=\(phase) window=\(window?.windowNumber ?? -1) tool=\(tool) active=\(isInputActive) down=\(gestureNumber ?? -1) drags=\(receivedDrags) strokes=\(strokes.count) canvas=\(bounds) clip=\(drawingRect)",
+            category: "诊断·批注", force: true
+        )
+    }
+
     func updateInput(active: Bool, tool: TeachingAnnotationTool) {
+        let changed = isInputActive != active || self.tool != tool
         if !active || self.tool != tool {
+            if gestureNumber != nil { reportInput("interrupted") }
+            gestureNumber = nil
             finishStroke()
             mouseSampling.end()
         }
         self.tool = tool
         isInputActive = active
+        if changed {
+            window?.invalidateCursorRects(for: self)
+            reportInput(active ? "enabled" : "disabled")
+        }
         if !active, window?.firstResponder === self {
             window?.makeFirstResponder(nil)
         }
@@ -307,15 +413,20 @@ final class TeachingAnnotationCanvasView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        contentLayoutObservation = window?.observe(\.contentLayoutRect) { [weak self] _, _ in
+            DispatchQueue.main.async { self?.refreshDrawingClip() }
+        }
         guard window != nil else { return }
         DispatchQueue.main.async { [weak self] in
             self?.ensureScrollViewAttached()
+            self?.refreshDrawingClip()
         }
     }
 
     override func layout() {
         super.layout()
         ensureScrollViewAttached()
+        refreshDrawingClip()
     }
 
     private func ensureScrollViewAttached() {
@@ -411,11 +522,13 @@ final class TeachingAnnotationCanvasView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         guard let context = NSGraphicsContext.current?.cgContext else { return }
+        let visibleDirtyRect = dirtyRect.intersection(drawingRect)
+        guard !visibleDirtyRect.isEmpty else { return }
         let origin = scrollOrigin
-        let documentDirtyRect = dirtyRect.offsetBy(dx: origin.x, dy: origin.y)
+        let documentDirtyRect = visibleDirtyRect.offsetBy(dx: origin.x, dy: origin.y)
         context.saveGState()
+        context.clip(to: visibleDirtyRect)
         context.translateBy(x: -origin.x, y: -origin.y)
-        context.setStrokeColor(NSColor(Self.strokeColor).cgColor)
         context.setLineCap(.round)
         context.setLineJoin(.round)
         for (index, stroke) in strokes.enumerated() {
@@ -429,6 +542,7 @@ final class TeachingAnnotationCanvasView: NSView {
             }
             let padding = stroke.lineWidth / 2 + 1
             guard pathBounds.insetBy(dx: -padding, dy: -padding).intersects(documentDirtyRect) else { continue }
+            context.setStrokeColor(NSColor(stroke.color).cgColor)
             context.setLineWidth(stroke.lineWidth)
             context.addPath(path)
             context.strokePath()
@@ -448,7 +562,14 @@ final class TeachingAnnotationCanvasView: NSView {
     // MARK: 鼠标事件 - 拦截点击编辑；笔拖拽画线，橡皮按笔画擦除
 
     override func mouseDown(with event: NSEvent) {
-        guard isInputActive, window?.contentLayoutRect.contains(event.locationInWindow) == true else { return }
+        guard isInputActive, drawingRect.contains(convert(event.locationInWindow, from: nil)) else {
+            reportInput("down-rejected")
+            return
+        }
+        if gestureNumber != nil { reportInput("missing-up") }
+        gestureNumber = event.eventNumber
+        receivedDrags = 0
+        reportInput("down")
         ensureScrollViewAttached()
         finishStroke()
         let screenPoint = convert(event.locationInWindow, from: nil)
@@ -464,6 +585,7 @@ final class TeachingAnnotationCanvasView: NSView {
 
     override func mouseDragged(with event: NSEvent) {
         guard isInputActive else { return }
+        receivedDrags += 1
         let screenPoint = convert(event.locationInWindow, from: nil)
         switch tool {
         case .pen:
@@ -474,6 +596,8 @@ final class TeachingAnnotationCanvasView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        reportInput("up")
+        gestureNumber = nil
         if activeStrokeIndex != nil {
             appendStrokePoint(at: convert(event.locationInWindow, from: nil))
             finishStroke()
@@ -483,6 +607,9 @@ final class TeachingAnnotationCanvasView: NSView {
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         if newWindow == nil {
+            if gestureNumber != nil { reportInput("detached") }
+            gestureNumber = nil
+            lastDrawingRect = nil
             mouseSampling.end()
             finishStroke()
         }
@@ -515,12 +642,12 @@ final class TeachingAnnotationCanvasView: NSView {
     private func beginStroke(at screenPoint: CGPoint) {
         let stroke = TeachingAnnotationStroke(
             points: [documentPoint(for: screenPoint)],
-            color: Self.strokeColor,
-            lineWidth: Self.strokeLineWidth
+            color: ink.color,
+            lineWidth: ink.width
         )
         strokes.append(stroke)
         activeStrokeIndex = strokes.count - 1
-        let padding = Self.strokeLineWidth + 2
+        let padding = stroke.lineWidth / 2 + 2
         setNeedsDisplay(CGRect(x: screenPoint.x, y: screenPoint.y, width: 1, height: 1)
             .insetBy(dx: -padding, dy: -padding))
         controller?.handleStrokesDidChange(strokes.count)
@@ -536,9 +663,9 @@ final class TeachingAnnotationCanvasView: NSView {
             }
         }
         guard let hitIndex else { return }
-        strokes.remove(at: hitIndex)
+        let removed = strokes.remove(at: hitIndex)
         let erased = finishedPaths.remove(at: hitIndex)
-        let padding = Self.strokeLineWidth + 2
+        let padding = removed.lineWidth / 2 + 2
         setNeedsDisplay(erased.bounds.insetBy(dx: -padding, dy: -padding)
             .offsetBy(dx: -origin.x, dy: -origin.y))
         controller?.handleStrokesDidChange(strokes.count)

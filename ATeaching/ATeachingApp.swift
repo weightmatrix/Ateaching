@@ -153,7 +153,10 @@ private final class ATeachingMacApplicationDelegate: NSObject, NSApplicationDele
                 self.inputDiagnosticDowns = 0
                 self.inputDiagnosticDrags = 0
                 self.inputDiagnosticUps = 0
-                TeachingDebugLogStore.append("event=\(event.type) area=\(area) \(mouseCounts) window=\(window?.windowNumber ?? -1) key=\(window?.isKeyWindow ?? false) modal=\(NSApp.modalWindow?.windowNumber ?? -1) sheet=\(window?.attachedSheet?.windowNumber ?? -1) responder=\(String(describing: window?.firstResponder.map { type(of: $0) })) hit=\(String(describing: hit.flatMap { $0 }.map { type(of: $0) }))", category: "App.InputRoute", force: true)
+                let annotationInput = (hit ?? nil) is TeachingAnnotationCanvasView
+                    || window?.firstResponder is TeachingAnnotationCanvasView
+                let category = annotationInput ? "诊断·批注" : "App.InputRoute"
+                TeachingDebugLogStore.append("routeEvent=\(event.type) area=\(area) \(mouseCounts) window=\(window?.windowNumber ?? -1) key=\(window?.isKeyWindow ?? false) modal=\(NSApp.modalWindow?.windowNumber ?? -1) sheet=\(window?.attachedSheet?.windowNumber ?? -1) responder=\(String(describing: window?.firstResponder.map { type(of: $0) })) hit=\(String(describing: hit.flatMap { $0 }.map { type(of: $0) }))", category: category, force: true)
             }
             return event
         }

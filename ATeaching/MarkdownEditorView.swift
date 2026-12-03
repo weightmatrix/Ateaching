@@ -2238,7 +2238,7 @@ private struct MarkdownStyleRowView: View {
     }
 }
 
-private struct MarkdownStyleNumberField: View {
+struct MarkdownStyleNumberField: View {
     let title: String
     let unit: String
     @Binding var value: Double
