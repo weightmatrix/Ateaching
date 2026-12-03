@@ -88,9 +88,9 @@ struct ExternalMarkdownTabWindowView: View {
 
     private var windowTitle: String {
         if let selectedTab = store.selectedTab {
-            return "📝·Markdown·\((selectedTab.displayName as NSString).deletingPathExtension)"
+            return (selectedTab.displayName as NSString).deletingPathExtension
         }
-        return "📝·Markdown"
+        return "Markdown"
     }
 
     private var tabStrip: some View {
@@ -109,7 +109,7 @@ struct ExternalMarkdownTabWindowView: View {
     @ViewBuilder
     private var editorArea: some View {
         if let tab = store.selectedTab {
-            MarkdownEditorView(fileURL: tab.fileURL)
+            MarkdownEditorView(fileURL: tab.fileURL, isDocumentWindow: true)
                 .id(tab.id)
         } else {
             VStack(spacing: 10) {
@@ -223,7 +223,10 @@ private struct ExternalMarkdownWindowTitleAccessor: NSViewRepresentable {
     }
 }
 
-/// 外部 Markdown 使用手动 NSWindow 承载，保证 Finder 连续打开多个 MD 时始终复用同一个标签页窗口。
+// 窗口类型用于生命周期管理和投屏识别，显示标题可以直接使用文件名。
+final class ExternalMarkdownDocumentWindow: NSWindow {}
+
+/// 外部 Markdown 使用 AppKit 窗口承载。
 @MainActor
 enum ExternalMarkdownWindowPresenter {
     private static var tabWindow: NSWindow?
@@ -247,18 +250,20 @@ enum ExternalMarkdownWindowPresenter {
             return
         }
 
-        let window = NSWindow(
+        let window = ExternalMarkdownDocumentWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1080, height: 760),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
         window.tabbingMode = .disallowed
-        window.title = "📝·Markdown·\(standardizedURL.deletingPathExtension().lastPathComponent)"
+        window.title = standardizedURL.deletingPathExtension().lastPathComponent
+        window.representedURL = standardizedURL
+        configureDocumentChrome(window)
         window.isReleasedWhenClosed = false
         window.center()
         window.contentView = NSHostingView(
-            rootView: MarkdownEditorView(fileURL: standardizedURL, openRequestedAt: requestedAt)
+            rootView: MarkdownEditorView(fileURL: standardizedURL, openRequestedAt: requestedAt, isDocumentWindow: true)
                 .environment(\.font, .system(size: 14, weight: .regular))
         )
         singleWindows[key] = window
@@ -271,13 +276,14 @@ enum ExternalMarkdownWindowPresenter {
             return
         }
 
-        let window = NSWindow(
+        let window = ExternalMarkdownDocumentWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1080, height: 760),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
-        window.title = "📝·Markdown"
+        window.title = "Markdown"
+        configureDocumentChrome(window)
         window.isReleasedWhenClosed = false
         window.center()
         window.contentView = NSHostingView(
@@ -286,6 +292,14 @@ enum ExternalMarkdownWindowPresenter {
         )
         tabWindow = window
         show(window)
+    }
+
+    private static func configureDocumentChrome(_ window: NSWindow) {
+        if #available(macOS 26.0, *) {
+            window.styleMask.insert(.fullSizeContentView)
+            window.titleVisibility = .hidden
+            window.titlebarAppearsTransparent = true
+        }
     }
 
     private static func show(_ window: NSWindow) {

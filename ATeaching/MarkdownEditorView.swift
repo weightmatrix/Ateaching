@@ -878,9 +878,13 @@ struct MarkdownEditorSource: Equatable {
 
 struct MarkdownEditorView: View {
     let fileURL: URL
+    private let isDocumentWindow: Bool
     private static let renderModeDefaultsKey = "MarkdownEditor.lastRenderMode"
 
     @Environment(\.dismiss) private var dismiss
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
     @State private var markdownSource = MarkdownEditorSource()
     @State private var lastSavedSource = MarkdownEditorSource()
     @State private var immersiveImageCleanup: Task<Void, Never>?
@@ -931,8 +935,9 @@ struct MarkdownEditorView: View {
     @ObservedObject private var settingsCenter = MarkdownEditorSettingsCenter.shared
     @ObservedObject private var fontCatalog = MarkdownFontCatalog.shared
 
-    init(fileURL: URL, openRequestedAt: TimeInterval? = nil) {
+    init(fileURL: URL, openRequestedAt: TimeInterval? = nil, isDocumentWindow: Bool = false) {
         self.fileURL = fileURL
+        self.isDocumentWindow = isDocumentWindow
         _textKit2CommitBridge = StateObject(wrappedValue: Self.makeCommitBridge(requestedAt: openRequestedAt))
         let mode = Self.restoredRenderMode()
         _renderMode = State(initialValue: mode)
@@ -1058,25 +1063,15 @@ struct MarkdownEditorView: View {
             .id("markdown-display-\(renderMode.rawValue)-\(documentStyleRefreshToken)")
             #endif
         }
-        .navigationTitle(windowTitle)
-        .toolbar {
-            #if os(iOS)
-            ToolbarItem(placement: .cancellationAction) {
-                Button("返回") {
-                    dismiss()
-                }
-            }
-            #endif
-            ToolbarItemGroup(placement: .primaryAction) {
-                searchButton
-                colorSchemeButton
-                styleButton
-                tocButton
-                modeMenu
-                exportMenu
-                saveButton
-            }
-        }
+        .background(.background, in: RoundedRectangle(cornerRadius: 14))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .padding([.horizontal, .bottom], 7)
+        .background { editorBackdrop.ignoresSafeArea(.container) }
+        .navigationTitle(documentTitle)
+        #if os(macOS)
+        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+        #endif
+        .toolbar { editorToolbar }
         .preferredColorScheme(preferredScheme)
         .task { loadFile() }
         .task { fontCatalog.prewarmIfNeeded() }
@@ -1219,12 +1214,154 @@ struct MarkdownEditorView: View {
             Text("磁盘上的文件比当前编辑器最后保存的版本更新。请选择重新载入，或用当前内容覆盖磁盘文件。")
         }
         #if os(macOS)
-        .background(WindowTitleSetter(title: windowTitle).frame(width: 0, height: 0))
+        .background {
+            if !isDocumentWindow {
+                WindowTitleSetter(title: "📝·Markdown·\(documentTitle)").frame(width: 0, height: 0)
+            }
+        }
         #endif
     }
 
-    private var windowTitle: String {
-        "📝·Markdown·\(fileURL.deletingPathExtension().lastPathComponent)"
+    private var documentTitle: String {
+        fileURL.deletingPathExtension().lastPathComponent
+    }
+
+    private var editorBackdrop: some View {
+        let dark = (preferredScheme ?? currentColorScheme) == .dark
+        return LinearGradient(
+            colors: dark
+                ? [markdownHexColor(0x193745), markdownHexColor(0x242B45), markdownHexColor(0x3B2945)]
+                : [markdownHexColor(0xD0F1F9), markdownHexColor(0xE1E5FF), markdownHexColor(0xF4D9EC)],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+    }
+
+    @ToolbarContentBuilder
+    private var editorToolbar: some ToolbarContent {
+        #if os(iOS)
+        ToolbarItem(placement: .cancellationAction) {
+            Button("返回") { dismiss() }
+        }
+        #endif
+        if #available(macOS 26.0, iOS 26.0, *) {
+            #if os(macOS)
+            if isDocumentWindow {
+                ToolbarItem(placement: .navigation) {
+                    documentToolbarTitle
+                }
+                .sharedBackgroundVisibility(.hidden)
+            }
+            #endif
+            if usesCompactToolbar {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    searchButton
+                    tocButton
+                    Menu {
+                        Button("深浅切换", systemImage: colorSchemeIcon, action: toggleColorScheme)
+                        Button("文档样式", systemImage: "textformat") { showStyleSheet = true }
+                        modeMenu
+                        exportMenu
+                    } label: {
+                        Image(systemName: "ellipsis")
+                    }
+                    .accessibilityLabel("文档操作")
+                    saveButton
+                }
+            } else {
+                #if os(macOS)
+                ToolbarSpacer(.flexible, placement: .primaryAction)
+                #endif
+                ToolbarItem(placement: .primaryAction) {
+                    glassToolbar
+                }
+                .sharedBackgroundVisibility(.hidden)
+            }
+        } else {
+            ToolbarItemGroup(placement: .primaryAction) {
+                searchButton.appGlassButtonStyle()
+                colorSchemeButton.appGlassButtonStyle()
+                styleButton.appGlassButtonStyle()
+                tocButton.appGlassButtonStyle()
+                modeMenu.appGlassControlChrome()
+                exportMenu.appGlassControlChrome(.prominent)
+                saveButton.appGlassButtonStyle(.prominent)
+            }
+        }
+    }
+
+    private var usesCompactToolbar: Bool {
+        #if os(iOS)
+        horizontalSizeClass == .compact
+        #else
+        false
+        #endif
+    }
+
+    private var documentToolbarTitle: some View {
+        HStack(spacing: 9) {
+            Image(systemName: "doc.text")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(Color.white)
+                .frame(width: 28, height: 28)
+                .background(
+                    LinearGradient(colors: [markdownHexColor(0x1679BF), markdownHexColor(0x6450B9)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing),
+                    in: RoundedRectangle(cornerRadius: 8)
+                )
+                .accessibilityHidden(true)
+            Text(documentTitle)
+                .font(.headline)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .frame(maxWidth: 320, alignment: .leading)
+        .help(documentTitle)
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    @available(macOS 26.0, iOS 26.0, *)
+    private var glassToolbar: some View {
+        GlassEffectContainer(spacing: 5) {
+            HStack(spacing: 9) {
+                HStack(spacing: 0) {
+                    searchButton
+                    colorSchemeButton
+                    styleButton
+                    tocButton
+                }
+                .buttonStyle(MarkdownToolbarButtonStyle())
+                .padding(2)
+                .glassEffect(.regular, in: .capsule)
+
+                HStack(spacing: 2) {
+                    modeMenu
+                    exportMenu
+                }
+                .menuStyle(.borderlessButton)
+                .padding(.horizontal, 6)
+                .frame(height: 36)
+                .glassEffect(.regular, in: .capsule)
+
+                saveButton
+                    .buttonStyle(MarkdownToolbarButtonStyle())
+                    .padding(2)
+                    .glassEffect(.regular.tint(saveGlassTint).interactive(), in: .circle)
+            }
+        }
+        .controlSize(.regular)
+    }
+
+    private var saveGlassTint: Color {
+        switch saveState {
+        case .clean: markdownHexColor(0x428BDB).opacity(0.18)
+        case .dirty, .saving: markdownHexColor(0x4187EB).opacity(0.44)
+        case .failed: Color.red.opacity(0.35)
+        }
+    }
+
+    private var colorSchemeIcon: String {
+        (preferredScheme ?? currentColorScheme) == .dark ? "moon.stars" : "sun.max"
     }
 
     private func scheduleScreenCastPublish(source: String) {
@@ -1301,7 +1438,7 @@ struct MarkdownEditorView: View {
         } label: {
             Image(systemName: "magnifyingglass")
         }
-        .appGlassButtonStyle()
+        .accessibilityLabel("搜索")
         .help("搜索")
         .keyboardShortcut("f", modifiers: .command)
         .popover(isPresented: $showSearchPopover, arrowEdge: .bottom) {
@@ -1354,9 +1491,9 @@ struct MarkdownEditorView: View {
         Button {
             toggleColorScheme()
         } label: {
-            Image(systemName: (preferredScheme ?? currentColorScheme) == .dark ? "moon.stars.fill" : "sun.max.fill")
+            Image(systemName: colorSchemeIcon)
         }
-        .appGlassButtonStyle()
+        .accessibilityLabel("深浅切换")
         .help("深浅切换")
     }
 
@@ -1366,7 +1503,7 @@ struct MarkdownEditorView: View {
         } label: {
             Image(systemName: "textformat")
         }
-        .appGlassButtonStyle()
+        .accessibilityLabel("文档样式")
         .help("文档样式")
     }
 
@@ -1377,7 +1514,7 @@ struct MarkdownEditorView: View {
         } label: {
             Image(systemName: "list.bullet.indent")
         }
-        .appGlassButtonStyle()
+        .accessibilityLabel("TOC面板")
         .help("TOC面板")
         .popover(isPresented: $showTOCPopover, arrowEdge: .bottom) {
             MarkdownTOCPanelView(
@@ -1415,7 +1552,7 @@ struct MarkdownEditorView: View {
         } label: {
             Image(systemName: "rectangle.split.3x1")
         }
-        .appGlassControlChrome()
+        .accessibilityLabel("渲染模式")
         .help("渲染模式")
     }
 
@@ -1429,7 +1566,7 @@ struct MarkdownEditorView: View {
         } label: {
             Image(systemName: "square.and.arrow.up")
         }
-        .appGlassControlChrome(.prominent)
+        .accessibilityLabel("导出")
         .help("导出")
     }
 
@@ -1439,7 +1576,7 @@ struct MarkdownEditorView: View {
         } label: {
             Image(systemName: saveIconName)
         }
-        .appGlassButtonStyle(.prominent)
+        .accessibilityLabel("保存")
         .help("保存")
         .keyboardShortcut("s", modifiers: .command)
     }
@@ -1805,6 +1942,26 @@ struct MarkdownEditorView: View {
         } catch {
             saveState = .failed
         }
+    }
+}
+
+private struct MarkdownToolbarButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        MarkdownToolbarButtonFace(configuration: configuration)
+    }
+}
+
+private struct MarkdownToolbarButtonFace: View {
+    let configuration: ButtonStyle.Configuration
+    @State private var hovering = false
+
+    var body: some View {
+        configuration.label
+            .font(.system(size: 15, weight: .medium))
+            .frame(width: 34, height: 32)
+            .background(.primary.opacity(configuration.isPressed ? 0.15 : hovering ? 0.08 : 0), in: Circle())
+            .contentShape(Circle())
+            .onHover { hovering = $0 }
     }
 }
 

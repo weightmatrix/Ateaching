@@ -222,7 +222,7 @@ private final class ATeachingMacApplicationDelegate: NSObject, NSApplicationDele
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        for window in NSApp.windows where window.title.hasPrefix("📝·Markdown") {
+        for window in NSApp.windows where window is ExternalMarkdownDocumentWindow {
             window.close()
         }
     }
