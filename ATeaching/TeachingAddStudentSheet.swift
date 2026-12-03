@@ -6,7 +6,11 @@ struct TeachingAddStudentSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let existingStudents: [TeachingStudentItem]
-    let scheduleRoster: TeachingScheduleRoster?
+    @State private var scheduleRoster: TeachingScheduleRoster?
+    @State private var connectionCode: UUID?
+    @State private var checkingSchedule = true
+    @State private var scheduleError: String?
+
     @State private var studentID = UUID()
     @State private var saving = false
     @State private var scheduleManager: UUID?
@@ -28,81 +32,137 @@ struct TeachingAddStudentSheet: View {
     @State private var showSyncFolderPicker = false
 
     var body: some View {
-        NavigationStack {
-            Form {
-                basicInfoSection
-                studentInfoSection
-                classInfoSection
-                lessonPlansSection
-                workbookSection
-                syncFolderSection
-                if let scheduleRoster {
-                    Section("排课信息") {
-                        Picker("学管", selection: $scheduleManager) {
-                            Text("个人直收").tag(UUID?.none)
-                            ForEach(scheduleRoster.managers) { manager in
-                                Text(manager.name).tag(Optional(manager.id))
-                            }
-                        }
-                        Picker("年级", selection: $scheduleGrade) {
-                            Text("未指定").tag(Int?.none)
-                            ForEach(1...12, id: \.self) { grade in
-                                Text("\(grade) 年级").tag(Optional(grade))
-                            }
-                        }
-                        TextField("课费（每小时）", text: $scheduleTeacherPrice)
-                        Picker("付款方式", selection: $schedulePayment) {
-                            Text("课后付").tag("postpaid")
-                            Text("预付").tag("prepaid")
-                        }
-                    }
+        Group {
+            if AppBackgroundSettingsStore.load().designStyle == .floatingLight {
+                MarkdownPopupPanel(title: "添加学生") {
+                    studentForm.padding(.top, 8)
+                } actions: {
+                    cancelButton.appGlassButtonStyle()
+                    createButton.appGlassButtonStyle(.prominent)
                 }
-
-                TeachingStatusMessageSection(message: statusMessage)
-            }
-            .navigationTitle("添加学生")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }.disabled(saving)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("创建") {
-                        Task { await createStudent() }
-                    }
-                    .disabled(!canCreateStudent || saving)
+            } else {
+                NavigationStack {
+                    studentForm
+                        .navigationTitle("添加学生")
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) { cancelButton }
+                            ToolbarItem(placement: .confirmationAction) { createButton }
+                        }
                 }
             }
-            .task {
-                guard !didLoadDefaults else { return }
+        }
+        .singleListAdaptivePresentation(minWidth: 600, minHeight: 620)
+        .task {
+            if !didLoadDefaults {
                 didLoadDefaults = true
                 loadDefaults()
             }
-            .fileImporter(
-                isPresented: $showSyncFolderPicker,
-                allowedContentTypes: [.folder],
-                allowsMultipleSelection: false
-            ) { result in
-                switch result {
-                case .success(let urls):
-                    if let folderURL = urls.first {
-                        let canonicalURL = TeachingSecurityScopedAccess.canonicalFolderURL(folderURL)
-                        draftSettings.syncBaseFolderPath = canonicalURL.path
-                        do {
-                            try TeachingSecurityScopedAccess.storeBookmark(for: folderURL)
-                        } catch {
-                            statusMessage = "目录授权保存失败：\(error.localizedDescription)"
+            await loadScheduleRoster()
+        }
+        .fileImporter(
+            isPresented: $showSyncFolderPicker,
+            allowedContentTypes: [.folder],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                if let folderURL = urls.first {
+                    let canonicalURL = TeachingSecurityScopedAccess.canonicalFolderURL(folderURL)
+                    draftSettings.syncBaseFolderPath = canonicalURL.path
+                    do {
+                        try TeachingSecurityScopedAccess.storeBookmark(for: folderURL)
+                    } catch {
+                        statusMessage = "目录授权保存失败：\(error.localizedDescription)"
+                    }
+                }
+            case .failure(let error):
+                statusMessage = "目录选择失败：\(error.localizedDescription)"
+            }
+        }
+        .onChange(of: draftSettings.studentInfoTemplateID) { _, _ in
+            TeachingStudentSelectionSupport.sanitizeSelections(&draftSettings, using: selectionData)
+        }
+        .onChange(of: draftSettings.classInfoTemplateID) { _, _ in
+            TeachingStudentSelectionSupport.sanitizeSelections(&draftSettings, using: selectionData)
+        }
+    }
+
+    private var studentForm: some View {
+        Form {
+            basicInfoSection
+            studentInfoSection
+            classInfoSection
+            lessonPlansSection
+            workbookSection
+            syncFolderSection
+            if let scheduleRoster {
+                Section("排课信息") {
+                    Picker("学管", selection: $scheduleManager) {
+                        Text("个人直收").tag(UUID?.none)
+                        ForEach(scheduleRoster.managers) { manager in
+                            Text(manager.name).tag(Optional(manager.id))
                         }
                     }
-                case .failure(let error):
-                    statusMessage = "目录选择失败：\(error.localizedDescription)"
+                    Picker("年级", selection: $scheduleGrade) {
+                        Text("未指定").tag(Int?.none)
+                        ForEach(1...12, id: \.self) { grade in
+                            Text("\(grade) 年级").tag(Optional(grade))
+                        }
+                    }
+                    TextField("课费（每小时）", text: $scheduleTeacherPrice)
+                    Picker("付款方式", selection: $schedulePayment) {
+                        Text("课后付").tag("postpaid")
+                        Text("预付").tag("prepaid")
+                    }
                 }
             }
-            .onChange(of: draftSettings.studentInfoTemplateID) { _, _ in
-                TeachingStudentSelectionSupport.sanitizeSelections(&draftSettings, using: selectionData)
+
+            if checkingSchedule {
+                ProgressView("正在读取排课联动")
+            } else if let scheduleError {
+                Section("排课联动") {
+                    Text(scheduleError).foregroundStyle(.secondary)
+                    Button("重新读取排课") { Task { await loadScheduleRoster() } }
+                        .appGlassButtonStyle()
+                }
             }
-            .onChange(of: draftSettings.classInfoTemplateID) { _, _ in
-                TeachingStudentSelectionSupport.sanitizeSelections(&draftSettings, using: selectionData)
+            TeachingStatusMessageSection(message: statusMessage)
+        }
+        .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+    }
+
+    private var cancelButton: some View {
+        Button("取消") { dismiss() }.disabled(saving)
+    }
+
+    private var createButton: some View {
+        Button("创建") { Task { await createStudent() } }
+            .disabled(!canCreateStudent || saving)
+    }
+
+    private func loadScheduleRoster() async {
+        checkingSchedule = true
+        defer { checkingSchedule = false }
+        scheduleError = nil
+        scheduleRoster = nil
+        let connection = TeachingScheduleConnection.load()
+        if connection?.code != connectionCode { scheduleManager = nil }
+        connectionCode = connection?.code
+        guard let connection else { return }
+        do {
+            let roster = try await connection.roster()
+            guard TeachingScheduleConnection.load()?.code == connection.code else {
+                throw TeachingScheduleStudentSync.failure("排课账号已变更，请重新读取排课。")
             }
+            scheduleRoster = roster
+        } catch {
+            guard !Task.isCancelled else { return }
+            if let state = try? await connection.status(), state == "pending" || state == "disconnected",
+               TeachingScheduleConnection.load()?.code == connection.code {
+                return
+            }
+            scheduleError = error.localizedDescription
         }
     }
 
@@ -110,12 +170,9 @@ struct TeachingAddStudentSheet: View {
         let activeColor = effectiveColor
         return Section("基础信息") {
             TextField("学生姓名", text: $name)
-            Picker("图标", selection: $iconName) {
-                ForEach(TeachingStudentItem.supportedIcons, id: \.self) { icon in
-                    Label(icon, systemImage: icon).tag(icon)
-                }
-            }
+            TeachingStudentAvatarPicker(selection: $iconName)
             Button("自动选色") { selectedColor = nil }
+                .appGlassButtonStyle()
                 .accessibilityAddTraits(selectedColor == nil ? .isSelected : [])
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 34))], spacing: 10) {
                 ForEach(TeachingScheduleStudentColors.presets, id: \.self) { hex in
@@ -274,7 +331,7 @@ struct TeachingAddStudentSheet: View {
             draftSettings.classInfoContentKeyID,
             draftSettings.classInfoTimeKeyID
         ].compactMap { $0 }
-        return didLoadDefaults &&
+        return didLoadDefaults && !checkingSchedule && scheduleError == nil &&
             !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
             draftSettings.studentInfoTemplateID != nil &&
             draftSettings.studentNameKeyID != nil &&
@@ -342,6 +399,9 @@ struct TeachingAddStudentSheet: View {
             }) else {
                 throw TeachingScheduleStudentSync.failure("已存在同名学生。")
             }
+            guard TeachingScheduleConnection.load()?.code == connectionCode else {
+                throw TeachingScheduleStudentSync.failure("排课联动已变更，请重新打开建档页面。")
+            }
             if let scheduleRoster {
                 guard let connection = TeachingScheduleConnection.load(),
                       try await connection.roster().teacherID == scheduleRoster.teacherID else {
@@ -358,6 +418,13 @@ struct TeachingAddStudentSheet: View {
                     id: studentID, method: "PUT", fields: fields,
                     profile: TeachingScheduleProfile(settings: draftSettings)
                 )
+            }
+            if scheduleRoster == nil, let connection = TeachingScheduleConnection.load() {
+                let state = try await connection.status()
+                guard TeachingScheduleConnection.load()?.code == connectionCode,
+                      state == "pending" || state == "disconnected" else {
+                    throw TeachingScheduleStudentSync.failure("排课联动已变更，请重新打开建档页面。")
+                }
             }
             var profile = draftSettings
             if let baseFolderPath = profile.syncBaseFolderPath?.trimmingCharacters(in: .whitespacesAndNewlines),

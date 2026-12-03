@@ -150,22 +150,32 @@ struct TeachingHomeView: View {
             TeachingStudentSystemSettingsView()
         }
         .sheet(isPresented: $showAddStudentSheet) {
-            TeachingAddStudentSheet(existingStudents: students, scheduleRoster: scheduleRoster) { student, profile in
+            TeachingAddStudentSheet(existingStudents: students) { student, profile in
                 students.append(student)
                 saveStudentsToSettings()
                 saveProfileOverrideIfNeeded(profile, for: student)
             }
         }
         .sheet(item: $editingProfileStudent) { student in
-            NavigationStack {
-                TeachingStudentProfileSettingsView(student: student)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("关闭") { editingProfileStudent = nil }
-                        }
+            Group {
+                if AppBackgroundSettingsStore.load().designStyle == .floatingLight {
+                    MarkdownPopupPanel(title: "修改学生") {
+                        TeachingStudentProfileSettingsView(student: student).padding(.top, 8)
+                    } actions: {
+                        Button("关闭") { editingProfileStudent = nil }.appGlassButtonStyle()
                     }
+                } else {
+                    NavigationStack {
+                        TeachingStudentProfileSettingsView(student: student)
+                            .toolbar {
+                                ToolbarItem(placement: .cancellationAction) {
+                                    Button("关闭") { editingProfileStudent = nil }
+                                }
+                            }
+                    }
+                }
             }
-            .singleListAdaptivePresentation()
+            .singleListAdaptivePresentation(minWidth: 600, minHeight: 620)
         }
         .sheet(isPresented: $showDiagnosticsSheet) {
             TeachingSystemDiagnosticsView()

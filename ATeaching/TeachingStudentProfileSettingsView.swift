@@ -13,6 +13,7 @@ struct TeachingStudentProfileSettingsView: View {
     @State private var usedLocalColors: Set<String> = []
     @State private var roster: TeachingScheduleRoster?
     @State private var loadingLinkedFields = false
+    @State private var linkedFieldsError: String?
     @State private var remote: TeachingScheduleRoster.Student?
     @State private var managerID: UUID?
     @State private var grade: Int?
@@ -31,11 +32,7 @@ struct TeachingStudentProfileSettingsView: View {
         Form {
             Section("学生") {
                 TextField("学生姓名", text: $name)
-                Picker("学生图标", selection: $icon) {
-                    ForEach(TeachingStudentItem.supportedIcons, id: \.self) { option in
-                        Label(TeachingStudentItem.displayName(forIcon: option), systemImage: option).tag(option)
-                    }
-                }
+                TeachingStudentAvatarPicker(selection: $icon)
             }
 
             Section("学生颜色") {
@@ -87,6 +84,16 @@ struct TeachingStudentProfileSettingsView: View {
                 }
             }
 
+            if loadingLinkedFields {
+                ProgressView("正在读取排课设置")
+            } else if let linkedFieldsError {
+                Section("排课设置") {
+                    Text(linkedFieldsError).foregroundStyle(.secondary)
+                    Button("重新读取排课") { Task { await loadLinkedFields() } }
+                        .appGlassButtonStyle()
+                }
+            }
+
             TeachingStatusMessageSection(message: statusMessage)
 
             Section {
@@ -94,7 +101,7 @@ struct TeachingStudentProfileSettingsView: View {
                     HStack(spacing: 12) { settingsActions }
                     VStack(alignment: .leading, spacing: 8) { settingsActions }
                 }
-                .disabled(saving || !didLoad || (loadingLinkedFields && remote == nil))
+                .disabled(saving || !didLoad || loadingLinkedFields || linkedFieldsError != nil)
             }
         }
         .formStyle(.grouped)
@@ -140,8 +147,8 @@ struct TeachingStudentProfileSettingsView: View {
     private var settingsActions: some View {
         Button("保存") { Task { await save() } }
             .appGlassButtonStyle(.prominent)
-        Button("恢复默认") { Task { await resetOverride() } }
-        Button("重跑建档") { Task { await save(provision: true) } }
+        Button("恢复默认") { Task { await resetOverride() } }.appGlassButtonStyle()
+        Button("重跑建档") { Task { await save(provision: true) } }.appGlassButtonStyle()
     }
 
     private var colorControls: some View {
@@ -198,23 +205,34 @@ struct TeachingStudentProfileSettingsView: View {
             if reloadSelectionSources() {
                 TeachingStudentSelectionSupport.sanitizeSelections(&settings, using: selectionData)
             }
-            if let teacher = student.scheduleTeacherID, let id = student.scheduleStudentID,
-               let connection = TeachingScheduleConnection.load() {
-                loadingLinkedFields = true
-                let roster = try await connection.roster()
-                guard roster.teacherID == teacher,
-                      let remote = roster.students.first(where: { $0.id == id && !$0.recycled }) else {
-                    throw TeachingScheduleStudentSync.failure("排课学生已变更，请刷新学生列表。")
-                }
-                self.roster = roster
-                self.remote = remote
-                managerID = remote.managerID
-                grade = remote.grade
-                defaultPrice = remote.defaultPrice ?? ""
-                payment = remote.paymentTiming ?? "postpaid"
-            }
         } catch {
             statusMessage = "加载失败：\(error.localizedDescription)"
+        }
+        await loadLinkedFields()
+    }
+
+    private func loadLinkedFields() async {
+        guard let teacher = student.scheduleTeacherID, let id = student.scheduleStudentID,
+              let connection = TeachingScheduleConnection.load() else { return }
+        loadingLinkedFields = true
+        linkedFieldsError = nil
+        defer { loadingLinkedFields = false }
+        do {
+            let roster = try await connection.roster()
+            guard TeachingScheduleConnection.load()?.code == connection.code,
+                  roster.teacherID == teacher,
+                  let remote = roster.students.first(where: { $0.id == id && !$0.recycled }) else {
+                throw TeachingScheduleStudentSync.failure("联动账号或学生已变更，请刷新学生列表。")
+            }
+            self.roster = roster
+            self.remote = remote
+            managerID = remote.managerID
+            grade = remote.grade
+            defaultPrice = remote.defaultPrice ?? ""
+            payment = remote.paymentTiming ?? "postpaid"
+        } catch {
+            guard !Task.isCancelled else { return }
+            linkedFieldsError = error.localizedDescription
         }
     }
 
@@ -340,4 +358,66 @@ struct TeachingStudentProfileSettingsView: View {
         }
     }
 
+}
+
+struct TeachingStudentAvatarPicker: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Binding var selection: String
+
+    private let hues: [Double] = [0.67, 0.09, 0.94, 0.77, 0.37, 0.01, 0.58, 0.48]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text("头像")
+                .font(.subheadline.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 44), spacing: 8)], spacing: 8) {
+                ForEach(Array(TeachingStudentItem.supportedIcons.enumerated()), id: \.element) { index, symbol in
+                    avatarButton(symbol, hue: hues[index % hues.count])
+                }
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func avatarButton(_ symbol: String, hue: Double) -> some View {
+        let selected = selection == symbol
+        let dark = colorScheme == .dark
+        let tint = Color(hue: hue, saturation: dark ? 0.37 : 0.76, brightness: dark ? 0.96 : 0.63)
+        let label = TeachingStudentItem.displayName(forIcon: symbol)
+        let tile = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        return Button {
+            selection = symbol
+        } label: {
+            Image(systemName: symbol == "person.fill" ? "face.smiling.fill" : symbol)
+                .font(.system(size: 20, weight: .semibold, design: .rounded))
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(tint)
+                .frame(width: 44, height: 44)
+                .background {
+                    tile.fill(.thinMaterial)
+                    tile.fill(
+                        LinearGradient(
+                            colors: [tint.opacity(selected ? 0.40 : 0.18), tint.opacity(0.06)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                }
+                .overlay(alignment: .topTrailing) {
+                    if selected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 11, weight: .bold))
+                            .symbolRenderingMode(.palette)
+                            .foregroundStyle(.white, tint.opacity(0.94))
+                            .padding(3)
+                    }
+                }
+                .contentShape(tile)
+        }
+        .buttonStyle(.plain)
+        .help(label)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
 }
