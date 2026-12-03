@@ -34,9 +34,10 @@ nonisolated enum FrequentDocumentUsage {
     }
 
     private static func recordInBackground(_ url: URL) {
-        guard let root = try? ArchiveStorage.ensureWorkspace(),
-              isEligible(url, workspaceRoot: root) else { return }
-        let relative = String(url.standardizedFileURL.path.dropFirst(root.standardizedFileURL.path.count + 1))
+        guard let root = try? ArchiveStorage.ensureWorkspace() else { return }
+        let studentNames = loadStudentNames()
+        guard let document = eligibleDocument(url, in: root, studentNames: studentNames) else { return }
+        let relative = document.relativePath
         let defaults = UserDefaults.standard
         let device = defaults.string(forKey: "frequentDeviceID") ?? UUID().uuidString
         defaults.set(device, forKey: "frequentDeviceID")
@@ -50,7 +51,7 @@ nonisolated enum FrequentDocumentUsage {
         defaults.set(counts, forKey: key)
         cloud.set(counts, forKey: key)
         cloud.synchronize()
-        persistSnapshot(workspaceRoot: root)
+        persistSnapshot(workspaceRoot: root, studentNames: studentNames)
     }
 
     static func ranked() -> [(path: String, count: Int)] {
@@ -120,12 +121,13 @@ nonisolated enum FrequentDocumentUsage {
 
     fileprivate static func resolve(_ item: FrequentDocumentSnapshotItem) -> FrequentDocumentSnapshotItem? {
         guard let root = try? ArchiveStorage.ensureWorkspace() else { return nil }
-        return resolved(item, in: root)
+        return resolved(item, in: root, studentNames: loadStudentNames())
     }
 
     static func fileDidMove(from source: URL, to destination: URL) {
         recordingQueue.async {
             guard let root = try? ArchiveStorage.ensureWorkspace() else { return }
+            let studentNames = loadStudentNames()
             let sourcePath = source.standardizedFileURL.path
             var changed = false
             let items = loadSnapshot().map { item in
@@ -134,13 +136,13 @@ nonisolated enum FrequentDocumentUsage {
                 guard oldPath == sourcePath || oldPath.hasPrefix(sourcePath + "/") else { return item }
                 let suffix = oldPath.dropFirst(sourcePath.count).drop(while: { $0 == "/" })
                 let movedURL = suffix.isEmpty ? destination : destination.appendingPathComponent(String(suffix))
-                guard let next = makeItem(movedURL, in: root) else { return item }
+                guard let next = makeItem(movedURL, in: root, studentNames: studentNames) else { return item }
                 recordMove(from: item.relativePath, to: next.relativePath)
                 changed = true
                 return next
             }
             if changed { storeSnapshot(items) }
-            persistSnapshot(workspaceRoot: root)
+            persistSnapshot(workspaceRoot: root, studentNames: studentNames)
         }
     }
 
@@ -158,18 +160,16 @@ nonisolated enum FrequentDocumentUsage {
     }
 
     private static func makeItem(
-        _ url: URL, in root: URL, bookmark: Data? = nil, timing: FrequentDocumentTiming? = nil
+        _ url: URL, in root: URL, studentNames: Set<String>,
+        bookmark: Data? = nil, timing: FrequentDocumentTiming? = nil
     ) -> FrequentDocumentSnapshotItem? {
-        guard isEligible(url, workspaceRoot: root, timing: timing) else { return nil }
-        let absolute = url.standardizedFileURL.path
-        let relative = String(absolute.dropFirst(root.standardizedFileURL.path.count + 1))
-        let metaType = readMetaType(url, timing: timing, forEligibility: false)
+        guard let document = eligibleDocument(url, in: root, studentNames: studentNames, timing: timing) else { return nil }
         let started = ContinuousClock.now
         let bookmarkData = bookmark ?? (try? url.bookmarkData())
         timing?.bookmarkCreation += started.duration(to: .now)
         return FrequentDocumentSnapshotItem(
-            relativePath: relative, absolutePath: absolute,
-            metaType: metaType,
+            relativePath: document.relativePath, absolutePath: url.standardizedFileURL.path,
+            metaType: document.metaType,
             bookmark: bookmarkData
         )
     }
@@ -177,6 +177,7 @@ nonisolated enum FrequentDocumentUsage {
     private static func resolved(
         _ item: FrequentDocumentSnapshotItem,
         in root: URL,
+        studentNames: Set<String>,
         timing: FrequentDocumentTiming? = nil
     ) -> FrequentDocumentSnapshotItem? {
         if let bookmark = item.bookmark {
@@ -185,10 +186,10 @@ nonisolated enum FrequentDocumentUsage {
             let resolvedURL = try? URL(resolvingBookmarkData: bookmark, options: .withoutUI, bookmarkDataIsStale: &stale)
             timing?.bookmarks += started.duration(to: .now)
             guard let url = resolvedURL else { return nil }
-            return makeItem(url, in: root, bookmark: stale ? nil : bookmark, timing: timing)
+            return makeItem(url, in: root, studentNames: studentNames, bookmark: stale ? nil : bookmark, timing: timing)
         }
         // Old snapshots contain an absolute path from the recording device. Rebuild it locally.
-        return makeItem(root.appendingPathComponent(item.relativePath), in: root, timing: timing)
+        return makeItem(root.appendingPathComponent(item.relativePath), in: root, studentNames: studentNames, timing: timing)
     }
 
     private static func storeSnapshot(_ items: [FrequentDocumentSnapshotItem]) {
@@ -199,6 +200,7 @@ nonisolated enum FrequentDocumentUsage {
     @discardableResult
     private static func persistSnapshot(
         workspaceRoot: URL,
+        studentNames: Set<String>? = nil,
         notify: Bool = true,
         timing: FrequentDocumentTiming? = nil
     ) -> [FrequentDocumentSnapshotItem] {
@@ -208,9 +210,10 @@ nonisolated enum FrequentDocumentUsage {
         let previous = loadSnapshot()
         timing?.snapshotRead = readStarted.duration(to: .now)
         timing?.previousCount = previous.count
+        let studentNames = studentNames ?? loadStudentNames(timing: timing)
         let verificationStarted = ContinuousClock.now
         for item in previous {
-            if let next = resolved(item, in: workspaceRoot, timing: timing) {
+            if let next = resolved(item, in: workspaceRoot, studentNames: studentNames, timing: timing) {
                 if item.relativePath != next.relativePath { timing?.movedCount += 1 }
                 let moveStarted = ContinuousClock.now
                 recordMove(from: item.relativePath, to: next.relativePath)
@@ -234,7 +237,7 @@ nonisolated enum FrequentDocumentUsage {
         let remainingStarted = ContinuousClock.now
         var byPath = Dictionary(present.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for path in totals.keys where byPath[path] == nil {
-            byPath[path] = makeItem(workspaceRoot.appendingPathComponent(path), in: workspaceRoot)
+            byPath[path] = makeItem(workspaceRoot.appendingPathComponent(path), in: workspaceRoot, studentNames: studentNames)
         }
         timing?.remainingPaths = remainingStarted.duration(to: .now)
         let saveStarted = ContinuousClock.now
@@ -253,53 +256,52 @@ nonisolated enum FrequentDocumentUsage {
         return present
     }
 
-    static func isEligible(_ url: URL, workspaceRoot: URL) -> Bool {
-        isEligible(url, workspaceRoot: workspaceRoot, timing: nil)
+    private static func loadStudentNames(timing: FrequentDocumentTiming? = nil) -> Set<String> {
+        let started = ContinuousClock.now
+        let names = Set(((try? TeachingStudentSettingsStore.loadStudents()) ?? []).map(\.name))
+        timing?.studentLists += started.duration(to: .now)
+        return names
     }
 
-    private static func isEligible(
-        _ url: URL, workspaceRoot: URL, timing: FrequentDocumentTiming?
-    ) -> Bool {
-        let rootPath = workspaceRoot.standardizedFileURL.path
+    private static func eligibleDocument(
+        _ url: URL, in root: URL, studentNames: Set<String>, timing: FrequentDocumentTiming? = nil
+    ) -> (relativePath: String, metaType: String?)? {
+        let rootPath = root.standardizedFileURL.path
         let path = url.standardizedFileURL.path
-        guard path.hasPrefix(rootPath + "/") else { return false }
+        guard path.hasPrefix(rootPath + "/") else { return nil }
 
         let relative = String(path.dropFirst(rootPath.count + 1))
-        let components = relative.split(separator: "/").map(String.init)
-        guard components.first == ArchiveStorage.archiveFolderName,
-              components.count >= 2 else { return false }
-
-        let existenceStarted = ContinuousClock.now
-        let exists = FileManager.default.fileExists(atPath: path)
-        timing?.fileExistence += existenceStarted.duration(to: .now)
-        guard exists else { return false }
-
-        let studentStarted = ContinuousClock.now
-        let studentNames = Set(((try? TeachingStudentSettingsStore.loadStudents()) ?? []).map(\.name))
-        timing?.studentLists += studentStarted.duration(to: .now)
-        if components.count >= 3, studentNames.contains(components[1]) { return false }
+        let components = relative.split(separator: "/")
+        guard components.count >= 2,
+              components[0] == ArchiveStorage.archiveFolderName,
+              !(components.count >= 3 && studentNames.contains(String(components[1]))) else { return nil }
 
         let name = url.lastPathComponent
         let excludedPrefixes = ["随堂笔记_", "学生信息_", "上课信息_"]
         guard !excludedPrefixes.contains(where: name.hasPrefix),
-              !(name.hasPrefix("教案_") && name.contains("_完成情况_")) else { return false }
+              !(name.hasPrefix("教案_") && name.contains("_完成情况_")) else { return nil }
 
-        let ext = url.pathExtension.lowercased()
-        let type = (readMetaType(url, timing: timing, forEligibility: true) ?? "").lowercased()
-        return ext == "md"
-            || ext == "nodemarkdown"
-            || ext == "nmd"
-            || (ext == "csv" && ["singlelist", "autosinglelist", "checklist", "nodemarkdown", "nodesmarkdown", "lessonplan"].contains(type))
+        let existenceStarted = ContinuousClock.now
+        let exists = FileManager.default.fileExists(atPath: path)
+        timing?.fileExistence += existenceStarted.duration(to: .now)
+        guard exists else { return nil }
+
+        switch url.pathExtension.lowercased() {
+        case "md", "nodemarkdown", "nmd":
+            return (relative, nil)
+        case "csv":
+            guard let type = readMetaType(url, timing: timing),
+                  ["singlelist", "autosinglelist", "checklist", "nodemarkdown", "nodesmarkdown", "lessonplan"]
+                    .contains(type.lowercased()) else { return nil }
+            return (relative, type)
+        default:
+            return nil
+        }
     }
 
-    private static func readMetaType(_ url: URL, timing: FrequentDocumentTiming?, forEligibility: Bool) -> String? {
+    private static func readMetaType(_ url: URL, timing: FrequentDocumentTiming?) -> String? {
         guard let timing else { return ArchiveStorage.readMetaType(fileURL: url) }
         return ArchiveStorage.readMetaType(fileURL: url) { read, parse in
-            if forEligibility {
-                timing.eligibilityMetadata += read + parse
-            } else {
-                timing.snapshotMetadata += read + parse
-            }
             timing.metadataReads += read
             timing.metadataParses += parse
         }
@@ -314,8 +316,6 @@ nonisolated fileprivate final class FrequentDocumentTiming {
     var bookmarks: Duration = .zero
     var fileExistence: Duration = .zero
     var studentLists: Duration = .zero
-    var eligibilityMetadata: Duration = .zero
-    var snapshotMetadata: Duration = .zero
     var metadataReads: Duration = .zero
     var metadataParses: Duration = .zero
     var bookmarkCreation: Duration = .zero
@@ -338,11 +338,9 @@ nonisolated fileprivate final class FrequentDocumentTiming {
             ("核对旧快照", snapshotVerification),
             ("其中：解析文件书签", bookmarks),
             ("其中：检查文件是否存在", fileExistence),
-            ("其中：读取学生名单", studentLists),
-            ("其中：资格校验读取文件类型", eligibilityMetadata),
-            ("其中：生成快照读取文件类型", snapshotMetadata),
-            ("以上两次类型读取合计：读入文件全文", metadataReads),
-            ("以上两次类型读取合计：CSV 解析和查找", metadataParses),
+            ("其中：CSV 类型识别的文件读取", metadataReads),
+            ("其中：CSV 类型识别的解析和查找", metadataParses),
+            ("读取学生名单", studentLists),
             ("其中：生成或更新文件书签", bookmarkCreation),
             ("其中：记录移动路径", moveRecords),
             ("汇总打开次数", ranking),
@@ -378,6 +376,7 @@ struct FrequentDocumentsView: View {
     @State private var draggedPinnedPath: String?
     @State private var snapshotRevision = 0
     @State private var hasLoadedSnapshot = false
+    @State private var showLoadingIndicator = false
     @State private var destination: FrequentDocumentSnapshotItem?
 
     private var appDidBecomeActive: Notification.Name {
@@ -407,7 +406,7 @@ struct FrequentDocumentsView: View {
                 Group {
                     if hasLoadedSnapshot {
                         ContentUnavailableView("暂无常用文件", systemImage: "star", description: Text("从档案打开文件后会显示在这里"))
-                    } else {
+                    } else if showLoadingIndicator {
                         ProgressView().controlSize(.small)
                     }
                 }
@@ -453,6 +452,11 @@ struct FrequentDocumentsView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: FrequentDocumentUsage.snapshotDidChange)) { _ in
             snapshotRevision += 1
+        }
+        .task {
+            do { try await Task.sleep(for: .milliseconds(150)) }
+            catch { return }
+            showLoadingIndicator = !hasLoadedSnapshot
         }
         .task(id: snapshotRevision) {
             let items = await Task.detached(priority: .userInitiated) {
