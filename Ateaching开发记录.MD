@@ -1,3 +1,7 @@
+## 按钮去除外框（1.2612031434 / 1082）
+
+去除共享按钮样式及若干独立按钮的描边。检查 Xcode 工程 Markdown 产品引用及 Package.resolved，默认缓存和独立目录均成功解析 swift-markdown 0.9.0。macOS 和 iOS Simulator 在锁定依赖模式下构建通过，macOS 签名通过。实机检查课程页按钮、目录导航和 Markdown 样式弹窗操作。
+
 ## 课程页内嵌学生文件（1.2612030918 / 1081）
 
 将学生文件浏览由弹窗移入原课程页，沿用档案图标、文件名及无白底列表。同步迁移学生文件的编辑路由和改名、回收站操作。macOS 隔离验收确认目录内嵌、子目录返回、Markdown 和 NodeMarkdown 均在原窗口打开。macOS 构建及签名、iOS Simulator 构建通过。

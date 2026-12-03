@@ -127,7 +127,7 @@ struct SingleListDocumentEditorView: View {
                         } label: {
                             Image(systemName: "chevron.left")
                         }
-                        .buttonStyle(.bordered)
+                        .appGlassButtonStyle()
                         .disabled(reflectionSiblingFiles.count < 2)
 
                         Button {
@@ -135,7 +135,7 @@ struct SingleListDocumentEditorView: View {
                         } label: {
                             Image(systemName: "chevron.right")
                         }
-                        .buttonStyle(.bordered)
+                        .appGlassButtonStyle()
                         .disabled(reflectionSiblingFiles.count < 2)
 
                         Spacer()
@@ -145,7 +145,7 @@ struct SingleListDocumentEditorView: View {
                         } label: {
                             Label("导出", systemImage: "square.and.arrow.up.on.square")
                         }
-                        .buttonStyle(.bordered)
+                        .appGlassButtonStyle()
                     }
                     .padding(.horizontal, editorHorizontalPadding)
                     .padding(.bottom, 8)

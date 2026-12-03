@@ -98,7 +98,7 @@ struct ScreenCastView: View {
             }
             .frame(maxWidth: .infinity, minHeight: 74)
         }
-        .buttonStyle(.borderedProminent)
+        .appGlassButtonStyle(.prominent)
         .tint(active ? .red : .blue)
     }
 
@@ -181,7 +181,7 @@ struct ScreenCastView: View {
                     Label(kind.title, systemImage: kind.systemImage)
                 }
                 .toggleStyle(.button)
-                .buttonStyle(.bordered)
+                .appGlassButtonStyle()
                 .tint(service.enabledKinds.contains(kind) ? .blue : .secondary)
             }
             Spacer(minLength: 0)

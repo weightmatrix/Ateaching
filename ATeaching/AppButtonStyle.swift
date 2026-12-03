@@ -25,6 +25,7 @@ struct AppGlassButtonStyle: ButtonStyle {
     }
 
     fileprivate func chrome<Label: View>(_ label: Label, isPressed: Bool = false) -> some View {
+        let designStyle = self.designStyle
         let shape = RoundedRectangle(cornerRadius: designStyle.cornerRadius, style: .continuous)
         return label
             .font(.system(size: 13, weight: designStyle == .minimal ? .medium : .semibold))
@@ -33,13 +34,7 @@ struct AppGlassButtonStyle: ButtonStyle {
             .padding(.vertical, designStyle == .minimal ? 7 : 8)
             .frame(minHeight: 36)
             .foregroundStyle(foregroundColor)
-            .background(buttonBackground(isPressed: isPressed))
-            .overlay {
-                if designStyle.isOrnamental {
-                    VictorianOrnateFrame(compact: true)
-                }
-            }
-            .clipShape(shape)
+            .background(buttonFill(for: designStyle, isPressed: isPressed), in: shape)
             .contentShape(shape)
     }
 
@@ -54,49 +49,11 @@ struct AppGlassButtonStyle: ButtonStyle {
         }
     }
 
-    @ViewBuilder
-    private func buttonBackground(isPressed: Bool) -> some View {
-        let cornerRadius = designStyle.cornerRadius
-        if designStyle != .apple {
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(designStyle.accent.opacity(isPressed ? 0.25 : (tier == .prominent ? 0.20 : 0.09)))
-                .overlay {
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .stroke(designStyle.border, lineWidth: designStyle.isOrnamental ? 1.5 : 1)
-                }
-        } else if #available(iOS 26.0, macOS 26.0, tvOS 26.0, visionOS 26.0, *) {
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(.clear)
-                .glassEffect(glassVariant(isPressed: isPressed), in: .rect(cornerRadius: cornerRadius))
-        } else {
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(backgroundColor.opacity(isPressed ? 0.72 : 0.9))
-        }
-    }
-
-    @available(iOS 26.0, macOS 26.0, tvOS 26.0, visionOS 26.0, *)
-    private func glassVariant(isPressed: Bool) -> Glass {
-        let base: Glass
-        switch tier {
-        case .regular:
-            base = .regular
-        case .prominent:
-            base = .regular.tint(appHighlightBlue)
-        case .danger:
-            base = .regular
-        }
-        return base.interactive(true)
-    }
-
-    private var backgroundColor: Color {
-        switch tier {
-        case .regular:
-            return Color.secondary.opacity(0.20)
-        case .prominent:
-            return (designStyle == .vibrant ? Color.purple : appHighlightBlue).opacity(0.86)
-        case .danger:
-            return Color.secondary.opacity(0.20)
-        }
+    private func buttonFill(for designStyle: AppBackgroundSettings.DesignStyle, isPressed: Bool) -> Color {
+        let color = designStyle == .apple
+            ? (tier == .prominent ? appHighlightBlue : .primary)
+            : designStyle.accent
+        return color.opacity(isPressed ? 0.25 : (tier == .prominent ? 0.20 : 0.08))
     }
 }
 
@@ -110,11 +67,12 @@ extension View {
     ) -> some View {
         if !enabled {
             self
+        } else if interactive {
+            background(.primary.opacity(0.06), in: shape)
         } else if #available(macOS 26.0, iOS 26.0, *) {
-            glassEffect(.clear.interactive(interactive), in: shape)
+            glassEffect(.clear, in: shape)
         } else {
             background(.regularMaterial, in: shape)
-                .overlay { shape.strokeBorder(Color.primary.opacity(0.08)).allowsHitTesting(false) }
         }
     }
 

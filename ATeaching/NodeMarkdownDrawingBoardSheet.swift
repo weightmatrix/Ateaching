@@ -160,13 +160,9 @@ struct NodeMarkdownDrawingBoardSheet: View {
             Button {
                 showsColorSettings.toggle()
             } label: {
-                ZStack {
-                    Circle()
-                        .fill(strokeColor)
-                    Circle()
-                        .stroke(.primary.opacity(0.28), lineWidth: 1)
-                }
-                .frame(width: 18, height: 18)
+                Circle()
+                    .fill(strokeColor)
+                    .frame(width: 18, height: 18)
             }
             .appGlassButtonStyle()
             .help("颜色")
@@ -286,8 +282,6 @@ struct NodeMarkdownDrawingBoardSheet: View {
                         ZStack {
                             Circle()
                                 .fill(color)
-                            Circle()
-                                .stroke(.primary.opacity(0.32), lineWidth: 1)
                             if DrawingBoardColorRecord(color: color) == DrawingBoardColorRecord(color: strokeColor) {
                                 Image(systemName: "checkmark")
                                     .font(.system(size: 10, weight: .bold))

@@ -4415,9 +4415,6 @@ private struct NodeMarkdownSettingsSheet: View {
                                         .fill(palette.color)
                                         .frame(width: 18, height: 18)
                                         .overlay(
-                                            Circle().stroke(Color.white.opacity(0.6), lineWidth: 1)
-                                        )
-                                        .overlay(
                                             Group {
                                                 if isSelected {
                                                     Image(systemName: "checkmark")

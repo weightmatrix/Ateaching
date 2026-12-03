@@ -139,7 +139,7 @@ struct ScreenCastReceiverView: View {
         } label: {
             Image(systemName: "trash")
         }
-        .buttonStyle(.bordered)
+        .appGlassButtonStyle()
         .help("清除自己的批注")
     }
 
@@ -149,7 +149,7 @@ struct ScreenCastReceiverView: View {
         } label: {
             Label("退出", systemImage: "xmark.circle.fill")
         }
-        .buttonStyle(.bordered)
+        .appGlassButtonStyle()
     }
 
     private var localColor: Color {
@@ -162,7 +162,7 @@ struct ScreenCastReceiverView: View {
         } label: {
             Image(systemName: icon)
         }
-        .buttonStyle(.bordered)
+        .appGlassButtonStyle()
         .tint(annotationTool == tool ? localColor : .secondary)
         .help(help)
     }

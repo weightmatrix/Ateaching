@@ -1705,10 +1705,6 @@ private struct PlanningStudentCapsule: View {
                 Capsule(style: .continuous)
                     .fill(capsuleFill)
             )
-            .overlay(
-                Capsule(style: .continuous)
-                    .stroke(isSelected ? Color.primary.opacity(0.32) : Color.clear, lineWidth: 1.2)
-            )
     }
 
     private var capsuleFill: Color {

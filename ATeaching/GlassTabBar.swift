@@ -573,10 +573,6 @@ struct GlassTabBar: View {
             RoundedRectangle(cornerRadius: style == .minimal ? 7 : 12, style: .continuous)
                 .fill(isSelected ? tab.accentColor.opacity(style == .vibrant ? 0.22 : 0.13) : .clear)
         )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(isSelected && style != .apple ? tab.accentColor.opacity(0.45) : .clear, lineWidth: 1)
-        )
         .shadow(color: isSelected && style == .vibrant ? tab.accentColor.opacity(0.40) : .clear, radius: 7)
         .animation(.easeOut(duration: 0.16), value: isSelected)
         .help(tab.title)

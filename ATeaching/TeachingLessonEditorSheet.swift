@@ -89,7 +89,7 @@ struct TeachingLessonEditorSheet: View {
                         shiftStart(minutes: minute)
                     }
                     .font(.caption2.monospacedDigit())
-                    .buttonStyle(.bordered)
+                    .appGlassButtonStyle()
                     .controlSize(.mini)
                     .frame(maxWidth: .infinity)
                 }

@@ -527,10 +527,6 @@ struct TeachingHomeView: View {
                 } else if !isFloatingLight {
                     RoundedRectangle(cornerRadius: designStyle == .minimal ? 8 : 16, style: .continuous)
                         .fill(designStyle == .apple ? Color.primary.opacity(0.045) : Color.primary.opacity(designStyle == .vibrant ? 0.07 : 0.025))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: designStyle == .minimal ? 8 : 16, style: .continuous)
-                                .stroke(Color.secondary.opacity(designStyle == .apple ? 0.12 : 0.18), lineWidth: 1)
-                        )
                         .shadow(color: designStyle == .apple ? Color.black.opacity(0.08) : .clear, radius: 12, y: 6)
                 }
             }
@@ -1114,10 +1110,6 @@ private struct TeachingSoftGoldCardBackground: View {
     var body: some View {
         RoundedRectangle(cornerRadius: 12, style: .continuous)
             .fill(Color.primary.opacity(isHovered ? 0.06 : 0.022))
-            .overlay {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(isHovered ? 0.14 : 0.055))
-            }
             .onHover { isHovered = $0 }
             .animation(.easeOut(duration: 0.15), value: isHovered)
     }

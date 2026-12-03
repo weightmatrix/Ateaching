@@ -278,7 +278,7 @@ private struct SingleListTextStyleControls: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .buttonStyle(.bordered)
+            .appGlassButtonStyle()
             .frame(maxWidth: .infinity, alignment: .leading)
             .sheet(isPresented: $showFontSelector) {
                 SingleListFontPickerView(
@@ -300,7 +300,6 @@ private struct SingleListTextStyleControls: View {
                 Circle()
                     .fill(colorFromConfigToken(style.colorHex))
                     .frame(width: 20, height: 20)
-                    .overlay(Circle().stroke(.secondary.opacity(0.4), lineWidth: 1))
             }
             .buttonStyle(.plain)
             .sheet(isPresented: $showColorSelector) {

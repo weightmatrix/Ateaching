@@ -155,10 +155,6 @@ struct ExternalMarkdownTabWindowView: View {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(isSelected ? Color.accentColor.opacity(0.22) : Color.primary.opacity(0.08))
         )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(isSelected ? Color.accentColor.opacity(0.42) : Color.secondary.opacity(0.16), lineWidth: 1)
-        )
         .offset(dragTranslation)
         .scaleEffect(isDragging ? 1.04 : 1)
         .shadow(color: isDragging ? Color.black.opacity(0.22) : Color.clear, radius: 10, x: 0, y: 5)

@@ -1346,13 +1346,13 @@ struct MarkdownEditorView: View {
                 saveButton
                     .buttonStyle(MarkdownToolbarButtonStyle())
                     .padding(2)
-                    .glassEffect(.regular.tint(saveGlassTint).interactive(), in: .circle)
+                    .background(saveButtonTint, in: Circle())
             }
         }
         .controlSize(.regular)
     }
 
-    private var saveGlassTint: Color {
+    private var saveButtonTint: Color {
         switch saveState {
         case .clean: markdownHexColor(0x428BDB).opacity(0.18)
         case .dirty, .saving: markdownHexColor(0x4187EB).opacity(0.44)
@@ -2133,7 +2133,7 @@ struct MarkdownStyleSettingsView: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(expanded ? Color.accentColor : .secondary)
                         .frame(width: 28, height: 28)
-                        .markdownGlassControl(in: Circle(), interactive: false)
+                        .background(.primary.opacity(0.06), in: Circle())
                         .accessibilityHidden(true)
                 }
                 .padding(.horizontal, 14)
@@ -2193,7 +2193,13 @@ private struct MarkdownStyleRowView: View {
                                 .frame(width: 16, height: 16)
                                 .padding(4)
                                 .overlay {
-                                    Circle().strokeBorder(selected ? Color.accentColor : .clear, lineWidth: 2)
+                                    if selected {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .symbolRenderingMode(.palette)
+                                            .foregroundStyle(.primary, .background)
+                                            .offset(x: 6, y: 6)
+                                    }
                                 }
                                 .frame(minWidth: 26, minHeight: 30)
                                 .contentShape(Rectangle())
@@ -2271,7 +2277,7 @@ private struct MarkdownStyleNumberField: View {
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .frame(width: 24, height: 24)
-                .markdownGlassControl(in: Circle())
+                .background(.primary.opacity(0.06), in: Circle())
                 .accessibilityLabel("\(title)预设")
             }
             .padding(.horizontal, 8)
@@ -2324,21 +2330,8 @@ struct MarkdownPopupBackdrop: View {
 }
 
 extension View {
-    @ViewBuilder
     func markdownGlassButton(prominent: Bool = false) -> some View {
-        if #available(macOS 26.0, iOS 26.0, *) {
-            if prominent {
-                buttonStyle(.glassProminent)
-                    .buttonBorderShape(.capsule)
-                    .controlSize(.large)
-                    .tint(markdownHexColor(0x4157C7))
-            } else {
-                buttonStyle(.glass)
-                    .buttonBorderShape(.capsule)
-            }
-        } else {
-            appGlassButtonStyle(prominent ? .prominent : .regular)
-        }
+        appGlassButtonStyle(prominent ? .prominent : .regular)
     }
 
     @ViewBuilder
