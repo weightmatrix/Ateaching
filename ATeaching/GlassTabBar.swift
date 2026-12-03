@@ -98,11 +98,24 @@ nonisolated enum FrequentDocumentUsage {
         return (try? JSONDecoder().decode([FrequentDocumentSnapshotItem].self, from: data)) ?? []
     }
 
-    fileprivate static func refreshSnapshot() -> [FrequentDocumentSnapshotItem] {
-        recordingQueue.sync {
-            guard let root = try? ArchiveStorage.ensureWorkspace() else { return [] }
-            return persistSnapshot(workspaceRoot: root, notify: false)
+    fileprivate static func refreshSnapshot(
+        timing: FrequentDocumentTiming? = nil
+    ) throws -> [FrequentDocumentSnapshotItem] {
+        let requested = ContinuousClock.now
+        return try recordingQueue.sync {
+            let started = ContinuousClock.now
+            timing?.queueWait = requested.duration(to: started)
+            let root = try ArchiveStorage.ensureWorkspace()
+            timing?.workspace = started.duration(to: .now)
+            timing?.workspaceURL = root
+            return persistSnapshot(workspaceRoot: root, notify: false, timing: timing)
         }
+    }
+
+    static func exportTiming(requested: ContinuousClock.Instant) throws -> URL {
+        let timing = FrequentDocumentTiming()
+        let items = try refreshSnapshot(timing: timing)
+        return try timing.export(total: requested.duration(to: .now), availableCount: items.count)
     }
 
     fileprivate static func resolve(_ item: FrequentDocumentSnapshotItem) -> FrequentDocumentSnapshotItem? {
@@ -155,11 +168,17 @@ nonisolated enum FrequentDocumentUsage {
         )
     }
 
-    private static func resolved(_ item: FrequentDocumentSnapshotItem, in root: URL) -> FrequentDocumentSnapshotItem? {
+    private static func resolved(
+        _ item: FrequentDocumentSnapshotItem,
+        in root: URL,
+        timing: FrequentDocumentTiming? = nil
+    ) -> FrequentDocumentSnapshotItem? {
         if let bookmark = item.bookmark {
             var stale = false
-            guard let url = try? URL(resolvingBookmarkData: bookmark, options: .withoutUI, bookmarkDataIsStale: &stale)
-            else { return nil }
+            let started = ContinuousClock.now
+            let resolvedURL = try? URL(resolvingBookmarkData: bookmark, options: .withoutUI, bookmarkDataIsStale: &stale)
+            timing?.bookmarks += started.duration(to: .now)
+            guard let url = resolvedURL else { return nil }
             return makeItem(url, in: root, bookmark: stale ? nil : bookmark)
         }
         // Old snapshots contain an absolute path from the recording device. Rebuild it locally.
@@ -172,11 +191,21 @@ nonisolated enum FrequentDocumentUsage {
     }
 
     @discardableResult
-    private static func persistSnapshot(workspaceRoot: URL, notify: Bool = true) -> [FrequentDocumentSnapshotItem] {
+    private static func persistSnapshot(
+        workspaceRoot: URL,
+        notify: Bool = true,
+        timing: FrequentDocumentTiming? = nil
+    ) -> [FrequentDocumentSnapshotItem] {
         var present: [FrequentDocumentSnapshotItem] = []
         var missing: [FrequentDocumentSnapshotItem] = []
-        for item in loadSnapshot() {
-            if let next = resolved(item, in: workspaceRoot) {
+        let readStarted = ContinuousClock.now
+        let previous = loadSnapshot()
+        timing?.snapshotRead = readStarted.duration(to: .now)
+        timing?.previousCount = previous.count
+        let verificationStarted = ContinuousClock.now
+        for item in previous {
+            if let next = resolved(item, in: workspaceRoot, timing: timing) {
+                if item.relativePath != next.relativePath { timing?.movedCount += 1 }
                 recordMove(from: item.relativePath, to: next.relativePath)
                 present.append(next)
             } else {
@@ -184,21 +213,30 @@ nonisolated enum FrequentDocumentUsage {
             }
         }
 
+        timing?.snapshotVerification = verificationStarted.duration(to: .now)
+        timing?.missingCount = missing.count
+
+        let rankStarted = ContinuousClock.now
         let moves = UserDefaults.standard.dictionary(forKey: movedPathsKey) as? [String: String] ?? [:]
         var totals: [String: Int] = [:]
         for item in ranked() {
             totals[moves[item.path] ?? item.path, default: 0] += item.count
         }
+        timing?.ranking = rankStarted.duration(to: .now)
+        let remainingStarted = ContinuousClock.now
         var byPath = Dictionary(present.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for path in totals.keys where byPath[path] == nil {
             byPath[path] = makeItem(workspaceRoot.appendingPathComponent(path), in: workspaceRoot)
         }
+        timing?.remainingPaths = remainingStarted.duration(to: .now)
+        let saveStarted = ContinuousClock.now
         present = byPath.values.sorted {
             let lhs = totals[$0.id, default: 0]
             let rhs = totals[$1.id, default: 0]
             return lhs == rhs ? $0.id < $1.id : lhs > rhs
         }
         storeSnapshot(present + missing.filter { byPath[$0.id] == nil })
+        timing?.sortAndSave = saveStarted.duration(to: .now)
         if notify {
             DispatchQueue.main.async {
                 NotificationCenter.default.post(name: snapshotDidChange, object: nil)
@@ -232,6 +270,56 @@ nonisolated enum FrequentDocumentUsage {
             || ext == "nodemarkdown"
             || ext == "nmd"
             || (ext == "csv" && ["singlelist", "autosinglelist", "checklist", "nodemarkdown", "nodesmarkdown", "lessonplan"].contains(type))
+    }
+}
+
+nonisolated fileprivate final class FrequentDocumentTiming {
+    var queueWait: Duration = .zero
+    var workspace: Duration = .zero
+    var snapshotRead: Duration = .zero
+    var snapshotVerification: Duration = .zero
+    var bookmarks: Duration = .zero
+    var ranking: Duration = .zero
+    var remainingPaths: Duration = .zero
+    var sortAndSave: Duration = .zero
+    var previousCount = 0
+    var movedCount = 0
+    var missingCount = 0
+    var workspaceURL: URL?
+
+    func export(total: Duration, availableCount: Int) throws -> URL {
+        guard let workspaceURL else { throw CocoaError(.fileNoSuchFile) }
+        let measures = [
+            ("触发到列表数据就绪", total),
+            ("等待常用队列", queueWait),
+            ("准备工作区", workspace),
+            ("读取旧快照", snapshotRead),
+            ("核对旧快照", snapshotVerification),
+            ("其中：解析文件书签", bookmarks),
+            ("其中：文件校验、元数据与移动记录", snapshotVerification - bookmarks),
+            ("汇总打开次数", ranking),
+            ("检查其余候选路径", remainingPaths),
+            ("排序与保存快照", sortAndSave)
+        ]
+        let rows = measures.map { label, duration in
+            let value = duration.components
+            let milliseconds = Double(value.seconds) * 1_000 + Double(value.attoseconds) / 1e15
+            return "| \(label) | \(String(format: "%.3f", milliseconds)) |"
+        }.joined(separator: "\n")
+        let report = """
+        # 检测·常用
+
+        检测时间 \(Date().formatted(.iso8601))
+
+        旧快照 \(previousCount) 项，路径变化 \(movedCount) 项，未通过校验 \(missingCount) 项，可用记录 \(availableCount) 项。
+
+        | 阶段 | 毫秒 |
+        | --- | ---: |
+        \(rows)
+        """
+        let url = workspaceURL.appendingPathComponent("检测.md")
+        try report.write(to: url, atomically: true, encoding: .utf8)
+        return url
     }
 }
 
@@ -320,7 +408,7 @@ struct FrequentDocumentsView: View {
         }
         .task(id: snapshotRevision) {
             let items = await Task.detached(priority: .userInitiated) {
-                FrequentDocumentUsage.refreshSnapshot()
+                (try? FrequentDocumentUsage.refreshSnapshot()) ?? []
             }.value
             guard !Task.isCancelled else { return }
             snapshot = items

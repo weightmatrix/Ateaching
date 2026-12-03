@@ -8,6 +8,8 @@ struct TeachingDebugSettingsView: View {
     @State private var lessonStatisticsEnabled = false
     @State private var statusMessage = ""
     @State private var didLoad = false
+    @State private var isExportingFrequentTiming = false
+    @State private var frequentTimingMessage = ""
 
     var body: some View {
         AppSettingsPage(
@@ -43,6 +45,22 @@ struct TeachingDebugSettingsView: View {
                     systemImage: "doc.text.magnifyingglass"
                 ) {
                     TeachingDebugLogViewerView()
+                }
+            }
+
+            AppSettingsCard(title: "常用", systemImage: "star") {
+                HStack(spacing: 10) {
+                    Button("检测·常用", systemImage: "stopwatch") {
+                        Task { await exportFrequentTiming() }
+                    }
+                    .appGlassButtonStyle()
+                    .disabled(isExportingFrequentTiming)
+                    if isExportingFrequentTiming { ProgressView().controlSize(.small) }
+                }
+                if !frequentTimingMessage.isEmpty {
+                    Text(frequentTimingMessage)
+                        .font(.footnote)
+                        .textSelection(.enabled)
                 }
             }
 
@@ -83,6 +101,22 @@ struct TeachingDebugSettingsView: View {
             guard !didLoad else { return }
             didLoad = true
             load()
+        }
+    }
+
+    private func exportFrequentTiming() async {
+        guard !isExportingFrequentTiming else { return }
+        isExportingFrequentTiming = true
+        defer { isExportingFrequentTiming = false }
+        frequentTimingMessage = ""
+        let requested = ContinuousClock.now
+        do {
+            let url = try await Task.detached(priority: .userInitiated) {
+                try FrequentDocumentUsage.exportTiming(requested: requested)
+            }.value
+            frequentTimingMessage = "已覆盖导出：\(url.path)"
+        } catch {
+            frequentTimingMessage = "检测导出失败：\(error.localizedDescription)"
         }
     }
 
