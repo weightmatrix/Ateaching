@@ -73,7 +73,6 @@ struct TeachingCoursePageView: View {
     @State private var studentFileEntries: [ArchiveEntry] = []
     @State private var isLoadingStudentFiles = false
     @State private var studentFilesStatusMessage = ""
-    @State private var showStudentFilesSheet = false
     @State private var showStudentFileRenameAlert = false
     @State private var studentFileRenameTarget: ArchiveEntry?
     @State private var studentFileRenameName = ""
@@ -85,9 +84,7 @@ struct TeachingCoursePageView: View {
     @State private var autoFillNavigationTarget: AutoFillNavigationTarget?
     @State private var checklistNavigationTarget: ChecklistNavigationTarget?
     @State private var nodeMarkdownNavigationTarget: NodeMarkdownNavigationTarget?
-    #if os(iOS)
     @State private var studentFileNodeMarkdownTarget: NodeMarkdownNavigationTarget?
-    #endif
     @State private var courseChecklistPickingTarget: CourseChecklistPickingTarget?
     @State private var isRunningWorkflow = false
     @State private var isSessionActive = false
@@ -127,6 +124,9 @@ struct TeachingCoursePageView: View {
                 Spacer(minLength: 0)
             }
             .padding(16)
+            .background {
+                if !isEmbedded { AppBackgroundVisualStyle.pageBackground }
+            }
             .navigationTitle(isEmbedded ? "授课" : coursePageWindowTitle)
             #if os(macOS)
             .background {
@@ -148,13 +148,13 @@ struct TeachingCoursePageView: View {
                     didApplyInitialMode = true
                 }
                 if selectedMode == .files {
-                    presentStudentFilesSheet()
+                    refreshStudentDirectory()
                 }
                 schedulePendingUpdateRefresh(force: true)
             }
             .onChange(of: selectedMode) { _, mode in
                 if mode == .files {
-                    presentStudentFilesSheet()
+                    refreshStudentDirectory()
                 }
                 if mode == .teaching || mode == .notes {
                     schedulePendingUpdateRefresh()
@@ -168,62 +168,19 @@ struct TeachingCoursePageView: View {
             .onDisappear {
                 handleCoursePageDisappear()
             }
-            .sheet(isPresented: $showStudentFilesSheet) {
-                NavigationStack {
-                    studentFilesPanel
-                        .navigationTitle("文件")
-                        .toolbar {
-                            ToolbarItem(placement: .cancellationAction) {
-                                Button("关闭") {
-                                    showStudentFilesSheet = false
-                                }
-                            }
-                        }
-                        .alert("改名", isPresented: $showStudentFileRenameAlert) {
-                            TextField("新名称", text: $studentFileRenameName)
-                            Button("取消", role: .cancel) {
-                                studentFileRenameTarget = nil
-                            }
-                            Button("保存") {
-                                renameStudentFileEntry()
-                            }
-                        } message: {
-                            Text("只修改当前学生文件夹中的选中文件或文件夹名称。")
-                        }
-                        .alert("确认删除", isPresented: $showStudentFileDeleteAlert) {
-                            Button("取消", role: .cancel) {
-                                studentFileDeleteTarget = nil
-                            }
-                            Button("移入回收站", role: .destructive) {
-                                moveStudentFileEntryToRecycleBin()
-                            }
-                        } message: {
-                            Text("文件将移动到“系统/回收站”，并保留来源记录。")
-                        }
-                        #if os(iOS)
-                        .navigationDestination(item: $markdownNavigationTarget) { target in
-                            MarkdownEditorView(fileURL: URL(fileURLWithPath: target.id))
-                        }
-                        .navigationDestination(item: $singleListNavigationTarget) { target in
-                            SingleListDocumentEditorView(fileURL: URL(fileURLWithPath: target.id))
-                        }
-                        .navigationDestination(item: $autoFillNavigationTarget) { target in
-                            AutoFillDocumentEditorView(fileURL: URL(fileURLWithPath: target.id))
-                        }
-                        .navigationDestination(item: $checklistNavigationTarget) { target in
-                            ChecklistDocumentEditorView(fileURL: URL(fileURLWithPath: target.id), mode: target.mode)
-                        }
-                        .navigationDestination(item: $studentFileNodeMarkdownTarget) { target in
-                            NodeMarkdownEditorView(
-                                fileURL: URL(fileURLWithPath: target.id),
-                                isReadOnlyRendered: target.isReadOnlyRendered
-                            )
-                        }
-                        #endif
-                }
-                .singleListAdaptivePresentation(minWidth: 760, minHeight: 520)
+            .alert("改名", isPresented: $showStudentFileRenameAlert) {
+                TextField("新名称", text: $studentFileRenameName)
+                Button("取消", role: .cancel) { studentFileRenameTarget = nil }
+                Button("保存") { renameStudentFileEntry() }
+            } message: {
+                Text("只修改当前学生文件夹中的选中文件或文件夹名称。")
             }
-            #if os(macOS)
+            .alert("确认删除", isPresented: $showStudentFileDeleteAlert) {
+                Button("取消", role: .cancel) { studentFileDeleteTarget = nil }
+                Button("移入回收站", role: .destructive) { moveStudentFileEntryToRecycleBin() }
+            } message: {
+                Text("文件将移动到“系统/回收站”，并保留来源记录。")
+            }
             .navigationDestination(item: $markdownNavigationTarget) { target in
                 MarkdownEditorView(fileURL: URL(fileURLWithPath: target.id))
             }
@@ -236,7 +193,9 @@ struct TeachingCoursePageView: View {
             .navigationDestination(item: $checklistNavigationTarget) { target in
                 ChecklistDocumentEditorView(fileURL: URL(fileURLWithPath: target.id), mode: target.mode)
             }
-            #endif
+            .navigationDestination(item: $studentFileNodeMarkdownTarget) { target in
+                NodeMarkdownEditorView(fileURL: URL(fileURLWithPath: target.id))
+            }
             #if os(iOS)
             .fullScreenCover(item: $nodeMarkdownNavigationTarget) { target in
                 NavigationStack {
@@ -367,9 +326,6 @@ struct TeachingCoursePageView: View {
                 ForEach(CourseMode.allCases) { mode in
                     Button {
                         selectedMode = mode
-                        if mode == .files {
-                            presentStudentFilesSheet()
-                        }
                     } label: {
                         Label(mode.rawValue, systemImage: mode.systemImage)
                     }
@@ -405,7 +361,7 @@ struct TeachingCoursePageView: View {
         case .teaching:
             teachingModePanel
         case .files:
-            studentFilesLauncherPanel
+            studentFilesPanel
         case .notes:
             notesModePanel
         case .initialize:
@@ -432,34 +388,6 @@ struct TeachingCoursePageView: View {
         )
     }
 
-    private var studentFilesLauncherPanel: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("文件")
-                .font(.headline)
-            Text("学生：\(student.name)")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-            Button {
-                presentStudentFilesSheet()
-            } label: {
-                Label("打开学生文件夹", systemImage: "folder")
-            }
-            .appGlassButtonStyle(.prominent)
-
-            if !studentFilesStatusMessage.isEmpty {
-                Text(studentFilesStatusMessage)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.secondary.opacity(0.08))
-        )
-    }
-
     private var studentFilesPanel: some View {
         VStack(spacing: 0) {
             studentFilesHeader
@@ -475,17 +403,27 @@ struct TeachingCoursePageView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List(studentFileEntries) { entry in
-                    HStack(spacing: 10) {
-                        ArchiveEntryLabel(entry: entry)
-                        if entry.isDirectory {
-                            Image(systemName: "chevron.right")
-                                .foregroundStyle(.tertiary)
-                        }
-                    }
-                    .contentShape(Rectangle())
-                    .onTapGesture {
+                    Button {
                         openStudentFileEntry(entry)
+                    } label: {
+                        HStack(spacing: 10) {
+                            ArchiveEntryLabel(entry: entry)
+                            if entry.isDirectory {
+                                Image(systemName: "chevron.right")
+                                    .font(.title3)
+                                    .foregroundStyle(.tertiary)
+                                    .frame(width: 24)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .frame(minHeight: 44)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 4)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
                     .contextMenu {
                         Button("改名") {
                             studentFileRenameTarget = entry
@@ -499,6 +437,7 @@ struct TeachingCoursePageView: View {
                     }
                 }
                 .listStyle(.plain)
+                .scrollContentBackground(.hidden)
             }
 
             if !studentFilesStatusMessage.isEmpty {
@@ -519,10 +458,7 @@ struct TeachingCoursePageView: View {
                     .padding(.bottom, 8)
             }
         }
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.secondary.opacity(0.08))
-        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
     private var teachingModePanel: some View {
@@ -551,9 +487,6 @@ struct TeachingCoursePageView: View {
 
     private var studentFilesHeader: some View {
         HStack(spacing: 10) {
-            Text("学生文件")
-                .font(.headline)
-
             if canNavigateToParentDirectory {
                 Button {
                     navigateToParentDirectory()
@@ -562,7 +495,13 @@ struct TeachingCoursePageView: View {
                 }
                 .appGlassButtonStyle()
                 .help("返回上级")
+                .accessibilityLabel("返回上级")
             }
+
+            Label(studentCurrentDirectoryURL?.lastPathComponent ?? student.name, systemImage: "folder")
+                .font(.headline)
+                .lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
 
             Spacer()
 
@@ -573,25 +512,10 @@ struct TeachingCoursePageView: View {
             }
             .appGlassButtonStyle()
             .help("刷新")
+            .accessibilityLabel("刷新学生文件")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-    }
-
-    private func presentStudentFilesSheet() {
-        #if os(iOS)
-        if !showStudentFilesSheet {
-            markdownNavigationTarget = nil
-            singleListNavigationTarget = nil
-            autoFillNavigationTarget = nil
-            checklistNavigationTarget = nil
-            studentFileNodeMarkdownTarget = nil
-        }
-        #endif
-        showStudentFilesSheet = true
-        if studentFilesRootURL == nil, !isLoadingStudentFiles {
-            loadStudentFilesRoot()
-        }
     }
 
     private var notebookFileNameLowercased: String {
@@ -606,8 +530,9 @@ struct TeachingCoursePageView: View {
             do {
                 let archiveRoot = try ArchiveStorage.ensureArchiveRoot()
                 let studentsRoot = archiveRoot.appendingPathComponent("学生", isDirectory: true)
-                let studentRoot = studentsRoot.appendingPathComponent(student.name, isDirectory: true)
-                try FileManager.default.createDirectory(at: studentRoot, withIntermediateDirectories: true)
+                let directory = studentsRoot.appendingPathComponent(student.name, isDirectory: true)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                let studentRoot = directory.resolvingSymlinksInPath()
                 let loaded = try fileEntries(in: studentRoot)
                 studentFilesRootURL = studentRoot
                 studentCurrentDirectoryURL = studentRoot
@@ -641,7 +566,7 @@ struct TeachingCoursePageView: View {
 
     private var canNavigateToParentDirectory: Bool {
         guard let root = studentFilesRootURL, let current = studentCurrentDirectoryURL else { return false }
-        return current.path != root.path
+        return current.resolvingSymlinksInPath().pathComponents != root.pathComponents
     }
 
     private func fileEntries(in directoryURL: URL) throws -> [ArchiveEntry] {
@@ -694,11 +619,7 @@ struct TeachingCoursePageView: View {
         if (fileExtension == "csv" && (metaType == "nodemarkdown" || metaType == "nodesmarkdown" || metaType == "lessonplan"))
             || fileExtension == "nodemarkdown"
             || fileExtension == "nmd" {
-            #if os(macOS)
-            openWindow(id: "nodemarkdown-editor", value: entry.url.path)
-            #else
             studentFileNodeMarkdownTarget = NodeMarkdownNavigationTarget(id: entry.url.path)
-            #endif
         }
     }
 
@@ -734,9 +655,9 @@ struct TeachingCoursePageView: View {
 
     private func navigateToParentDirectory() {
         guard let root = studentFilesRootURL, let current = studentCurrentDirectoryURL else { return }
-        guard current.path != root.path else { return }
-        let parent = current.deletingLastPathComponent()
-        guard parent.path.hasPrefix(root.path) else { return }
+        guard canNavigateToParentDirectory else { return }
+        let parent = current.deletingLastPathComponent().resolvingSymlinksInPath()
+        guard parent.pathComponents.starts(with: root.pathComponents) else { return }
         guard !isLoadingStudentFiles else { return }
         isLoadingStudentFiles = true
         studentFilesStatusMessage = ""
@@ -1232,9 +1153,7 @@ struct TeachingCoursePageView: View {
     }
 
     private func handleCoursePageDisappear() {
-        #if os(iOS)
         if isNavigatingToChildEditor { return }
-        #endif
         guard let notebookPath = try? notebookFileURLForStudent().standardizedFileURL.path else { return }
         guard TeachingClassSessionCenter.shared.isActive(for: notebookPath) else { return }
         NotificationCenter.default.post(
@@ -1250,6 +1169,7 @@ struct TeachingCoursePageView: View {
             || autoFillNavigationTarget != nil
             || checklistNavigationTarget != nil
             || nodeMarkdownNavigationTarget != nil
+            || studentFileNodeMarkdownTarget != nil
             || courseChecklistPickingTarget != nil
     }
 }
