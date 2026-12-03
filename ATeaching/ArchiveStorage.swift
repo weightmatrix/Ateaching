@@ -868,8 +868,18 @@ nonisolated enum ArchiveStorage {
         }
     }
 
-    static func readMetaType(fileURL: URL) -> String? {
-        guard let text = try? String(contentsOf: fileURL, encoding: .utf8) else { return nil }
+    static func readMetaType(
+        fileURL: URL, recordTiming: ((Duration, Duration) -> Void)? = nil
+    ) -> String? {
+        let started = recordTiming.map { _ in ContinuousClock.now }
+        let text = try? String(contentsOf: fileURL, encoding: .utf8)
+        let readFinished = started.map { _ in ContinuousClock.now }
+        defer {
+            if let started, let readFinished {
+                recordTiming?(started.duration(to: readFinished), readFinished.duration(to: .now))
+            }
+        }
+        guard let text else { return nil }
         for row in parseCSVRows(text) {
             if row.count > 1, row[0] == "[META_TYPE]" {
                 return row[1]
