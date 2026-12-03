@@ -98,9 +98,9 @@ struct TeachingAddStudentSheet: View {
             if let scheduleRoster {
                 Section("排课信息") {
                     Picker("学管", selection: $scheduleManager) {
-                        Text("个人直收").tag(UUID?.none)
+                        Text("未分配学管").tag(UUID?.none).disabled(true)
                         ForEach(scheduleRoster.managers) { manager in
-                            Text(manager.name).tag(Optional(manager.id))
+                            Text(manager.displayName).tag(Optional(manager.id))
                         }
                     }
                     Picker("年级", selection: $scheduleGrade) {

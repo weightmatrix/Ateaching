@@ -43,6 +43,12 @@ struct TeachingScheduleRoster: Decodable {
         let institution: UUID?
         let institutionName: String?
 
+        var displayName: String {
+            guard let institutionName = institutionName?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !institutionName.isEmpty else { return name }
+            return "\(name)·\(institutionName)"
+        }
+
         enum CodingKeys: String, CodingKey {
             case id = "uuid"
             case name, institution

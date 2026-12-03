@@ -56,9 +56,9 @@ struct TeachingStudentProfileSettingsView: View {
             if let roster {
                 Section("排课设置") {
                     Picker("学管", selection: $managerID) {
-                        Text("未选择").tag(UUID?.none)
+                        Text("未分配学管").tag(UUID?.none).disabled(true)
                         ForEach(roster.managers) { manager in
-                            Text(manager.name).tag(Optional(manager.id))
+                            Text(manager.displayName).tag(Optional(manager.id))
                         }
                     }
                     if let institution = roster.managers.first(where: { $0.id == managerID })?.institutionName ?? remote?.institutionName {
