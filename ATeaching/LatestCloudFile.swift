@@ -4,6 +4,17 @@ import CryptoKit
 /// Last saved version wins. Retry/download time never becomes the edit time.
 nonisolated enum LatestCloudFile {
     private static let accessLock = NSRecursiveLock()
+    enum WriteError: LocalizedError {
+        case missingExistingTarget(URL)
+
+        var errorDescription: String? {
+            switch self {
+            case .missingExistingTarget(let url):
+                return "\(url.lastPathComponent) 已移动或删除。请从新位置重新打开。"
+            }
+        }
+    }
+
     struct Snapshot {
         let data: Data
         let modifiedAt: Date
@@ -60,12 +71,14 @@ nonisolated enum LatestCloudFile {
         return try result.get()
     }
     /// Returns the authoritative snapshot, which can be a newer remote edit.
-    static func write(_ data: Data, to url: URL, editedAt: Date) throws -> Snapshot {
+    static func write(_ data: Data, to url: URL, editedAt: Date, requiresExistingFile: Bool = false) throws -> Snapshot {
         accessLock.lock(); defer { accessLock.unlock() }
-        if FileManager.default.fileExists(atPath: url.path) { try ready(url) }
+        let exists = FileManager.default.fileExists(atPath: url.path)
+        if !exists && requiresExistingFile { throw WriteError.missingExistingTarget(url) }
+        if exists { try ready(url) }
         var error: NSError?
         var result: Result<Snapshot, Error>?
-        let options: NSFileCoordinator.WritingOptions = FileManager.default.fileExists(atPath: url.path) ? .forMerging : .forReplacing
+        let options: NSFileCoordinator.WritingOptions = exists ? .forMerging : .forReplacing
         NSFileCoordinator().coordinate(writingItemAt: url, options: options, error: &error) { coordinated in
             result = Result {
                 let incoming = Snapshot(data: data, modifiedAt: editedAt)
@@ -77,6 +90,8 @@ nonisolated enum LatestCloudFile {
                         try FileManager.default.setAttributes([.modificationDate: editedAt], ofItemAtPath: coordinated.path)
                         return incoming
                     }
+                } else if requiresExistingFile {
+                    throw WriteError.missingExistingTarget(url)
                 }
                 try data.write(to: coordinated, options: .atomic)
                 try FileManager.default.setAttributes([.modificationDate: editedAt], ofItemAtPath: coordinated.path)

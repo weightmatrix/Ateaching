@@ -25,16 +25,23 @@ nonisolated enum TeachingCloudFileAccess {
         try LatestCloudFile.read(url).data
     }
     /// A fresh user save replaces older versions, irrespective of its previous read baseline.
-    static func write(_ data: Data, to url: URL, expectedDigest: String?, allowReplacingEmptyArray: Bool = false) throws {
+    static func write(
+        _ data: Data, to url: URL, expectedDigest: String?, allowReplacingEmptyArray: Bool = false,
+        requiresExistingFile: Bool = false
+    ) throws {
         let editedAt = Date()
         do {
-            let winner = try LatestCloudFile.write(data, to: url, editedAt: editedAt)
+            let winner = try LatestCloudFile.write(data, to: url, editedAt: editedAt, requiresExistingFile: requiresExistingFile)
             if winner.data != data {
                 publishChange(url)
             }
             removePending(for: url, through: editedAt)
+        } catch let error as LatestCloudFile.WriteError {
+            _ = try preserve(data, original: url, kind: "moved")
+            removePending(for: url, through: editedAt)
+            throw error
         } catch {
-            try queuePending(data, url: url, editedAt: editedAt)
+            try queuePending(data, url: url, editedAt: editedAt, requiresExistingFile: requiresExistingFile)
             throw error
         }
     }
@@ -47,6 +54,7 @@ nonisolated enum TeachingCloudFileAccess {
         let url: URL
         let data: Data
         let editedAt: Date
+        let requiresExistingFile: Bool?
     }
     private static let pendingLock = NSLock()
     private static func pendingURL(for url: URL) throws -> URL {
@@ -54,11 +62,11 @@ nonisolated enum TeachingCloudFileAccess {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return folder.appendingPathComponent(digest(Data(url.standardizedFileURL.path.utf8)) + ".json")
     }
-    private static func queuePending(_ data: Data, url: URL, editedAt: Date) throws {
+    private static func queuePending(_ data: Data, url: URL, editedAt: Date, requiresExistingFile: Bool) throws {
         pendingLock.lock(); defer { pendingLock.unlock() }
         let path = try pendingURL(for: url)
         if let old = try? JSONDecoder().decode(Pending.self, from: Data(contentsOf: path)), old.editedAt > editedAt { return }
-        try JSONEncoder().encode(Pending(url: url, data: data, editedAt: editedAt)).write(to: path, options: .atomic)
+        try JSONEncoder().encode(Pending(url: url, data: data, editedAt: editedAt, requiresExistingFile: requiresExistingFile)).write(to: path, options: .atomic)
     }
     private static func removePending(for url: URL, through date: Date) {
         pendingLock.lock(); defer { pendingLock.unlock() }
@@ -72,9 +80,16 @@ nonisolated enum TeachingCloudFileAccess {
         for file in files where file.pathExtension == "json" {
             guard let pending = try? JSONDecoder().decode(Pending.self, from: Data(contentsOf: file)) else { continue }
             do {
-                _ = try LatestCloudFile.write(pending.data, to: pending.url, editedAt: pending.editedAt)
+                let requiresExisting = pending.requiresExistingFile
+                    ?? ["md", "markdown"].contains(pending.url.pathExtension.lowercased())
+                _ = try LatestCloudFile.write(pending.data, to: pending.url, editedAt: pending.editedAt,
+                                              requiresExistingFile: requiresExisting)
                 removePending(for: pending.url, through: pending.editedAt)
                 publishChange(pending.url)
+            } catch is LatestCloudFile.WriteError {
+                if (try? preserve(pending.data, original: pending.url, kind: "moved")) != nil {
+                    removePending(for: pending.url, through: pending.editedAt)
+                }
             } catch { /* Keep only this newest pending edit until the provider is available. */ }
         }
     }

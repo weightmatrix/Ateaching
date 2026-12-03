@@ -1,19 +1,30 @@
 import SwiftUI
 import UniformTypeIdentifiers
+#if os(macOS)
+import AppKit
+#elseif os(iOS)
+import UIKit
+#endif
 
 nonisolated fileprivate struct FrequentDocumentSnapshotItem: Codable, Hashable, Identifiable, Sendable {
     let relativePath: String
-    let absolutePath: String
+    var absolutePath: String? = nil
     let metaType: String?
+    var bookmark: Data? = nil
+
+    private enum CodingKeys: String, CodingKey {
+        case relativePath, metaType, bookmark
+    }
 
     var id: String { relativePath }
-    var url: URL { URL(fileURLWithPath: absolutePath) }
+    var url: URL { URL(fileURLWithPath: absolutePath ?? relativePath) }
 }
 
 nonisolated enum FrequentDocumentUsage {
     static let prefix = "frequent-document."
     private static let pinnedKey = "frequent-document.pinned-paths"
     private static let snapshotKey = "frequent-document.snapshot"
+    private static let movedPathsKey = "frequent-document.moved-paths"
     private static let cachedCountsKey = "frequent-document.cached-device-counts"
     private static let recordingQueue = DispatchQueue(label: "Han.ATeaching.frequent-document", qos: .utility)
     static let snapshotDidChange = Notification.Name("frequent-document.snapshot-did-change")
@@ -25,7 +36,7 @@ nonisolated enum FrequentDocumentUsage {
     private static func recordInBackground(_ url: URL) {
         guard let root = try? ArchiveStorage.ensureWorkspace(),
               isEligible(url, workspaceRoot: root) else { return }
-        let relative = String(url.path.dropFirst(root.path.count + 1))
+        let relative = String(url.standardizedFileURL.path.dropFirst(root.standardizedFileURL.path.count + 1))
         let defaults = UserDefaults.standard
         let device = defaults.string(forKey: "frequentDeviceID") ?? UUID().uuidString
         defaults.set(device, forKey: "frequentDeviceID")
@@ -82,33 +93,118 @@ nonisolated enum FrequentDocumentUsage {
         UserDefaults.standard.set(paths, forKey: pinnedKey)
     }
 
-    fileprivate static func loadSnapshot() -> [FrequentDocumentSnapshotItem] {
+    private static func loadSnapshot() -> [FrequentDocumentSnapshotItem] {
         guard let data = UserDefaults.standard.data(forKey: snapshotKey) else { return [] }
         return (try? JSONDecoder().decode([FrequentDocumentSnapshotItem].self, from: data)) ?? []
     }
 
-    private static func persistSnapshot(workspaceRoot: URL) {
-        let previous = loadSnapshot()
-        let previousByPath = Dictionary(previous.map { ($0.relativePath, $0) }, uniquingKeysWith: { first, _ in first })
-        var items = ranked().compactMap { rankedItem -> FrequentDocumentSnapshotItem? in
-            let url = workspaceRoot.appendingPathComponent(rankedItem.path)
-            guard isEligible(url, workspaceRoot: workspaceRoot) else {
-                return previousByPath[rankedItem.path]
-            }
-            return FrequentDocumentSnapshotItem(
-                relativePath: rankedItem.path,
-                absolutePath: url.path,
-                metaType: ArchiveStorage.readMetaType(fileURL: url)
-            )
+    fileprivate static func refreshSnapshot() -> [FrequentDocumentSnapshotItem] {
+        recordingQueue.sync {
+            guard let root = try? ArchiveStorage.ensureWorkspace() else { return [] }
+            return persistSnapshot(workspaceRoot: root, notify: false)
         }
-        let included = Set(items.map(\.relativePath))
-        // 旧快照也参与保底，避免首次升级时尚未缓存的云端记录消失。
-        items.append(contentsOf: previous.filter { !included.contains($0.relativePath) })
+    }
+
+    fileprivate static func resolve(_ item: FrequentDocumentSnapshotItem) -> FrequentDocumentSnapshotItem? {
+        guard let root = try? ArchiveStorage.ensureWorkspace() else { return nil }
+        return resolved(item, in: root)
+    }
+
+    static func fileDidMove(from source: URL, to destination: URL) {
+        recordingQueue.async {
+            guard let root = try? ArchiveStorage.ensureWorkspace() else { return }
+            let sourcePath = source.standardizedFileURL.path
+            var changed = false
+            let items = loadSnapshot().map { item in
+                let oldURL = root.appendingPathComponent(item.relativePath)
+                let oldPath = oldURL.standardizedFileURL.path
+                guard oldPath == sourcePath || oldPath.hasPrefix(sourcePath + "/") else { return item }
+                let suffix = oldPath.dropFirst(sourcePath.count).drop(while: { $0 == "/" })
+                let movedURL = suffix.isEmpty ? destination : destination.appendingPathComponent(String(suffix))
+                guard let next = makeItem(movedURL, in: root) else { return item }
+                recordMove(from: item.relativePath, to: next.relativePath)
+                changed = true
+                return next
+            }
+            if changed { storeSnapshot(items) }
+            persistSnapshot(workspaceRoot: root)
+        }
+    }
+
+    private static func recordMove(from oldPath: String, to newPath: String) {
+        guard oldPath != newPath else { return }
+        let defaults = UserDefaults.standard
+        var moves = defaults.dictionary(forKey: movedPathsKey) as? [String: String] ?? [:]
+        moves = moves.mapValues { $0 == oldPath ? newPath : $0 }
+        moves.removeValue(forKey: newPath)
+        moves[oldPath] = newPath
+        defaults.set(moves, forKey: movedPathsKey)
+
+        var seen = Set<String>()
+        setPinnedPaths(pinnedPaths().map { $0 == oldPath ? newPath : $0 }.filter { seen.insert($0).inserted })
+    }
+
+    private static func makeItem(_ url: URL, in root: URL, bookmark: Data? = nil) -> FrequentDocumentSnapshotItem? {
+        guard isEligible(url, workspaceRoot: root) else { return nil }
+        let absolute = url.standardizedFileURL.path
+        let relative = String(absolute.dropFirst(root.standardizedFileURL.path.count + 1))
+        return FrequentDocumentSnapshotItem(
+            relativePath: relative, absolutePath: absolute,
+            metaType: ArchiveStorage.readMetaType(fileURL: url),
+            bookmark: bookmark ?? (try? url.bookmarkData())
+        )
+    }
+
+    private static func resolved(_ item: FrequentDocumentSnapshotItem, in root: URL) -> FrequentDocumentSnapshotItem? {
+        if let bookmark = item.bookmark {
+            var stale = false
+            guard let url = try? URL(resolvingBookmarkData: bookmark, options: .withoutUI, bookmarkDataIsStale: &stale)
+            else { return nil }
+            return makeItem(url, in: root, bookmark: stale ? nil : bookmark)
+        }
+        // Old snapshots contain an absolute path from the recording device. Rebuild it locally.
+        return makeItem(root.appendingPathComponent(item.relativePath), in: root)
+    }
+
+    private static func storeSnapshot(_ items: [FrequentDocumentSnapshotItem]) {
         guard let data = try? JSONEncoder().encode(items) else { return }
         UserDefaults.standard.set(data, forKey: snapshotKey)
-        DispatchQueue.main.async {
-            NotificationCenter.default.post(name: snapshotDidChange, object: nil)
+    }
+
+    @discardableResult
+    private static func persistSnapshot(workspaceRoot: URL, notify: Bool = true) -> [FrequentDocumentSnapshotItem] {
+        var present: [FrequentDocumentSnapshotItem] = []
+        var missing: [FrequentDocumentSnapshotItem] = []
+        for item in loadSnapshot() {
+            if let next = resolved(item, in: workspaceRoot) {
+                recordMove(from: item.relativePath, to: next.relativePath)
+                present.append(next)
+            } else {
+                missing.append(item)
+            }
         }
+
+        let moves = UserDefaults.standard.dictionary(forKey: movedPathsKey) as? [String: String] ?? [:]
+        var totals: [String: Int] = [:]
+        for item in ranked() {
+            totals[moves[item.path] ?? item.path, default: 0] += item.count
+        }
+        var byPath = Dictionary(present.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for path in totals.keys where byPath[path] == nil {
+            byPath[path] = makeItem(workspaceRoot.appendingPathComponent(path), in: workspaceRoot)
+        }
+        present = byPath.values.sorted {
+            let lhs = totals[$0.id, default: 0]
+            let rhs = totals[$1.id, default: 0]
+            return lhs == rhs ? $0.id < $1.id : lhs > rhs
+        }
+        storeSnapshot(present + missing.filter { byPath[$0.id] == nil })
+        if notify {
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: snapshotDidChange, object: nil)
+            }
+        }
+        return present
     }
 
     static func isEligible(_ url: URL, workspaceRoot: URL) -> Bool {
@@ -147,6 +243,14 @@ struct FrequentDocumentsView: View {
     @State private var snapshotRevision = 0
     @State private var hasLoadedSnapshot = false
     @State private var destination: FrequentDocumentSnapshotItem?
+
+    private var appDidBecomeActive: Notification.Name {
+        #if os(macOS)
+        NSApplication.didBecomeActiveNotification
+        #else
+        UIApplication.didBecomeActiveNotification
+        #endif
+    }
 
     private var isFloatingLight: Bool {
         AppBackgroundSettingsStore.load().designStyle == .floatingLight
@@ -208,16 +312,19 @@ struct FrequentDocumentsView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(isFloatingLight ? .hidden : .automatic)
-        .onAppear { pinnedPaths = FrequentDocumentUsage.pinnedPaths() }
+        .onReceive(NotificationCenter.default.publisher(for: appDidBecomeActive)) { _ in
+            snapshotRevision += 1
+        }
         .onReceive(NotificationCenter.default.publisher(for: FrequentDocumentUsage.snapshotDidChange)) { _ in
             snapshotRevision += 1
         }
         .task(id: snapshotRevision) {
             let items = await Task.detached(priority: .userInitiated) {
-                FrequentDocumentUsage.loadSnapshot()
+                FrequentDocumentUsage.refreshSnapshot()
             }.value
             guard !Task.isCancelled else { return }
             snapshot = items
+            pinnedPaths = FrequentDocumentUsage.pinnedPaths()
             hasLoadedSnapshot = true
         }
         .navigationDestination(item: $destination) { item in
@@ -282,6 +389,11 @@ struct FrequentDocumentsView: View {
     }
 
     private func open(_ item: FrequentDocumentSnapshotItem) {
+        guard let item = FrequentDocumentUsage.resolve(item) else {
+            snapshotRevision += 1
+            return
+        }
+        snapshotRevision += 1
         #if os(macOS)
         let url = item.url
         switch url.pathExtension.lowercased() {

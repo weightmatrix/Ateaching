@@ -545,6 +545,7 @@ nonisolated enum ArchiveStorage {
         }
         let targetURL = itemURL.deletingLastPathComponent().appendingPathComponent(validatedName, isDirectory: false)
         try fileManager.moveItem(at: itemURL, to: targetURL)
+        FrequentDocumentUsage.fileDidMove(from: itemURL, to: targetURL)
     }
 
     static func moveItem(at itemURL: URL, to targetDirectoryURL: URL, fileManager: FileManager = .default) throws -> URL {
@@ -555,6 +556,7 @@ nonisolated enum ArchiveStorage {
             return itemURL
         }
         try fileManager.moveItem(at: itemURL, to: destinationURL)
+        FrequentDocumentUsage.fileDidMove(from: itemURL, to: destinationURL)
         return destinationURL
     }
 

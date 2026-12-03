@@ -1667,7 +1667,7 @@ struct MarkdownEditorView: View {
             let expected = allowExternalOverwrite
                 ? TeachingCloudFileAccess.digest(try TeachingCloudFileAccess.read(fileURL)) : markdownDiskDigest
             let data = Data(markdownText.utf8)
-            try TeachingCloudFileAccess.write(data, to: fileURL, expectedDigest: expected)
+            try TeachingCloudFileAccess.write(data, to: fileURL, expectedDigest: expected, requiresExistingFile: true)
             markdownDiskDigest = TeachingCloudFileAccess.digest(data)
         }
     }
