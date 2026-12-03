@@ -183,7 +183,7 @@ private struct AnnotationCanvasRepresentable: NSViewRepresentable {
 
     func updateNSView(_ nsView: TeachingAnnotationCanvasView, context: Context) {
         nsView.controller = controller
-        nsView.tool = controller.tool
+        nsView.updateInput(active: controller.isActive, tool: controller.tool)
         if nsView.lastAppliedClearToken != controller.clearToken {
             nsView.lastAppliedClearToken = controller.clearToken
             nsView.removeAllStrokes()
@@ -245,7 +245,8 @@ func teachingSmoothedInkPath(_ points: [CGPoint]) -> CGPath {
 // MARK: - 批注覆盖画布 - 覆盖在编辑器上方，拦截鼠标（屏蔽点击编辑）、转发滚动（可滚动），批注跟随页面
 final class TeachingAnnotationCanvasView: NSView {
     weak var controller: TeachingAnnotationController?
-    var tool: TeachingAnnotationTool = .pen
+    private var tool: TeachingAnnotationTool = .pen
+    private var isInputActive = false
     var lastAppliedClearToken = 0
 
     private var strokes: [TeachingAnnotationStroke] = []
@@ -260,8 +261,35 @@ final class TeachingAnnotationCanvasView: NSView {
     static let eraserHitRadius: CGFloat = 10
 
     override var isFlipped: Bool { true }
-    override var acceptsFirstResponder: Bool { true }
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override var acceptsFirstResponder: Bool { isInputActive }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { isInputActive }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard isInputActive, let window, let superview,
+              window.contentLayoutRect.contains(superview.convert(point, to: nil)) else { return nil }
+        return super.hitTest(point)
+    }
+
+    func updateInput(active: Bool, tool: TeachingAnnotationTool) {
+        if !active || self.tool != tool {
+            finishStroke()
+            mouseSampling.end()
+        }
+        self.tool = tool
+        isInputActive = active
+        if !active, window?.firstResponder === self {
+            window?.makeFirstResponder(nil)
+        }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if isInputActive, event.keyCode == 53, let controller, controller.followsDocument {
+            controller.isActive = false
+            updateInput(active: false, tool: tool)
+        } else {
+            super.keyDown(with: event)
+        }
+    }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -420,6 +448,7 @@ final class TeachingAnnotationCanvasView: NSView {
     // MARK: 鼠标事件 - 拦截点击编辑；笔拖拽画线，橡皮按笔画擦除
 
     override func mouseDown(with event: NSEvent) {
+        guard isInputActive, window?.contentLayoutRect.contains(event.locationInWindow) == true else { return }
         ensureScrollViewAttached()
         finishStroke()
         let screenPoint = convert(event.locationInWindow, from: nil)
@@ -434,6 +463,7 @@ final class TeachingAnnotationCanvasView: NSView {
     }
 
     override func mouseDragged(with event: NSEvent) {
+        guard isInputActive else { return }
         let screenPoint = convert(event.locationInWindow, from: nil)
         switch tool {
         case .pen:

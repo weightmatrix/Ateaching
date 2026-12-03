@@ -128,16 +128,32 @@ private final class ATeachingMacApplicationDelegate: NSObject, NSApplicationDele
 
     private var inputDiagnosticMonitor: Any?
     private var inputDiagnosticLastSample: TimeInterval = 0
+    private var inputDiagnosticDowns = 0
+    private var inputDiagnosticDrags = 0
+    private var inputDiagnosticUps = 0
 
     private func installInputDiagnostics() {
-        inputDiagnosticMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .keyDown, .scrollWheel]) { [weak self] event in
+        inputDiagnosticMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .keyDown, .scrollWheel]
+        ) { [weak self] event in
             guard let self else { return event }
+            switch event.type {
+            case .leftMouseDown: self.inputDiagnosticDowns += 1
+            case .leftMouseDragged: self.inputDiagnosticDrags += 1
+            case .leftMouseUp: self.inputDiagnosticUps += 1
+            default: break
+            }
             let now = ProcessInfo.processInfo.systemUptime
             if now - self.inputDiagnosticLastSample >= 1 {
                 self.inputDiagnosticLastSample = now
                 let window = event.window ?? NSApp.keyWindow
                 let hit = event.window?.contentView.map { $0.hitTest($0.convert(event.locationInWindow, from: nil)) }
-                TeachingDebugLogStore.append("event=\(event.type) window=\(window?.windowNumber ?? -1) key=\(window?.isKeyWindow ?? false) modal=\(NSApp.modalWindow?.windowNumber ?? -1) sheet=\(window?.attachedSheet?.windowNumber ?? -1) responder=\(String(describing: window?.firstResponder.map { type(of: $0) })) hit=\(String(describing: hit.flatMap { $0 }.map { type(of: $0) }))", category: "App.InputRoute", force: true)
+                let area = event.window?.contentLayoutRect.contains(event.locationInWindow) == true ? "content" : "chrome"
+                let mouseCounts = "downs=\(self.inputDiagnosticDowns) drags=\(self.inputDiagnosticDrags) ups=\(self.inputDiagnosticUps)"
+                self.inputDiagnosticDowns = 0
+                self.inputDiagnosticDrags = 0
+                self.inputDiagnosticUps = 0
+                TeachingDebugLogStore.append("event=\(event.type) area=\(area) \(mouseCounts) window=\(window?.windowNumber ?? -1) key=\(window?.isKeyWindow ?? false) modal=\(NSApp.modalWindow?.windowNumber ?? -1) sheet=\(window?.attachedSheet?.windowNumber ?? -1) responder=\(String(describing: window?.firstResponder.map { type(of: $0) })) hit=\(String(describing: hit.flatMap { $0 }.map { type(of: $0) }))", category: "App.InputRoute", force: true)
             }
             return event
         }
