@@ -1841,6 +1841,7 @@ struct MarkdownStyleSettingsView: View {
     let onOpenQuickInput: () -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @State private var expandedRole: MarkdownStyleRole?
     @State private var activeFontRole: MarkdownStyleRole?
     @State private var activeColorRole: MarkdownStyleRole?
@@ -1866,19 +1867,14 @@ struct MarkdownStyleSettingsView: View {
                             }
                             Divider()
                             Button(action: onOpenQuickInput) {
-                                HStack {
-                                    Label("快捷输入", systemImage: "bolt")
-                                    Spacer()
-                                    Image(systemName: "chevron.right")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(.secondary)
-                                }
-                                .contentShape(Rectangle())
+                                Label("快捷输入", systemImage: "bolt")
+                                    .padding(.horizontal, 3)
                             }
-                            .buttonStyle(.plain)
+                            .markdownGlassButton()
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .padding(14)
-                        .background(.quaternary.opacity(0.38), in: RoundedRectangle(cornerRadius: 18))
+                        .markdownStyleSurface(radius: 18)
                     }
 
                     VStack(alignment: .leading, spacing: 10) {
@@ -1890,7 +1886,7 @@ struct MarkdownStyleSettingsView: View {
                                     .id(role)
                             }
                         }
-                        .background(.quaternary.opacity(0.38), in: RoundedRectangle(cornerRadius: 18))
+                        .markdownStyleSurface(radius: 18)
                     }
                 }
                 .frame(maxWidth: 660)
@@ -1908,15 +1904,16 @@ struct MarkdownStyleSettingsView: View {
             HStack {
                 Text("文档样式").font(.title2.weight(.semibold))
                 Spacer()
-                Button("完成") { dismiss() }
-                    .appGlassButtonStyle(.prominent)
+                Button("完成", systemImage: "checkmark") { dismiss() }
+                    .markdownGlassButton(prominent: true)
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 10)
-            .floatingLightGlass(in: RoundedRectangle(cornerRadius: 22))
+            .markdownGlassControl(in: RoundedRectangle(cornerRadius: 22), interactive: false, clear: false)
             .padding(.horizontal, 14)
             .padding(.top, 8)
         }
+        .background { paletteLight.ignoresSafeArea() }
         .sheet(item: $activeFontRole) { role in
             MarkdownFontSelectorView(
                 title: "\(role.rawValue) 字体",
@@ -1936,6 +1933,27 @@ struct MarkdownStyleSettingsView: View {
                         documentStyle.update(current, for: role)
                     }
                 )
+            )
+        }
+    }
+
+    private var paletteLight: some View {
+        let dark = colorScheme == .dark
+        return ZStack {
+            LinearGradient(
+                colors: dark
+                    ? [markdownHexColor(0x133849), markdownHexColor(0x1F2B4D), markdownHexColor(0x362044)]
+                    : [markdownHexColor(0xBCEBFA), markdownHexColor(0xDFE6FF), markdownHexColor(0xF6D6F0)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            RadialGradient(
+                colors: [markdownHexColor(0xA6B5FF).opacity(dark ? 0.46 : 0.82), .clear],
+                center: .topTrailing, startRadius: 8, endRadius: 510
+            )
+            RadialGradient(
+                colors: [markdownHexColor(0xF0AECF).opacity(dark ? 0.25 : 0.62), .clear],
+                center: .bottomTrailing, startRadius: 12, endRadius: 440
             )
         }
     }
@@ -1966,7 +1984,7 @@ struct MarkdownStyleSettingsView: View {
                               : .custom(style.fontName, fixedSize: 17))
                         .foregroundStyle(style.renderedColor)
                         .frame(width: 40, height: 36)
-                        .background(.background.opacity(0.55), in: RoundedRectangle(cornerRadius: 10))
+                        .markdownStyleSurface(radius: 10)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(role.rawValue).font(.body.weight(.semibold))
@@ -1978,7 +1996,9 @@ struct MarkdownStyleSettingsView: View {
                     Spacer()
                     Image(systemName: expanded ? "chevron.down" : "chevron.right")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(expanded ? Color.accentColor : .secondary)
+                        .frame(width: 28, height: 28)
+                        .markdownGlassControl(in: Circle(), interactive: false)
                         .accessibilityHidden(true)
                 }
                 .padding(.horizontal, 14)
@@ -2019,7 +2039,7 @@ private struct MarkdownStyleRowView: View {
                     Label(fontName, systemImage: "chevron.up.chevron.down")
                         .lineLimit(1)
                 }
-                .appGlassButtonStyle()
+                .markdownGlassButton()
             }
 
             HStack(spacing: 12) {
@@ -2052,7 +2072,7 @@ private struct MarkdownStyleRowView: View {
                 Button(action: onTapCustomColor) {
                     Image(systemName: "eyedropper")
                 }
-                .appGlassButtonStyle()
+                .markdownGlassButton()
                 .accessibilityLabel("自选颜色")
                 .help("自选颜色")
             }
@@ -2073,7 +2093,7 @@ private struct MarkdownStyleRowView: View {
             }
         }
         .padding(12)
-        .background(.background.opacity(0.55), in: RoundedRectangle(cornerRadius: 14))
+        .markdownStyleSurface(radius: 14)
     }
 }
 
@@ -2109,16 +2129,19 @@ private struct MarkdownStyleNumberField: View {
                         }
                     }
                 } label: {
-                    Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+                    Image(systemName: "chevron.down")
+                        .font(.caption2.weight(.semibold))
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .fixedSize()
+                .frame(width: 24, height: 24)
+                .markdownGlassControl(in: Circle())
                 .accessibilityLabel("\(title)预设")
             }
             .padding(.horizontal, 8)
             .frame(minHeight: 32)
-            .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 9))
+            .markdownStyleSurface(radius: 11)
         }
         .onAppear { draft = value.formatted(format) }
         .onChange(of: value) { _, newValue in
@@ -2137,6 +2160,42 @@ private struct MarkdownStyleNumberField: View {
             value = min(range.upperBound, max(range.lowerBound, number))
         }
         draft = value.formatted(format)
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func markdownGlassButton(prominent: Bool = false) -> some View {
+        if #available(macOS 26.0, iOS 26.0, *) {
+            if prominent {
+                buttonStyle(.glassProminent)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.large)
+                    .tint(markdownHexColor(0x4157C7))
+            } else {
+                buttonStyle(.glass)
+                    .buttonBorderShape(.capsule)
+            }
+        } else {
+            appGlassButtonStyle(prominent ? .prominent : .regular)
+        }
+    }
+
+    @ViewBuilder
+    func markdownGlassControl<S: InsettableShape>(
+        in shape: S, interactive: Bool = true, clear: Bool = true
+    ) -> some View {
+        if #available(macOS 26.0, iOS 26.0, *) {
+            glassEffect((clear ? Glass.clear : .regular).interactive(interactive), in: shape)
+        } else {
+            floatingLightGlass(in: shape, interactive: interactive)
+        }
+    }
+
+    func markdownStyleSurface(radius: CGFloat) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius)
+        return background(.background.opacity(0.38), in: shape)
+            .overlay { shape.strokeBorder(.white.opacity(0.27)).allowsHitTesting(false) }
     }
 }
 
