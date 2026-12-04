@@ -158,8 +158,38 @@ extension TeachingScheduleSession {
         _ = try await request(resource.appendingPathComponent("archive-inbox", isDirectory: true), method: "POST", body: body)
     }
 
+    private struct StudentChangeInbox: Decodable {
+        struct Change: Decodable {
+            let id: UUID
+        }
+
+        let changes: [Change]
+    }
+
+    func pendingStudentChangeIDs() async throws -> [UUID] {
+        let url = resource.appendingPathComponent("student-changes", isDirectory: true)
+        do {
+            let data = try await request(url, method: "GET")
+            return try JSONDecoder().decode(StudentChangeInbox.self, from: data).changes.map(\.id)
+        } catch let error as NSError where error.domain == "ATeaching.Schedule" && error.code == 404 {
+            return []
+        }
+    }
+
+    func acknowledgeStudentChanges(_ ids: [UUID]) async throws {
+        guard !ids.isEmpty else { return }
+        let url = resource.appendingPathComponent("student-changes", isDirectory: true)
+        let body = try JSONEncoder().encode(["ids": ids])
+        _ = try await request(url, method: "POST", body: body)
+    }
+
+    struct CreatedStudent: Decodable {
+        let uuid: UUID
+        let name: String
+    }
+
     @discardableResult
-    func writeStudent(id: UUID, method: String, fields: [String: String]? = nil, profile: TeachingScheduleProfile? = nil, clearedFields: [String] = []) async throws -> UUID? {
+    func writeStudent(id: UUID, method: String, fields: [String: String]? = nil, profile: TeachingScheduleProfile? = nil, clearedFields: [String] = []) async throws -> CreatedStudent? {
         guard Self.load()?.code == code else {
             throw TeachingScheduleStudentSync.failure("排课账号已变更，请重新打开学生页面。")
         }
@@ -173,8 +203,7 @@ extension TeachingScheduleSession {
         let body = method == "DELETE" ? nil : try JSONSerialization.data(withJSONObject: payload)
         let response = try await request(url, method: method, body: body)
         guard method == "PUT" else { return nil }
-        struct CreatedStudent: Decodable { let uuid: UUID }
-        return try JSONDecoder().decode(CreatedStudent.self, from: response).uuid
+        return try JSONDecoder().decode(CreatedStudent.self, from: response)
     }
 
     @MainActor func publishCatalog() async throws {
@@ -221,8 +250,11 @@ enum TeachingScheduleStudentSync {
         }) {
             try await finishRequestedArchive(studentID: local.id)
         } else {
+            let remoteName = TeachingScheduleNameMatching.normalized(remote.name)
             guard !snapshot.students.contains(where: {
-                matchName($0.name) == matchName(remote.name)
+                let localName = TeachingScheduleNameMatching.normalized($0.name)
+                return localName == remoteName ||
+                    ($0.scheduleStudentID == nil && TeachingScheduleNameMatching.similar(localName, remoteName))
             }) else { return false }
             try await adopt(remote, teacherID: teacherID, localID: nil)
         }
@@ -350,10 +382,6 @@ enum TeachingScheduleStudentSync {
         NotificationCenter.default.post(name: .teachingStudentsDidChange, object: nil)
     }
 
-    private static func initializationKey(_ teacherID: UUID) -> String {
-        "teaching.schedule.initialized.\(teacherID.uuidString)"
-    }
-
     static func syncMatchedColors(_ roster: TeachingScheduleRoster) throws {
         var snapshot = try TeachingStudentSettingsStore.loadSnapshot()
         let remoteColors = Dictionary(uniqueKeysWithValues: roster.students.filter { !$0.recycled }.map { ($0.id, $0.color) })
@@ -369,13 +397,6 @@ enum TeachingScheduleStudentSync {
         if changed {
             try TeachingStudentSettingsStore.saveSnapshot(snapshot)
             NotificationCenter.default.post(name: .teachingStudentsDidChange, object: nil)
-        }
-    }
-
-    static func completeInitialization(_ roster: TeachingScheduleRoster, students: [TeachingStudentItem]) {
-        let remoteIDs = Set(students.filter { $0.scheduleTeacherID == roster.teacherID }.compactMap(\.scheduleStudentID))
-        if !roster.students.contains(where: { !$0.recycled && !remoteIDs.contains($0.id) }) {
-            UserDefaults.standard.set(true, forKey: initializationKey(roster.teacherID))
         }
     }
 
@@ -448,12 +469,6 @@ enum TeachingScheduleStudentSync {
                         try applyRemoteProfile(remote, localID: local.id)
                         try await finishRequestedArchive(studentID: local.id)
                     }
-                } else if remote.teachingArchiveRequested != true,
-                          !backups.contains(where: {
-                              $0.student.scheduleTeacherID == roster.teacherID && $0.student.scheduleStudentID == remote.id
-                          }),
-                          UserDefaults.standard.bool(forKey: initializationKey(roster.teacherID)) {
-                    try await adopt(remote, teacherID: roster.teacherID, localID: nil)
                 }
             } catch {
                 failures.append("\(remote.name)：\(error.localizedDescription)")
@@ -468,8 +483,10 @@ enum TeachingScheduleStudentSync {
     static func saveProfile(_ profile: TeachingStudentProfileSettings, for student: TeachingStudentItem, icon: String? = nil, color: String? = nil) async throws {
         let selectedIcon = icon ?? student.iconName
         let teaching = TeachingScheduleProfile(settings: profile)
-        if let id = student.scheduleStudentID, let teacher = student.scheduleTeacherID,
-           let connection = TeachingScheduleSession.load() {
+        if let id = student.scheduleStudentID {
+            guard let teacher = student.scheduleTeacherID, let connection = TeachingScheduleSession.load() else {
+                throw failure("请先登录这位学生对应的排课教师账号。")
+            }
             guard try await connection.roster().teacherID == teacher else {
                 throw failure("当前排课老师和这位学生的关联不一致。")
             }
@@ -528,7 +545,6 @@ struct TeachingScheduleInitializationView: View {
                                             remote, teacherID: roster.teacherID, localID: choices[remote.id]
                                         )
                                         localStudents = try TeachingStudentSettingsStore.loadSnapshot().students
-                                        TeachingScheduleStudentSync.completeInitialization(roster, students: localStudents)
                                     }
                                 }
                                 .disabled(busy)
@@ -551,7 +567,6 @@ struct TeachingScheduleInitializationView: View {
         try TeachingScheduleStudentSync.syncMatchedColors(roster)
         try await connection.publishCatalog()
         localStudents = try TeachingStudentSettingsStore.loadSnapshot().students
-        TeachingScheduleStudentSync.completeInitialization(roster, students: localStudents)
     }
 
     private func run(_ action: @escaping @MainActor () async throws -> Void) {

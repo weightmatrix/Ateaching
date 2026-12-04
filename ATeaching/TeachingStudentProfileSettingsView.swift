@@ -237,7 +237,7 @@ struct TeachingStudentProfileSettingsView: View {
     }
 
     private func verifyWebsiteWrite(for student: TeachingStudentItem) async throws {
-        guard student.scheduleStudentID != nil || TeachingScheduleSession.requiresOnlineStudentWrites else { return }
+        guard student.scheduleStudentID != nil else { return }
         guard let teacher = student.scheduleTeacherID, let id = student.scheduleStudentID else {
             throw TeachingScheduleStudentSync.failure("请先确认这位学生的排课关联，再修改学生。")
         }

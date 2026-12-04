@@ -410,6 +410,7 @@ struct TeachingAddStudentSheet: View {
                 throw TeachingScheduleStudentSync.failure("请连网并读取排课名单后再创建学生。")
             }
             var confirmedStudentID = studentID
+            var confirmedStudentName = trimmedName
             if let scheduleRoster {
                 guard let connection = TeachingScheduleSession.load(),
                       try await connection.roster().teacherID == scheduleRoster.teacherID else {
@@ -422,27 +423,28 @@ struct TeachingAddStudentSheet: View {
                 if let scheduleManager { fields["academic_manager"] = scheduleManager.uuidString }
                 if let scheduleGrade { fields["grade"] = String(scheduleGrade) }
                 if !scheduleTeacherPrice.isEmpty { fields["default_price"] = scheduleTeacherPrice }
-                guard let websiteID = try await connection.writeStudent(
+                guard let websiteStudent = try await connection.writeStudent(
                     id: studentID, method: "PUT", fields: fields,
                     profile: TeachingScheduleProfile(settings: draftSettings)
                 ) else {
                     throw TeachingScheduleStudentSync.failure("排课网站未确认学生 UUID。")
                 }
-                confirmedStudentID = websiteID
+                confirmedStudentID = websiteStudent.uuid
+                confirmedStudentName = websiteStudent.name
             }
             var profile = draftSettings
             if let baseFolderPath = profile.syncBaseFolderPath?.trimmingCharacters(in: .whitespacesAndNewlines),
                !baseFolderPath.isEmpty {
                 let studentSyncFolder = try TeachingStudentSyncFolderFactory.createStudentSyncFolder(
                     baseFolderPath: baseFolderPath,
-                    studentName: trimmedName
+                    studentName: confirmedStudentName
                 )
                 profile.syncBaseFolderPath = studentSyncFolder.path
             }
 
             let student = TeachingStudentItem(
                 id: confirmedStudentID,
-                name: trimmedName,
+                name: confirmedStudentName,
                 iconName: iconName,
                 scheduleColorHex: effectiveColor,
                 scheduleStudentID: scheduleRoster == nil ? nil : confirmedStudentID,

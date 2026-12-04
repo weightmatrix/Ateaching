@@ -25,6 +25,13 @@ struct TeachingHomeView: View {
     @State private var scheduleRosterNeedsApply = false
     @State private var scheduleInboxDeferred = false
     @State private var showsScheduleMatches = false
+    private enum ScheduleMatchChoice: Hashable {
+        case local
+        case remote(UUID)
+    }
+    @State private var manualScheduleMatches: [UUID: ScheduleMatchChoice] = [:]
+    @State private var scheduleLocalOnlyIDs: Set<UUID> = []
+    @State private var scheduleMatchError: String?
     @State private var applyingScheduleMatch = false
     @AppStorage(TeachingReflectionTrackingPreference.key) private var isReflectionTrackingEnabled = false
     @AppStorage("teaching.reflectionTasks") private var reflectionTaskData = Data()
@@ -156,8 +163,11 @@ struct TeachingHomeView: View {
             panelContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .clipped()
-            if !scheduleMatchSuggestions.isEmpty, selectedCourseStudent == nil {
-                Button("待确认关联 · \(scheduleMatchSuggestions.count)", systemImage: "person.2.badge.key") {
+            if scheduleRoster != nil, selectedCourseStudent == nil, selectedPage == .teaching || selectedPage == .students {
+                let count = scheduleMatchSuggestions.count
+                Button(count == 0 ? "匹配排课学生" : "待确认匹配 · \(count)", systemImage: "person.2.badge.key") {
+                    manualScheduleMatches = [:]
+                    scheduleMatchError = nil
                     showsScheduleMatches = true
                 }
                 .appGlassButtonStyle()
@@ -194,6 +204,10 @@ struct TeachingHomeView: View {
                 if previous == .schedule && current == .teaching {
                     Task { await syncScheduleRoster() }
                 }
+            }
+            .onChange(of: scheduleRoster?.teacherID, initial: true) { _, teacherID in
+                let saved = teacherID.flatMap { UserDefaults.standard.stringArray(forKey: scheduleLocalOnlyKey($0)) } ?? []
+                scheduleLocalOnlyIDs = Set(saved.compactMap(UUID.init(uuidString:)))
             }
             .onReceive(NotificationCenter.default.publisher(for: .teachingScheduleConnectionChanged)) { _ in
                 scheduleRoster = nil
@@ -265,19 +279,68 @@ struct TeachingHomeView: View {
     }
 
     private var scheduleMatchesSheet: some View {
-        MarkdownPopupPanel(title: "待确认的学生关联") {
-            List(scheduleMatchSuggestions) { match in
-                HStack {
-                    Text(match.local.name)
-                    Image(systemName: "arrow.right").foregroundStyle(.secondary)
-                    Text(match.remote.name)
-                    Spacer()
-                    Button("确认关联") { Task { await confirmScheduleMatch(match) } }
-                        .disabled(applyingScheduleMatch)
-                        .appGlassButtonStyle(.prominent)
+        let locals = unmatchedScheduleLocals
+        let remotes = unmatchedScheduleRemotes
+        let suggested = scheduleMatchSuggestions
+        return MarkdownPopupPanel(title: "匹配排课学生") {
+            VStack(alignment: .leading) {
+                if let scheduleMatchError {
+                    Text(scheduleMatchError).foregroundStyle(.red)
                 }
+                List {
+                    Section("授课中尚未匹配") {
+                        if locals.isEmpty { Text("没有待匹配的授课学生").foregroundStyle(.secondary) }
+                        ForEach(locals) { local in
+                            let recommendation = suggested[local.id]
+                            let selection = Binding<ScheduleMatchChoice>(
+                                get: {
+                                    if let choice = manualScheduleMatches[local.id] {
+                                        if case let .remote(id) = choice, !remotes.contains(where: { $0.id == id }) {
+                                            return .local
+                                        }
+                                        return choice
+                                    }
+                                    return recommendation.map(ScheduleMatchChoice.remote) ?? .local
+                                },
+                                set: { manualScheduleMatches[local.id] = $0 }
+                            )
+                            HStack {
+                                Text(local.name)
+                                Picker("排课学生", selection: selection) {
+                                    Text("保留为本地学生").tag(ScheduleMatchChoice.local)
+                                    ForEach(remotes) { remote in
+                                        Text(remote.id == recommendation ? remote.name + "（建议）" : remote.name)
+                                            .tag(ScheduleMatchChoice.remote(remote.id))
+                                    }
+                                }
+                                .labelsHidden()
+                                Button(selection.wrappedValue == .local ? "保留本地" : "确认匹配") {
+                                    switch selection.wrappedValue {
+                                    case .local: setScheduleLocalOnly(local.id, keepLocal: true)
+                                    case let .remote(remoteID):
+                                        Task { await confirmScheduleMatch(local: local, remoteID: remoteID) }
+                                    }
+                                }
+                                .disabled(applyingScheduleMatch || (selection.wrappedValue == .local && scheduleLocalOnlyIDs.contains(local.id)))
+                            }
+                        }
+                    }
+                    Section("从排课添加学生") {
+                        ForEach(remotes) { remote in
+                            HStack {
+                                Text(remote.name)
+                                Spacer()
+                                Button("添加到授课") {
+                                    Task { await confirmScheduleMatch(local: nil, remoteID: remote.id) }
+                                }
+                                .disabled(applyingScheduleMatch)
+                            }
+                        }
+                        if remotes.isEmpty { Text("没有可添加的排课学生").foregroundStyle(.secondary) }
+                    }
+                }
+                .scrollContentBackground(.hidden)
             }
-            .scrollContentBackground(.hidden)
         } actions: {
             Button("关闭") { showsScheduleMatches = false }.appGlassButtonStyle()
         }
@@ -801,49 +864,57 @@ struct TeachingHomeView: View {
         }
     }
 
-    private struct ScheduleMatch: Identifiable {
-        let local: TeachingStudentItem
-        let remote: TeachingScheduleRoster.Student
-        var id: UUID { local.id }
+    private var unmatchedScheduleLocals: [TeachingStudentItem] {
+        students.filter { $0.scheduleStudentID == nil && $0.scheduleTeacherID == nil }
     }
 
-    private var scheduleMatchSuggestions: [ScheduleMatch] {
+    private var unmatchedScheduleRemotes: [TeachingScheduleRoster.Student] {
         guard let roster = scheduleRoster else { return [] }
         let claimed = Set(students.filter { $0.scheduleTeacherID == roster.teacherID }.compactMap(\.scheduleStudentID))
-        let localGroups = Dictionary(grouping: students.filter { $0.scheduleStudentID == nil && $0.scheduleTeacherID == nil }) {
-            TeachingScheduleStudentSync.matchName($0.name)
-        }
-        let remotes = Dictionary((scheduleInboxStudents + roster.students).map { ($0.id, $0) },
-                                 uniquingKeysWith: { fresh, _ in fresh }).values
-        let remoteGroups = Dictionary(grouping: remotes.filter { !$0.recycled }) {
-            TeachingScheduleStudentSync.matchName($0.name)
-        }
-        return localGroups.compactMap { name, locals in
-            guard !name.isEmpty, locals.count == 1, let local = locals.first,
-                  let remotes = remoteGroups[name], remotes.count == 1,
-                  let remote = remotes.first, !claimed.contains(remote.id) else { return nil }
-            return ScheduleMatch(local: local, remote: remote)
-        }.sorted { $0.local.name.localizedStandardCompare($1.local.name) == .orderedAscending }
+        return roster.students.filter { !$0.recycled && !claimed.contains($0.id) }
     }
 
-    private func confirmScheduleMatch(_ match: ScheduleMatch) async {
+    private var scheduleMatchSuggestions: [UUID: UUID] {
+        TeachingScheduleNameMatching.suggestions(
+            local: unmatchedScheduleLocals.map { ($0.id, $0.name) },
+            remote: unmatchedScheduleRemotes.map { ($0.id, $0.name) }
+        ).filter { !scheduleLocalOnlyIDs.contains($0.key) }
+    }
+
+    private func scheduleLocalOnlyKey(_ teacherID: UUID) -> String {
+        "teaching.schedule.localOnly.\(teacherID.uuidString)"
+    }
+
+    private func setScheduleLocalOnly(_ localID: UUID, keepLocal: Bool) {
+        guard let teacherID = scheduleRoster?.teacherID else { return }
+        if keepLocal { scheduleLocalOnlyIDs.insert(localID) }
+        else { scheduleLocalOnlyIDs.remove(localID) }
+        UserDefaults.standard.set(scheduleLocalOnlyIDs.map(\.uuidString).sorted(), forKey: scheduleLocalOnlyKey(teacherID))
+    }
+
+    private func confirmScheduleMatch(local: TeachingStudentItem?, remoteID: UUID) async {
         guard !applyingScheduleMatch, let roster = scheduleRoster,
               let connection = TeachingScheduleSession.load() else { return }
         applyingScheduleMatch = true
+        scheduleMatchError = nil
         defer { applyingScheduleMatch = false }
         do {
             let fresh = try await connection.roster()
             guard fresh.teacherID == roster.teacherID,
                   TeachingScheduleSession.load()?.code == connection.code,
-                  let remote = fresh.students.first(where: { $0.id == match.remote.id && !$0.recycled }),
-                  TeachingScheduleStudentSync.matchName(remote.name) == TeachingScheduleStudentSync.matchName(match.local.name) else {
+                  let remote = fresh.students.first(where: { $0.id == remoteID && !$0.recycled }),
+                  roster.students.first(where: { $0.id == remoteID })?.name == remote.name else {
                 throw TeachingScheduleStudentSync.failure("排课名单已变化，请刷新后确认。")
             }
-            try await TeachingScheduleStudentSync.adopt(remote, teacherID: fresh.teacherID, localID: match.local.id)
+            try await TeachingScheduleStudentSync.adopt(remote, teacherID: fresh.teacherID, localID: local?.id)
+            if let local {
+                manualScheduleMatches.removeValue(forKey: local.id)
+                setScheduleLocalOnly(local.id, keepLocal: false)
+            }
             loadStudentsFromSettings()
-            await syncScheduleRoster(fullRefresh: false)
+            await syncScheduleRoster(fullRefresh: true)
         } catch {
-            statusMessage = "关联失败：\(error.localizedDescription)"
+            scheduleMatchError = "匹配失败：\(error.localizedDescription)"
         }
     }
 
@@ -876,7 +947,8 @@ struct TeachingHomeView: View {
                 return
             }
             do {
-                if refreshRoster {
+                let changeIDs = try await connection.pendingStudentChangeIDs()
+                if refreshRoster || !changeIDs.isEmpty {
                     let roster = try await connection.roster()
                     guard !Task.isCancelled, scenePhase == .active,
                           TeachingScheduleSession.load()?.code == connection.code else { return }
@@ -930,6 +1002,10 @@ struct TeachingHomeView: View {
                     }
                 }
                 if let firstFailure { throw firstFailure }
+                if !scheduleRosterNeedsApply, TeachingScheduleSession.load()?.code == connection.code {
+                    try await connection.acknowledgeStudentChanges(changeIDs)
+                    if changeIDs.count == 200 { scheduleSyncRequested = true }
+                }
                 if statusMessage.hasPrefix("排课：") { statusMessage = "" }
             } catch {
                 if !Task.isCancelled, TeachingScheduleSession.load()?.code == connection.code {
@@ -1086,9 +1162,6 @@ struct TeachingHomeView: View {
         Task(priority: .userInitiated) {
             do {
                 let linked = selectedStudents.filter { $0.scheduleStudentID != nil }
-                if TeachingScheduleSession.requiresOnlineStudentWrites, linked.count != selectedStudents.count {
-                    throw TeachingScheduleStudentSync.failure("请先确认所选学生的排课关联，再备份。")
-                }
                 if !linked.isEmpty {
                     guard let connection = TeachingScheduleSession.load() else {
                         throw TeachingScheduleStudentSync.failure("请先在项目设置登录对应的排课教师账号。")
