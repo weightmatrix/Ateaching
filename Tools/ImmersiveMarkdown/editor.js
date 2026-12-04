@@ -7,6 +7,9 @@ import {basicSetup} from "codemirror"
 import katex from "katex"
 import "katex/dist/katex.min.css"
 import "./editor.css"
+import {installScrollThumb} from "./scroll-thumb.js"
+
+let removeScrollThumb
 import {hierarchyTab} from "./hierarchy.js"
 import {configureQuickInput, quickInput, finishQuickInputComposition} from "./quick-input.js"
 
@@ -851,6 +854,7 @@ window.immersive = {
     epoch = nextEpoch
     lastScrollLine = undefined
     menuSelection = undefined
+    removeScrollThumb?.()
     editor?.destroy()
     clickDiagnostics = null
     editor = new EditorView({
@@ -886,6 +890,7 @@ window.immersive = {
         })
       ]
     })
+    removeScrollThumb = installScrollThumb(editor)
     clickDiagnostics = installClickDiagnostics(editor, epoch)
     if (nativeMenu) {
       const preventSelectionChange = event => {

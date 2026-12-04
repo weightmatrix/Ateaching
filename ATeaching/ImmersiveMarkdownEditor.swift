@@ -126,6 +126,9 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                                               forURLScheme: "ateaching-md-image")
             configuration.userContentController.add(self, name: "immersive")
             #if os(macOS)
+            configuration.userContentController.addScriptMessageHandler(
+                MarkdownWebScrollMotion(), contentWorld: .page, name: "markdownScrollMotion"
+            )
             let view = ImmersiveMarkdownWebView(frame: .zero, configuration: configuration)
             view.pasteImage = { [weak self] in self?.pasteNativeImage() ?? false }
             view.showEditorMenu = { [weak self] point in
@@ -157,6 +160,11 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
             timeout?.cancel()
             parent.commitBridge.commitPendingText()
             webView?.configuration.userContentController.removeScriptMessageHandler(forName: "immersive")
+            #if os(macOS)
+            webView?.configuration.userContentController.removeScriptMessageHandler(
+                forName: "markdownScrollMotion", contentWorld: .page
+            )
+            #endif
             webView?.navigationDelegate = nil
             webView?.uiDelegate = nil
             webView = nil

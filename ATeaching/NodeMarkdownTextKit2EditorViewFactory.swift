@@ -42,6 +42,7 @@ extension NodeMarkdownTextKit2Representable {
         scrollView.drawsBackground = false
         scrollView.borderType = .noBorder
         scrollView.hasVerticalScroller = true
+        MarkdownDragClipView.install(in: scrollView, clipView: MarkdownDragClipView())
         scrollView.hasHorizontalScroller = false
         scrollView.autohidesScrollers = true
         // 给文档尾部保留接近文字处理器的呼吸空间，避免最后一行紧贴窗口边缘。

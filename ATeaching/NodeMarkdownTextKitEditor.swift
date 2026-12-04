@@ -305,6 +305,7 @@ private struct NodeMarkdownTextKitRepresentable: NSViewRepresentable {
         let scrollView = NSScrollView()
         scrollView.borderType = .noBorder
         scrollView.hasVerticalScroller = true
+        MarkdownDragClipView.install(in: scrollView, clipView: MarkdownDragClipView())
         scrollView.hasHorizontalScroller = false
         scrollView.drawsBackground = false
         scrollView.documentView = textView

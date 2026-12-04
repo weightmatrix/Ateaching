@@ -4934,8 +4934,8 @@ struct MarkdownTextKit2PlainTextEditor: NSViewRepresentable {
     func makeNSView(context: Context) -> NSScrollView {
         let profileStart = MarkdownEditorPerformanceProbe.start()
         let scrollView = NSScrollView()
-        scrollView.contentView = MarkdownViewportClipView()
         scrollView.hasVerticalScroller = true
+        MarkdownDragClipView.install(in: scrollView, clipView: MarkdownViewportClipView())
         scrollView.borderType = .noBorder
         scrollView.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 36, right: 0)
         scrollView.contentView.postsBoundsChangedNotifications = true
@@ -5649,7 +5649,7 @@ private final class MarkdownImageDecodeCache {
     }
 }
 
-private final class MarkdownViewportClipView: NSClipView {
+private final class MarkdownViewportClipView: MarkdownDragClipView {
     var blocksLayoutScrolling = false
 
     override func scroll(to newOrigin: NSPoint) {

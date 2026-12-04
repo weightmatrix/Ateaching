@@ -124,3 +124,8 @@ body { background: var(--paper); color: var(--ink); }
 
 .hide-line-numbers .cm-editor .cm-lineNumbers { display: none !important; }
 .hide-line-numbers .cm-editor .cm-gutters { border-inline-end: 0; }
+
+.md-scroll-thumb-enabled .cm-scroller::-webkit-scrollbar:vertical { width: 0; }
+.md-scroll-rail { position: absolute; inset: 3px 0 3px auto; width: 12px; z-index: 8; touch-action: none; }
+.md-scroll-thumb { position: absolute; inset: 0 3px auto; border-radius: 5px; background: var(--muted); opacity: .48; }
+.md-scroll-rail:hover .md-scroll-thumb, .md-scroll-rail.dragging .md-scroll-thumb, .md-scroll-thumb:focus-visible { opacity: .85; }

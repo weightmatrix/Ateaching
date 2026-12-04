@@ -196,6 +196,7 @@ struct NodeMarkdownProseMirrorRepresentable: NSViewRepresentable {
             scroll.drawsBackground = false
             scroll.borderType = .noBorder
             scroll.hasVerticalScroller = true
+            MarkdownDragClipView.install(in: scroll, clipView: MarkdownDragClipView())
             scroll.hasHorizontalScroller = false
             scroll.autohidesScrollers = true
             scroll.scrollerStyle = .overlay
