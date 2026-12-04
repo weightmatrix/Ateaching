@@ -912,7 +912,7 @@ window.immersive = {
         })
       ]
     })
-    removeScrollThumb = installScrollThumb(editor)
+    removeScrollThumb = nativeMenu ? installScrollThumb(editor) : null
     clickDiagnostics = installClickDiagnostics(editor, epoch)
     if (nativeMenu) {
       const preventSelectionChange = event => {
