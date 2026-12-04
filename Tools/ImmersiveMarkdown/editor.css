@@ -89,7 +89,6 @@ body { background: var(--paper); color: var(--ink); }
 .md-empty-cell { min-height: 1em; }
 .cm-editor .md-table-rule { font-size: 1px; line-height: 1px; border-top: 1px solid var(--line); }
 
-.formula-active { margin-inline-start: .5em; border-inline-start: 1px solid var(--line); padding-inline-start: .55em; }
 
 .md-diagram { display: inline-block; max-width: 100%; white-space: pre-wrap; }
 .md-diagram svg { display: block; max-width: 100%; height: auto; }

@@ -61,7 +61,8 @@ import WebKit
                     arguments: ["offset": formula.location, "start": formula.location, "end": NSMaxRange(formula)],
                     contentWorld: .page)
                 let revealed = try await view.callAsyncJavaScript("""
-                return [document.querySelector('.formula-active') !== null,
+                const line = document.querySelector('.native-search')?.closest('.cm-line');
+                return [line?.textContent.includes('$x^2$') && !line.querySelector('.formula'),
                     document.querySelector('.native-search') !== null,
                     document.querySelector('.cm-foldPlaceholder') === null];
                 """, contentWorld: .page)

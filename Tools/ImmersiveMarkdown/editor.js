@@ -179,11 +179,11 @@ const nativeSearch = StateField.define({
 const formulaCache = new Map()
 
 class FormulaWidget extends WidgetType {
-  constructor(source, isPreview = false) { super(); this.source = source; this.isPreview = isPreview }
-  eq(other) { return this.source === other.source && this.isPreview === other.isPreview }
+  constructor(source) { super(); this.source = source }
+  eq(other) { return this.source === other.source }
   toDOM(view) {
     const dom = document.createElement("span")
-    dom.className = this.isPreview ? "formula formula-active" : "formula"
+    dom.className = "formula"
     const source = this.source.trim()
     const token = mathAt(source)
     const latex = token?.latex ?? source.slice(2, -2).trim()
@@ -200,13 +200,14 @@ class FormulaWidget extends WidgetType {
         }
         dom.innerHTML = html
         dom.title = source
-        if (!this.isPreview) dom.addEventListener("pointerdown", event => {
+        dom.addEventListener("pointerdown", event => {
           if (event.button !== 0 || event.shiftKey) return
           const from = view.posAtDOM(dom)
           if (view.state.sliceDoc(from, from + this.source.length) !== this.source) return
           event.preventDefault()
           view.focus()
-          view.dispatch({selection: {anchor: from + edge}})
+          const openingLength = /^(?:\$\$|\\[([])/.test(source) ? 2 : source.startsWith("$") ? 1 : 0
+          view.dispatch({selection: {anchor: from + openingLength}})
         })
         return dom
       } catch {}
@@ -604,11 +605,8 @@ const preview = ViewPlugin.fromClass(class {
           }
         }
         if (name === "InlineFormula" && from >= visible.from && to <= visible.to) {
-          const active = editing(from, to)
-          const widget = new FormulaWidget(state.sliceDoc(from, to), active)
-          if (active) {
-            if (!view.composing) result.push(Decoration.widget({widget, side: 1}).range(to))
-          } else {
+          if (!editing(from, to)) {
+            const widget = new FormulaWidget(state.sliceDoc(from, to))
             result.push(Decoration.replace({widget}).range(from, to))
           }
           return false
@@ -666,13 +664,6 @@ const preview = ViewPlugin.fromClass(class {
               }
             }
             return false
-          }
-          if (!view.composing && editing(from, to) && to <= visible.to && to - from <= 8192) {
-            const source = state.sliceDoc(from, to)
-            if (/(?:\$\$|\\\])\s*$/.test(state.sliceDoc(first.to, to))) {
-              const widget = new FormulaWidget(source, true)
-              result.push(Decoration.widget({widget, side: 1}).range(to))
-            }
           }
           lineClass(from, "md-source-marker")
         }
