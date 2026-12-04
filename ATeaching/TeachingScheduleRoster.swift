@@ -137,34 +137,31 @@ private enum TeachingPublishedCatalog {
     static var last: (code: UUID, body: Data)?
 }
 
-extension TeachingScheduleConnection {
+extension TeachingScheduleSession {
     func roster() async throws -> TeachingScheduleRoster {
-        let data = try await Self.send(to: resource.appendingPathComponent("roster", isDirectory: true),
-                                       method: "GET", secret: secret)
+        let data = try await request(resource.appendingPathComponent("roster", isDirectory: true), method: "GET")
         let roster = try JSONDecoder().decode(TeachingScheduleRoster.self, from: data)
-        if let teacher = Self.websiteTeacherID, roster.teacherID != teacher {
-            throw TeachingScheduleStudentSync.failure("当前网站账号正在联动，请稍后重试。")
+        if roster.teacherID != teacherID {
+            throw TeachingScheduleStudentSync.failure("排课网返回了不同教师的课表。")
         }
         return roster
     }
 
     func archiveInbox() async throws -> [TeachingScheduleRoster.Student] {
         struct Inbox: Decodable { let students: [TeachingScheduleRoster.Student] }
-        let data = try await Self.send(to: resource.appendingPathComponent("archive-inbox", isDirectory: true),
-                                       method: "GET", secret: secret)
+        let data = try await request(resource.appendingPathComponent("archive-inbox", isDirectory: true), method: "GET")
         return try JSONDecoder().decode(Inbox.self, from: data).students
     }
 
     func acknowledgeArchive(_ id: UUID) async throws {
         let body = try JSONEncoder().encode(["student_id": id.uuidString])
-        _ = try await Self.send(to: resource.appendingPathComponent("archive-inbox", isDirectory: true),
-                                method: "POST", secret: secret, body: body)
+        _ = try await request(resource.appendingPathComponent("archive-inbox", isDirectory: true), method: "POST", body: body)
     }
 
     @discardableResult
     func writeStudent(id: UUID, method: String, fields: [String: String]? = nil, profile: TeachingScheduleProfile? = nil, clearedFields: [String] = []) async throws -> UUID? {
         guard Self.load()?.code == code else {
-            throw TeachingScheduleStudentSync.failure("排课联动已变更，请重新打开学生页面。")
+            throw TeachingScheduleStudentSync.failure("排课账号已变更，请重新打开学生页面。")
         }
         let url = resource.appendingPathComponent("students", isDirectory: true)
             .appendingPathComponent(id.uuidString.lowercased(), isDirectory: true)
@@ -174,7 +171,7 @@ extension TeachingScheduleConnection {
             payload["teaching_profile"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(profile))
         }
         let body = method == "DELETE" ? nil : try JSONSerialization.data(withJSONObject: payload)
-        let response = try await Self.send(to: url, method: method, secret: secret, body: body)
+        let response = try await request(url, method: method, body: body)
         guard method == "PUT" else { return nil }
         struct CreatedStudent: Decodable { let uuid: UUID }
         return try JSONDecoder().decode(CreatedStudent.self, from: response).uuid
@@ -204,7 +201,7 @@ extension TeachingScheduleConnection {
         ]
         let body = try JSONSerialization.data(withJSONObject: ["catalog": catalog], options: .sortedKeys)
         if let last = TeachingPublishedCatalog.last, last.code == code, last.body == body { return }
-        _ = try await Self.send(to: resource, method: "PATCH", secret: secret, body: body)
+        _ = try await request(resource.appendingPathComponent("catalog", isDirectory: true), method: "PATCH", body: body)
         TeachingPublishedCatalog.last = (code, body)
     }
 }
@@ -472,7 +469,7 @@ enum TeachingScheduleStudentSync {
         let selectedIcon = icon ?? student.iconName
         let teaching = TeachingScheduleProfile(settings: profile)
         if let id = student.scheduleStudentID, let teacher = student.scheduleTeacherID,
-           let connection = TeachingScheduleConnection.load() {
+           let connection = TeachingScheduleSession.load() {
             guard try await connection.roster().teacherID == teacher else {
                 throw failure("当前排课老师和这位学生的关联不一致。")
             }
@@ -546,8 +543,8 @@ struct TeachingScheduleInitializationView: View {
     }
 
     private func reload() async throws {
-        guard let connection = TeachingScheduleConnection.load() else {
-            throw TeachingScheduleStudentSync.failure("请先在项目设置打开联动并完成教师授权。")
+        guard let connection = TeachingScheduleSession.load() else {
+            throw TeachingScheduleStudentSync.failure("请先在「项目设置 → 排课账号」登录教师账号。")
         }
         let roster = try await connection.roster()
         self.roster = roster

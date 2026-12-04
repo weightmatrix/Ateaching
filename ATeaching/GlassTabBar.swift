@@ -610,6 +610,15 @@ struct ProjectUsageSettingsView: View {
 
     var body: some View {
         AppSettingsPage(title: "项目设置", subtitle: "管理主界面项目的显示与使用方式") {
+            AppSettingsCard(title: "排课账号", systemImage: "person.crop.circle") {
+                AppSettingsNavigationRow(
+                    title: "排课账号",
+                    subtitle: "登录或退出教师账号",
+                    systemImage: "person.crop.circle"
+                ) {
+                    TeachingScheduleAccountSettingsView()
+                }
+            }
             AppSettingsCard(title: "排课显示", systemImage: "calendar") {
                 AppSettingsNavigationRow(
                     title: "排课显示",

@@ -5,47 +5,119 @@ struct TeachingScheduleWebView: View {
     let blendsWithWindow: Bool
 
     @State private var reloadID = UUID()
+    @State private var session: TeachingScheduleSession?
+    @State private var tokens: TeachingScheduleSession.Tokens?
+    @State private var teacherPageReady = false
     @State private var failure: String?
+    @State private var showsProjectSettings = false
 
     var body: some View {
-        GeometryReader { geometry in
-            ScheduleWebSurface(
-                pageZoom: min(1, max(0.55, geometry.size.width / 1060)),
-                blendsWithWindow: blendsWithWindow
-            ) { failure = $0 }
+        Group {
+            if let session, let tokens {
+                GeometryReader { geometry in
+                    ScheduleWebSurface(
+                        pageZoom: min(1, max(0.55, geometry.size.width / 1060)),
+                        blendsWithWindow: blendsWithWindow,
+                        tokens: tokens,
+                        teacherID: session.teacherID,
+                        onReady: { teacherPageReady = true },
+                        onFailure: { failure = $0 },
+                        onSignOut: { try? session.signOut(notice: "教师端已退出，请重新登录。") }
+                    )
+                    .opacity(teacherPageReady && failure == nil ? 1 : 0)
+                    .allowsHitTesting(teacherPageReady && failure == nil)
+                    .accessibilityHidden(!teacherPageReady || failure != nil)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: blendsWithWindow ? 16 : 0))
+            } else {
+                Color.clear
+            }
         }
-            .clipShape(RoundedRectangle(cornerRadius: blendsWithWindow ? 16 : 0))
-            .id(reloadID)
-            .overlay {
-                if let failure {
-                    VStack(spacing: 12) {
-                        Text("排课加载失败").font(.headline)
-                        Text(failure).foregroundStyle(.secondary)
-                        Button("重新加载") {
-                            self.failure = nil
-                            reloadID = UUID()
+        .overlay {
+            if let failure {
+                VStack(spacing: 12) {
+                    Text(failure).font(.headline)
+                    Button("前往项目设置") { showsProjectSettings = true }
+                    if TeachingScheduleSession.load() != nil {
+                        Button("重新加载") { reloadID = UUID() }
+                    }
+                }
+                .padding()
+            } else if !teacherPageReady {
+                ProgressView("正在加载教师端")
+            }
+        }
+        .sheet(isPresented: $showsProjectSettings) {
+            NavigationStack {
+                ProjectUsageSettingsView()
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("关闭") { showsProjectSettings = false }
                         }
                     }
-                    .padding()
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-                }
             }
+            #if os(macOS)
+            .frame(minWidth: 540, minHeight: 460)
+            #endif
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .teachingScheduleConnectionChanged)) { _ in
+            session = nil
+            tokens = nil
+            teacherPageReady = false
+            reloadID = UUID()
+        }
+        .task(id: reloadID) {
+            teacherPageReady = false
+            tokens = nil
+            session = TeachingScheduleSession.load()
+            failure = nil
+            guard let session else {
+                failure = TeachingScheduleSession.signInNotice ?? "请在项目设置登录排课教师账号。"
+                return
+            }
+            do {
+                let credentials = try await session.webTokens()
+                try Task.checkCancellation()
+                tokens = credentials
+                try await Task.sleep(for: .seconds(25))
+                if !teacherPageReady, failure == nil {
+                    failure = "教师端未完成加载，请重试。"
+                }
+            } catch is CancellationError {
+            } catch {
+                if !Task.isCancelled { failure = error.localizedDescription }
+            }
+        }
     }
 }
 
 private struct ScheduleWebSurface {
     let pageZoom: CGFloat
     let blendsWithWindow: Bool
-    let onFailure: (String?) -> Void
+    let tokens: TeachingScheduleSession.Tokens
+    let teacherID: UUID
+    let onReady: () -> Void
+    let onFailure: (String) -> Void
+    let onSignOut: () -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(onFailure: onFailure) }
+    func makeCoordinator() -> Coordinator {
+        Coordinator(teacherID: teacherID, onReady: onReady, onFailure: onFailure, onSignOut: onSignOut)
+    }
 
     func makeWebView(coordinator: Coordinator) -> WKWebView {
         let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
         configuration.userContentController.add(coordinator, name: "teachingWebsite")
+        let sessionJSON = String(decoding: (try? JSONEncoder().encode(tokens)) ?? Data(), as: UTF8.self)
         configuration.userContentController.addUserScript(WKUserScript(
             source: """
             if (location.origin === 'https://zhibenwang.com' && location.pathname.startsWith('/app/')) {
+                if (sessionStorage.getItem('schedule_tab_auth:login_mode') !== 'tab') {
+                    const tokens = \(sessionJSON);
+                    sessionStorage.setItem('schedule_tab_auth:login_mode', 'tab');
+                    sessionStorage.setItem('schedule_tab_auth:access_token', tokens.access);
+                    sessionStorage.setItem('schedule_tab_auth:refresh_token', tokens.refresh ?? '');
+                }
                 window.__lizhibenTeachingNotify = event =>
                     window.webkit.messageHandlers.teachingWebsite.postMessage(event);
             }
@@ -86,14 +158,23 @@ private struct ScheduleWebSurface {
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
-        let onFailure: (String?) -> Void
-        private var handoff: Task<Void, Never>?
-        private var websiteTeacherID: UUID?
-        private var completedTeacherID: UUID?
+        let teacherID: UUID
+        let onReady: () -> Void
+        let onFailure: (String) -> Void
+        let onSignOut: () -> Void
+
+        init(teacherID: UUID, onReady: @escaping () -> Void, onFailure: @escaping (String) -> Void,
+             onSignOut: @escaping () -> Void) {
+            self.teacherID = teacherID
+            self.onReady = onReady
+            self.onFailure = onFailure
+            self.onSignOut = onSignOut
+        }
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard message.frameInfo.isMainFrame,
-                  isScheduleURL(message.frameInfo.request.url),
+            let origin = message.frameInfo.securityOrigin
+            guard message.frameInfo.isMainFrame, origin.protocol == "https", origin.host == "zhibenwang.com",
+                  origin.port == 0 || origin.port == 443,
                   message.frameInfo.request.url?.path.hasPrefix("/app/") == true,
                   let event = message.body as? String else { return }
             if event == "archive-pending" {
@@ -101,71 +182,18 @@ private struct ScheduleWebSurface {
             } else if event == "students-changed" {
                 NotificationCenter.default.post(name: .teachingScheduleStudentsChanged, object: nil)
             } else if event == "signed-out" {
-                handoff?.cancel()
-                websiteTeacherID = nil
-                completedTeacherID = nil
-                do {
-                    let previous = TeachingScheduleConnection.load()
-                    try TeachingScheduleConnection.save(nil)
-                    TeachingScheduleConnection.expectsWebsiteLink = false
-                    TeachingScheduleConnection.websiteTeacherID = nil
-                    NotificationCenter.default.post(name: .teachingScheduleConnectionChanged, object: nil)
-                    if let previous { Task { try? await previous.revoke() } }
-                } catch { onFailure(error.localizedDescription) }
-            } else if event.hasPrefix("teacher:"),
-                      let teacher = UUID(uuidString: String(event.dropFirst(8))),
-                      let webView = message.webView {
-                if teacher == websiteTeacherID, handoff != nil || completedTeacherID == teacher { return }
-                handoff?.cancel()
-                websiteTeacherID = teacher
-                TeachingScheduleConnection.expectsWebsiteLink = true
-                TeachingScheduleConnection.websiteTeacherID = teacher
-                handoff = Task { [weak self, weak webView] in
-                    guard let self, let webView else { return }
-                    defer { if self.websiteTeacherID == teacher { self.handoff = nil } }
-                    do {
-                        let existing = TeachingScheduleConnection.load()
-                        let existingStatus = try await existing?.statusDetails()
-                        if existingStatus?.teacherID == teacher, existingStatus?.websiteLogin == true {
-                            try Task.checkCancellation()
-                        } else {
-                            let challenge = try await TeachingScheduleConnection.request()
-                            try Task.checkCancellation()
-                            let approved = try await webView.callAsyncJavaScript(
-                                "return await window.__lizhibenTeachingApprove(code, secret);",
-                                arguments: ["code": challenge.code.uuidString, "secret": challenge.secret],
-                                in: nil, contentWorld: .page
-                            ) as? Bool
-                            guard approved == true,
-                                  try await challenge.statusDetails().teacherID == teacher else {
-                                throw TeachingScheduleStudentSync.failure("排课网站暂未确认联动，请重新加载网页后再试。")
-                            }
-                            try Task.checkCancellation()
-                            guard TeachingScheduleConnection.websiteTeacherID == teacher else { return }
-                            try TeachingScheduleConnection.save(challenge)
-                            if let existing { Task { try? await existing.revoke() } }
-                        }
-                        self.completedTeacherID = teacher
-                        NotificationCenter.default.post(name: .teachingScheduleConnectionChanged, object: nil)
-                    } catch {
-                        guard !Task.isCancelled else { return }
-                        self.onFailure(error.localizedDescription)
-                    }
+                onSignOut()
+            } else if event.hasPrefix("teacher:") {
+                guard UUID(uuidString: String(event.dropFirst(8))) == teacherID else {
+                    onFailure("教师端账号与项目设置不一致。")
+                    return
                 }
+                onReady()
             }
         }
 
         func stop(_ webView: WKWebView) {
-            handoff?.cancel()
             webView.configuration.userContentController.removeScriptMessageHandler(forName: "teachingWebsite")
-        }
-
-        init(onFailure: @escaping (String?) -> Void) {
-            self.onFailure = onFailure
-        }
-
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            onFailure(nil)
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {

@@ -213,16 +213,16 @@ struct TeachingStudentProfileSettingsView: View {
 
     private func loadLinkedFields() async {
         guard let teacher = student.scheduleTeacherID, let id = student.scheduleStudentID,
-              let connection = TeachingScheduleConnection.load() else { return }
+              let connection = TeachingScheduleSession.load() else { return }
         loadingLinkedFields = true
         linkedFieldsError = nil
         defer { loadingLinkedFields = false }
         do {
             let roster = try await connection.roster()
-            guard TeachingScheduleConnection.load()?.code == connection.code,
+            guard TeachingScheduleSession.load()?.code == connection.code,
                   roster.teacherID == teacher,
                   let remote = roster.students.first(where: { $0.id == id && !$0.recycled }) else {
-                throw TeachingScheduleStudentSync.failure("联动账号或学生已变更，请刷新学生列表。")
+                throw TeachingScheduleStudentSync.failure("排课账号或学生已变更，请刷新学生列表。")
             }
             self.roster = roster
             self.remote = remote
@@ -237,15 +237,15 @@ struct TeachingStudentProfileSettingsView: View {
     }
 
     private func verifyWebsiteWrite(for student: TeachingStudentItem) async throws {
-        guard student.scheduleStudentID != nil || TeachingScheduleConnection.requiresOnlineStudentWrites else { return }
+        guard student.scheduleStudentID != nil || TeachingScheduleSession.requiresOnlineStudentWrites else { return }
         guard let teacher = student.scheduleTeacherID, let id = student.scheduleStudentID else {
             throw TeachingScheduleStudentSync.failure("请先确认这位学生的排课关联，再修改学生。")
         }
-        guard let connection = TeachingScheduleConnection.load() else {
+        guard let connection = TeachingScheduleSession.load() else {
             throw TeachingScheduleStudentSync.failure("请先登录这位学生对应的排课教师账号。")
         }
         let current = try await connection.roster()
-        guard TeachingScheduleConnection.load()?.code == connection.code, current.teacherID == teacher,
+        guard TeachingScheduleSession.load()?.code == connection.code, current.teacherID == teacher,
               current.students.contains(where: { $0.id == id && !$0.recycled }) else {
             throw TeachingScheduleStudentSync.failure("排课学生已变更，请刷新名单后重试。")
         }
@@ -274,7 +274,7 @@ struct TeachingStudentProfileSettingsView: View {
                 } ?? settings
             }
             if let remote, let roster {
-                guard let connection = TeachingScheduleConnection.load() else {
+                guard let connection = TeachingScheduleSession.load() else {
                     throw TeachingScheduleStudentSync.failure("排课账号已变更，请重新打开学生设置。")
                 }
                 var fields: [String: String] = [:]

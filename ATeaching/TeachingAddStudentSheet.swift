@@ -121,9 +121,9 @@ struct TeachingAddStudentSheet: View {
             }
 
             if checkingSchedule {
-                ProgressView("正在读取排课联动")
+                ProgressView("正在读取排课资料")
             } else if let scheduleError {
-                Section("排课联动") {
+                Section("排课资料") {
                     Text(scheduleError).foregroundStyle(.secondary)
                     Button("重新读取排课") { Task { await loadScheduleRoster() } }
                         .appGlassButtonStyle()
@@ -149,18 +149,18 @@ struct TeachingAddStudentSheet: View {
         defer { checkingSchedule = false }
         scheduleError = nil
         scheduleRoster = nil
-        let connection = TeachingScheduleConnection.load()
+        let connection = TeachingScheduleSession.load()
         if connection?.code != connectionCode { scheduleManager = nil }
         connectionCode = connection?.code
         guard let connection else {
-            if TeachingScheduleConnection.requiresOnlineStudentWrites {
-                scheduleError = "请先在排课网站完成联动，再创建学生。"
+            if TeachingScheduleSession.requiresOnlineStudentWrites {
+                scheduleError = "请先在「项目设置 → 排课账号」登录教师账号，再创建学生。"
             }
             return
         }
         do {
             let roster = try await connection.roster()
-            guard TeachingScheduleConnection.load()?.code == connection.code else {
+            guard TeachingScheduleSession.load()?.code == connection.code else {
                 throw TeachingScheduleStudentSync.failure("排课账号已变更，请重新读取排课。")
             }
             scheduleRoster = roster
@@ -403,15 +403,15 @@ struct TeachingAddStudentSheet: View {
             }) else {
                 throw TeachingScheduleStudentSync.failure("已存在同名学生。")
             }
-            guard TeachingScheduleConnection.load()?.code == connectionCode else {
-                throw TeachingScheduleStudentSync.failure("排课联动已变更，请重新打开建档页面。")
+            guard TeachingScheduleSession.load()?.code == connectionCode else {
+                throw TeachingScheduleStudentSync.failure("排课账号已变更，请重新打开建档页面。")
             }
-            guard scheduleRoster != nil || !TeachingScheduleConnection.requiresOnlineStudentWrites else {
+            guard scheduleRoster != nil || !TeachingScheduleSession.requiresOnlineStudentWrites else {
                 throw TeachingScheduleStudentSync.failure("请连网并读取排课名单后再创建学生。")
             }
             var confirmedStudentID = studentID
             if let scheduleRoster {
-                guard let connection = TeachingScheduleConnection.load(),
+                guard let connection = TeachingScheduleSession.load(),
                       try await connection.roster().teacherID == scheduleRoster.teacherID else {
                     throw TeachingScheduleStudentSync.failure("教师账号已变更，请重新打开建档页面。")
                 }

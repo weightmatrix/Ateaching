@@ -196,6 +196,10 @@ struct TeachingHomeView: View {
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .teachingScheduleConnectionChanged)) { _ in
+                scheduleRoster = nil
+                scheduleInboxStudents = []
+                scheduleRosterNeedsApply = false
+                if statusMessage.hasPrefix("排课：") { statusMessage = "" }
                 Task { await syncScheduleRoster() }
             }
             .onReceive(NotificationCenter.default.publisher(for: .teachingScheduleStudentsChanged)) { _ in
@@ -506,10 +510,13 @@ struct TeachingHomeView: View {
         from visibleStudents: [TeachingStudentItem], now: Date
     ) -> (students: [TeachingStudentItem], heading: String?) {
         guard showsToday else { return ([], nil) }
+        guard let session = TeachingScheduleSession.load() else {
+            return ([], "今日 · \(TeachingScheduleSession.signInNotice ?? "请登录排课教师账号")")
+        }
         guard let roster = scheduleRoster,
-              TeachingScheduleConnection.websiteTeacherID.map({ $0 == roster.teacherID }) ?? true,
+              session.teacherID == roster.teacherID,
               let today = roster.today, today.isCurrent(on: now) else {
-            return ([], "今日 · 课表未载入")
+            return ([], statusMessage.hasPrefix("排课：") ? "今日 · 课表加载失败" : "今日 · 正在载入课表")
         }
         guard !today.studentIDs.isEmpty else { return ([], "今日 · 暂无课程") }
         let linked = visibleStudents.compactMap { student -> (UUID, TeachingStudentItem)? in
@@ -553,7 +560,13 @@ struct TeachingHomeView: View {
                     .focused($isStudentSearchFocused)
             }
 
+            let (today, todayHeading) = websiteTodayStudents(from: visibleStudents, now: now)
             if visibleStudents.isEmpty {
+                if let todayHeading {
+                    Text(todayHeading)
+                        .font(.subheadline.weight(.semibold))
+                        .accessibilityAddTraits(.isHeader)
+                }
                 Text(students.isEmpty ? (hasLoadedStudentsSnapshot ? "暂无学生" : "尚未读取到学生设置") : "未找到学生")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -561,7 +574,6 @@ struct TeachingHomeView: View {
                 let tasks = isReflectionTrackingEnabled ? reflectionTasks : [:]
                 let spacing: CGFloat = usesIconNavigation ? 12 : 14
                 let columns = [GridItem(.adaptive(minimum: isFloatingLight ? 175 : (isSoftGold ? 195 : 220), maximum: usesIconNavigation ? 270 : 320), spacing: spacing, alignment: .top)]
-                let (today, todayHeading) = websiteTodayStudents(from: visibleStudents, now: now)
                 let todayIDs = Set(today.map(\.id))
                 let others = visibleStudents.filter { !todayIDs.contains($0.id) }
                 ScrollView {
@@ -816,13 +828,13 @@ struct TeachingHomeView: View {
 
     private func confirmScheduleMatch(_ match: ScheduleMatch) async {
         guard !applyingScheduleMatch, let roster = scheduleRoster,
-              let connection = TeachingScheduleConnection.load() else { return }
+              let connection = TeachingScheduleSession.load() else { return }
         applyingScheduleMatch = true
         defer { applyingScheduleMatch = false }
         do {
             let fresh = try await connection.roster()
             guard fresh.teacherID == roster.teacherID,
-                  TeachingScheduleConnection.load()?.code == connection.code,
+                  TeachingScheduleSession.load()?.code == connection.code,
                   let remote = fresh.students.first(where: { $0.id == match.remote.id && !$0.recycled }),
                   TeachingScheduleStudentSync.matchName(remote.name) == TeachingScheduleStudentSync.matchName(match.local.name) else {
                 throw TeachingScheduleStudentSync.failure("排课名单已变化，请刷新后确认。")
@@ -857,7 +869,7 @@ struct TeachingHomeView: View {
             scheduleSyncRequested = false
             let refreshRoster = scheduleFullRefreshRequested || scheduleRoster == nil
             scheduleFullRefreshRequested = false
-            guard let connection = TeachingScheduleConnection.load() else {
+            guard let connection = TeachingScheduleSession.load() else {
                 scheduleRoster = nil
                 scheduleInboxStudents = []
                 scheduleRosterNeedsApply = false
@@ -867,7 +879,7 @@ struct TeachingHomeView: View {
                 if refreshRoster {
                     let roster = try await connection.roster()
                     guard !Task.isCancelled, scenePhase == .active,
-                          TeachingScheduleConnection.load()?.code == connection.code else { return }
+                          TeachingScheduleSession.load()?.code == connection.code else { return }
                     if scheduleRoster?.teacherID != roster.teacherID { scheduleInboxStudents = [] }
                     scheduleRoster = roster
                     scheduleRosterNeedsApply = true
@@ -878,45 +890,39 @@ struct TeachingHomeView: View {
                     scheduleInboxDeferred = true
                     continue
                 }
+                guard TeachingScheduleSession.load()?.code == connection.code else { continue }
                 scheduleInboxDeferred = false
                 let teacherID = roster.teacherID
                 var firstFailure: Error?
                 if scheduleRosterNeedsApply {
                     do {
                         let applied = try await TeachingScheduleStudentSync.pull(roster)
+                        guard TeachingScheduleSession.load()?.code == connection.code else { continue }
                         scheduleRosterNeedsApply = !applied
                     } catch {
                         firstFailure = error
                     }
                     if scheduleRosterNeedsApply { scheduleInboxDeferred = true }
                 }
-                guard canProcessScheduleInbox, TeachingScheduleConnection.load()?.code == connection.code else {
+                guard canProcessScheduleInbox, TeachingScheduleSession.load()?.code == connection.code else {
                     scheduleInboxDeferred = true
                     continue
                 }
-                let pending: [TeachingScheduleRoster.Student]
-                let canAcknowledge: Bool
-                do {
-                    pending = try await connection.archiveInbox()
-                    canAcknowledge = true
-                } catch let error as NSError where error.domain == "ATeaching.Schedule" && error.code == 404 {
-                    pending = scheduleRoster?.students.filter { !$0.recycled && $0.teachingArchiveRequested == true } ?? []
-                    canAcknowledge = false
-                }
-                guard TeachingScheduleConnection.load()?.code == connection.code else { continue }
+                let pending = try await connection.archiveInbox()
+                guard TeachingScheduleSession.load()?.code == connection.code else { continue }
                 scheduleInboxStudents = pending
                 for remote in pending {
                     await Task.yield()
                     guard canProcessScheduleInbox, !Task.isCancelled,
                           !(await TeachingCourseJobCenter.shared.hasActiveJobs()),
-                          TeachingScheduleConnection.load()?.code == connection.code else {
+                          TeachingScheduleSession.load()?.code == connection.code else {
                         scheduleInboxDeferred = true
                         break
                     }
                     do {
                         if try await TeachingScheduleStudentSync.processArchive(remote, teacherID: teacherID) {
-                            guard TeachingScheduleConnection.load()?.code == connection.code else { break }
-                            if canAcknowledge { try await connection.acknowledgeArchive(remote.id) }
+                            guard TeachingScheduleSession.load()?.code == connection.code else { break }
+                            try await connection.acknowledgeArchive(remote.id)
                             scheduleInboxStudents.removeAll { $0.id == remote.id }
                         }
                     } catch {
@@ -924,10 +930,10 @@ struct TeachingHomeView: View {
                     }
                 }
                 if let firstFailure { throw firstFailure }
-                if statusMessage.hasPrefix("排课联动：") { statusMessage = "" }
+                if statusMessage.hasPrefix("排课：") { statusMessage = "" }
             } catch {
-                if !Task.isCancelled {
-                    statusMessage = "排课联动：\(error.localizedDescription)"
+                if !Task.isCancelled, TeachingScheduleSession.load()?.code == connection.code {
+                    statusMessage = "排课：\(error.localizedDescription)"
                 }
             }
         }
@@ -1080,12 +1086,12 @@ struct TeachingHomeView: View {
         Task(priority: .userInitiated) {
             do {
                 let linked = selectedStudents.filter { $0.scheduleStudentID != nil }
-                if TeachingScheduleConnection.requiresOnlineStudentWrites, linked.count != selectedStudents.count {
+                if TeachingScheduleSession.requiresOnlineStudentWrites, linked.count != selectedStudents.count {
                     throw TeachingScheduleStudentSync.failure("请先确认所选学生的排课关联，再备份。")
                 }
                 if !linked.isEmpty {
-                    guard let connection = TeachingScheduleConnection.load() else {
-                        throw TeachingScheduleStudentSync.failure("请先打开对应教师账号的排课联动。")
+                    guard let connection = TeachingScheduleSession.load() else {
+                        throw TeachingScheduleStudentSync.failure("请先在项目设置登录对应的排课教师账号。")
                     }
                     let roster = try await connection.roster()
                     guard linked.allSatisfy({ $0.scheduleTeacherID == roster.teacherID }) else {
@@ -1127,12 +1133,12 @@ struct TeachingHomeView: View {
             defer { isRunningStudentBackup = false }
             do {
                 let linked = entries.filter { $0.student.scheduleTeacherID != nil }
-                let connection: TeachingScheduleConnection?
+                let connection: TeachingScheduleSession?
                 if linked.isEmpty {
                     connection = nil
                 } else {
-                    guard let active = TeachingScheduleConnection.load() else {
-                        throw TeachingScheduleStudentSync.failure("请先打开对应教师账号的排课联动。")
+                    guard let active = TeachingScheduleSession.load() else {
+                        throw TeachingScheduleStudentSync.failure("请先在项目设置登录对应的排课教师账号。")
                     }
                     let roster = try await active.roster()
                     guard linked.allSatisfy({

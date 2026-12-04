@@ -91,9 +91,9 @@ enum TeachingStudentRenameService {
     }
 
     static func renameFromTeaching(_ student: TeachingStudentItem, to nextName: String) async throws {
-        let scheduleConnection: TeachingScheduleConnection?
+        let scheduleConnection: TeachingScheduleSession?
         if let teacherID = student.scheduleTeacherID, student.scheduleStudentID != nil {
-            guard let connection = TeachingScheduleConnection.load() else {
+            guard let connection = TeachingScheduleSession.load() else {
                 throw TeachingScheduleStudentSync.failure("请先连接这位学生对应的排课教师账号。")
             }
             let roster = try await connection.roster()
