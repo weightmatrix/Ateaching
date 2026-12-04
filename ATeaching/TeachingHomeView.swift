@@ -22,6 +22,7 @@ struct TeachingHomeView: View {
     @State private var scheduleSyncRunning = false
     @State private var scheduleSyncRequested = false
     @State private var scheduleFullRefreshRequested = false
+    @State private var scheduleRosterNeedsApply = false
     @State private var scheduleInboxDeferred = false
     @State private var showsScheduleMatches = false
     @State private var applyingScheduleMatch = false
@@ -191,6 +192,9 @@ struct TeachingHomeView: View {
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .teachingScheduleConnectionChanged)) { _ in
+                Task { await syncScheduleRoster() }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .teachingScheduleStudentsChanged)) { _ in
                 Task { await syncScheduleRoster() }
             }
             .onReceive(NotificationCenter.default.publisher(for: .teachingScheduleInboxChanged)) { _ in
@@ -852,6 +856,7 @@ struct TeachingHomeView: View {
             guard let connection = TeachingScheduleConnection.load() else {
                 scheduleRoster = nil
                 scheduleInboxStudents = []
+                scheduleRosterNeedsApply = false
                 return
             }
             do {
@@ -861,15 +866,30 @@ struct TeachingHomeView: View {
                           TeachingScheduleConnection.load()?.code == connection.code else { return }
                     if scheduleRoster?.teacherID != roster.teacherID { scheduleInboxStudents = [] }
                     scheduleRoster = roster
+                    scheduleRosterNeedsApply = true
                     try? await connection.publishCatalog()
-                    if canProcessScheduleInbox { try await TeachingScheduleStudentSync.pull(roster) }
                 }
-                guard canProcessScheduleInbox, let teacherID = scheduleRoster?.teacherID,
+                guard canProcessScheduleInbox, let roster = scheduleRoster,
                       !(await TeachingCourseJobCenter.shared.hasActiveJobs()) else {
                     scheduleInboxDeferred = true
                     continue
                 }
                 scheduleInboxDeferred = false
+                let teacherID = roster.teacherID
+                var firstFailure: Error?
+                if scheduleRosterNeedsApply {
+                    do {
+                        let applied = try await TeachingScheduleStudentSync.pull(roster)
+                        scheduleRosterNeedsApply = !applied
+                    } catch {
+                        firstFailure = error
+                    }
+                    if scheduleRosterNeedsApply { scheduleInboxDeferred = true }
+                }
+                guard canProcessScheduleInbox, TeachingScheduleConnection.load()?.code == connection.code else {
+                    scheduleInboxDeferred = true
+                    continue
+                }
                 let pending: [TeachingScheduleRoster.Student]
                 let canAcknowledge: Bool
                 do {
@@ -881,7 +901,6 @@ struct TeachingHomeView: View {
                 }
                 guard TeachingScheduleConnection.load()?.code == connection.code else { continue }
                 scheduleInboxStudents = pending
-                var firstFailure: Error?
                 for remote in pending {
                     await Task.yield()
                     guard canProcessScheduleInbox, !Task.isCancelled,

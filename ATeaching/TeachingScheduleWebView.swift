@@ -98,6 +98,8 @@ private struct ScheduleWebSurface {
                   let event = message.body as? String else { return }
             if event == "archive-pending" {
                 NotificationCenter.default.post(name: .teachingScheduleInboxChanged, object: nil)
+            } else if event == "students-changed" {
+                NotificationCenter.default.post(name: .teachingScheduleStudentsChanged, object: nil)
             } else if event == "signed-out" {
                 handoff?.cancel()
                 websiteTeacherID = nil

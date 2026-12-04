@@ -4,6 +4,7 @@ extension Notification.Name {
     static let teachingReflectionTaskStarted = Notification.Name("ATeaching.reflectionTaskStarted")
     static let teachingReflectionImageExported = Notification.Name("ATeaching.reflectionImageExported")
     static let teachingScheduleConnectionChanged = Notification.Name("ATeaching.scheduleConnectionChanged")
+    static let teachingScheduleStudentsChanged = Notification.Name("ATeaching.scheduleStudentsChanged")
     static let teachingScheduleInboxChanged = Notification.Name("ATeaching.scheduleInboxChanged")
 }
 
@@ -79,10 +80,16 @@ struct TeachingScheduleRoster: Decodable {
     let teacherID: UUID
     let managers: [Manager]
     let students: [Student]
+    let studentsComplete: Bool?
+
+    func shouldArchiveLinkedStudent(_ id: UUID) -> Bool {
+        students.first { $0.id == id }?.recycled ?? (studentsComplete == true)
+    }
 
     enum CodingKeys: String, CodingKey {
         case teacherID = "teacher_id"
         case students, managers, today
+        case studentsComplete = "students_complete"
     }
 }
 
@@ -330,15 +337,17 @@ enum TeachingScheduleStudentSync {
         var snapshot = try TeachingStudentSettingsStore.loadSnapshot()
         guard let index = snapshot.students.firstIndex(where: { $0.id == localID }) else { return }
         let colorChanged = snapshot.students[index].scheduleColorHex != remote.color
+        let previousProfile = snapshot.students[index].scheduleProfile
         let profile = remote.teachingProfile.flatMap { $0.hasTeachingSettings ? $0 : nil }
-        guard colorChanged || (profile != nil && snapshot.students[index].scheduleProfile != profile) else { return }
+        let profileChanged = remote.teachingProfile != nil && previousProfile != profile
+        guard colorChanged || profileChanged else { return }
         snapshot.students[index].scheduleColorHex = remote.color
-        if let teaching = profile, snapshot.students[index].scheduleProfile != teaching {
+        if profileChanged, let teaching = remote.teachingProfile {
             var settings = snapshot.studentProfiles[localID.uuidString] ?? TeachingStudentProfileSettings()
             teaching.apply(to: &settings)
             TeachingStudentSelectionSupport.sanitizeSelections(&settings, using: try TeachingStudentSelectionSupport.loadSelectionData())
             snapshot.studentProfiles[localID.uuidString] = settings
-            snapshot.students[index].scheduleProfile = teaching
+            snapshot.students[index].scheduleProfile = profile
         }
         try TeachingStudentSettingsStore.saveSnapshot(snapshot)
         NotificationCenter.default.post(name: .teachingStudentsDidChange, object: nil)
@@ -373,31 +382,46 @@ enum TeachingScheduleStudentSync {
         }
     }
 
-    static func pull(_ roster: TeachingScheduleRoster) async throws {
+    @discardableResult
+    static func pull(_ roster: TeachingScheduleRoster) async throws -> Bool {
         guard TeachingClassSessionCenter.shared.session == nil,
-              !(await TeachingCourseJobCenter.shared.hasActiveJobs()) else { return }
+              !(await TeachingCourseJobCenter.shared.hasActiveJobs()) else { return false }
         var snapshot = try TeachingStudentSettingsStore.loadSnapshot()
-        guard !snapshot.hasCloudConflict else { return }
+        guard !snapshot.hasCloudConflict else { throw failure("学生设置存在 iCloud 冲突，未同步网站变更。") }
         let backups = try TeachingStudentBackupService.listBackups()
-        var changed = false
-        for remote in roster.students {
-            let live = snapshot.students.first {
-                $0.scheduleTeacherID == roster.teacherID && $0.scheduleStudentID == remote.id
-            }
-            let backup = backups.first {
-                $0.student.scheduleTeacherID == roster.teacherID && $0.student.scheduleStudentID == remote.id
-            }
-            if remote.recycled, let live {
+        var failures: [String] = []
+        let archivedOnWebsite = snapshot.students.filter { student in
+            guard student.scheduleTeacherID == roster.teacherID, let id = student.scheduleStudentID else { return false }
+            return roster.shouldArchiveLinkedStudent(id)
+        }
+        for live in archivedOnWebsite {
+            do {
+                let backupExists = backups.contains {
+                    $0.student.scheduleTeacherID == roster.teacherID && $0.student.scheduleStudentID == live.scheduleStudentID
+                }
                 let archived = try TeachingStudentBackupService.backupStudents([live])
-                guard archived.movedStudentIDs.contains(live.id) || backup != nil else {
-                    throw failure("「\(live.name)」的档案未能移入备份。")
+                guard archived.movedStudentIDs.contains(live.id) || backupExists else {
+                    throw failure("档案未能移入备份。")
                 }
                 snapshot.students.removeAll { $0.id == live.id }
                 snapshot.studentProfiles.removeValue(forKey: live.id.uuidString)
-                changed = true
-            } else if !remote.recycled, live == nil, let backup {
+                try TeachingStudentSettingsStore.saveSnapshot(snapshot)
+                snapshot = try TeachingStudentSettingsStore.loadSnapshot()
+                NotificationCenter.default.post(name: .teachingStudentsDidChange, object: nil)
+            } catch {
+                snapshot = try TeachingStudentSettingsStore.loadSnapshot()
+                failures.append("\(live.name)：\(error.localizedDescription)")
+            }
+        }
+        for remote in roster.students where !remote.recycled {
+            guard !snapshot.students.contains(where: {
+                $0.scheduleTeacherID == roster.teacherID && $0.scheduleStudentID == remote.id
+            }), let backup = backups.first(where: {
+                $0.student.scheduleTeacherID == roster.teacherID && $0.student.scheduleStudentID == remote.id
+            }) else { continue }
+            do {
                 guard !snapshot.students.contains(where: { $0.name == backup.student.name || $0.id == backup.student.id }) else {
-                    throw failure("「\(backup.student.name)」恢复时与当前档案冲突。")
+                    throw failure("恢复时与当前档案冲突。")
                 }
                 let restored = try TeachingStudentBackupService.restoreBackups([backup]) { student, profile in
                     var next = snapshot
@@ -406,19 +430,15 @@ enum TeachingScheduleStudentSync {
                     try TeachingStudentSettingsStore.saveSnapshot(next)
                 }
                 guard !restored.restoredStudents.isEmpty else {
-                    throw failure("「\(backup.student.name)」的档案未能恢复。")
+                    throw failure("档案未能恢复。")
                 }
                 snapshot = try TeachingStudentSettingsStore.loadSnapshot()
                 NotificationCenter.default.post(name: .teachingStudentsDidChange, object: nil)
-            }
-            if changed {
-                try TeachingStudentSettingsStore.saveSnapshot(snapshot)
+            } catch {
                 snapshot = try TeachingStudentSettingsStore.loadSnapshot()
-                NotificationCenter.default.post(name: .teachingStudentsDidChange, object: nil)
-                changed = false
+                failures.append("\(remote.name)：\(error.localizedDescription)")
             }
         }
-        var failures: [String] = []
         for remote in roster.students where !remote.recycled {
             do {
                 let local = snapshot.students.first {
@@ -432,6 +452,9 @@ enum TeachingScheduleStudentSync {
                         try await finishRequestedArchive(studentID: local.id)
                     }
                 } else if remote.teachingArchiveRequested != true,
+                          !backups.contains(where: {
+                              $0.student.scheduleTeacherID == roster.teacherID && $0.student.scheduleStudentID == remote.id
+                          }),
                           UserDefaults.standard.bool(forKey: initializationKey(roster.teacherID)) {
                     try await adopt(remote, teacherID: roster.teacherID, localID: nil)
                 }
@@ -442,6 +465,7 @@ enum TeachingScheduleStudentSync {
         if !failures.isEmpty {
             throw failure(failures.joined(separator: "；"))
         }
+        return true
     }
 
     static func saveProfile(_ profile: TeachingStudentProfileSettings, for student: TeachingStudentItem, icon: String? = nil, color: String? = nil) async throws {
