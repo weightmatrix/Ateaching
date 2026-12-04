@@ -613,7 +613,7 @@ struct ProjectUsageSettingsView: View {
             AppSettingsCard(title: "排课联动", systemImage: "link") {
                 AppSettingsNavigationRow(
                     title: "排课联动",
-                    subtitle: "管理教师授权和内置课表的今日显示",
+                    subtitle: "管理教师授权和排课网站的今日显示",
                     systemImage: "link"
                 ) {
                     TeachingScheduleProjectSettingsView()
@@ -656,7 +656,7 @@ private struct TeachingScheduleProjectSettingsView: View {
     @AppStorage("teaching.schedule.showToday") private var showsToday = true
 
     var body: some View {
-        AppSettingsPage(title: "排课联动", subtitle: "管理教师授权和内置课表的今日显示") {
+        AppSettingsPage(title: "排课联动", subtitle: "管理教师授权和排课网站的今日显示") {
             AppSettingsCard(title: "账号联动", systemImage: "link") {
                 AppSettingsNavigationRow(
                     title: "排课联动",
@@ -671,7 +671,7 @@ private struct TeachingScheduleProjectSettingsView: View {
                 Toggle(isOn: $showsToday) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("打开今日").font(.headline)
-                        Text("按内置课表将今天有课的学生排到前面")
+                        Text("按排课网站课表将今天有课的学生排到前面")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }

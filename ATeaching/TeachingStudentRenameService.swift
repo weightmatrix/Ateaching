@@ -214,11 +214,6 @@ enum TeachingStudentRenameService {
             )
         }
         if let scheduleIdentity {
-            if newID != studentID {
-                var oldIDs = newSnapshot.students[studentIndex].previousScheduleIDs ?? []
-                if !oldIDs.contains(studentID) { oldIDs.append(studentID) }
-                newSnapshot.students[studentIndex].previousScheduleIDs = oldIDs
-            }
             newSnapshot.students[studentIndex].id = newID
             newSnapshot.students[studentIndex].scheduleStudentID = newID
             newSnapshot.students[studentIndex].scheduleTeacherID = scheduleIdentity.teacherID

@@ -66,12 +66,12 @@ struct TeachingScheduleRoster: Decodable {
             case studentIDs = "student_ids"
         }
 
-        @MainActor var isCurrent: Bool {
+        @MainActor func isCurrent(on currentDate: Date) -> Bool {
             let formatter = DateFormatter()
             formatter.locale = Locale(identifier: "en_US_POSIX")
             formatter.timeZone = TimeZone(identifier: "Asia/Shanghai")
             formatter.dateFormat = "yyyy-MM-dd"
-            return date == formatter.string(from: Date())
+            return date == formatter.string(from: currentDate)
         }
     }
 

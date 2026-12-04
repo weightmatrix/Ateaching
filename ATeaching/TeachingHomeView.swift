@@ -16,8 +16,6 @@ struct TeachingHomeView: View {
 
     @State private var statusMessage = ""
     @AppStorage("teaching.schedule.showToday") private var showsToday = true
-    @State private var builtInLessons: [TeachingScheduledLesson] = []
-    @State private var builtInScheduleError: String?
     @State private var scheduleRoster: TeachingScheduleRoster?
     @State private var scheduleInboxStudents: [TeachingScheduleRoster.Student] = []
     @Environment(\.scenePhase) private var scenePhase
@@ -185,8 +183,12 @@ struct TeachingHomeView: View {
             }
             .task(id: scenePhase) {
                 guard scenePhase == .active else { return }
-                loadBuiltInSchedule()
                 await syncScheduleRoster()
+            }
+            .onChange(of: selectedPage) { previous, current in
+                if previous == .schedule && current == .teaching {
+                    Task { await syncScheduleRoster() }
+                }
             }
             .onReceive(NotificationCenter.default.publisher(for: .teachingScheduleConnectionChanged)) { _ in
                 Task { await syncScheduleRoster() }
@@ -459,15 +461,7 @@ struct TeachingHomeView: View {
         case .students:
             studentsPanel
         case .schedule:
-            TeachingBuiltInScheduleView(
-                students: students,
-                lessons: builtInLessons,
-                blendsWithWindow: isFloatingLight,
-                loadError: builtInScheduleError,
-                onReload: loadBuiltInSchedule,
-                onSave: saveBuiltInLesson
-            )
-            .onAppear(perform: loadBuiltInSchedule)
+            TeachingScheduleWebView(blendsWithWindow: isFloatingLight)
         case .workbook:
             TeachingWorkbookManagementView(
                 showTopActionToolbar: false,
@@ -500,19 +494,23 @@ struct TeachingHomeView: View {
             }
     }
 
-    private func loadBuiltInSchedule() {
-        do {
-            builtInLessons = try TeachingBuiltInScheduleStore.load()
-            builtInScheduleError = nil
-        } catch {
-            builtInScheduleError = error.localizedDescription
+    private func websiteTodayStudents(
+        from visibleStudents: [TeachingStudentItem], now: Date
+    ) -> (students: [TeachingStudentItem], heading: String?) {
+        guard showsToday else { return ([], nil) }
+        guard let roster = scheduleRoster,
+              TeachingScheduleConnection.websiteTeacherID.map({ $0 == roster.teacherID }) ?? true,
+              let today = roster.today, today.isCurrent(on: now) else {
+            return ([], "今日 · 课表未载入")
         }
-    }
-
-    private func saveBuiltInLesson(_ lesson: TeachingScheduledLesson) throws {
-        try TeachingBuiltInScheduleStore.save(lesson)
-        builtInLessons.removeAll { $0.id == lesson.id }
-        if !lesson.deleted { builtInLessons.append(lesson) }
+        guard !today.studentIDs.isEmpty else { return ([], "今日 · 暂无课程") }
+        let linked = visibleStudents.compactMap { student -> (UUID, TeachingStudentItem)? in
+            guard student.scheduleTeacherID == roster.teacherID, let id = student.scheduleStudentID else { return nil }
+            return (id, student)
+        }
+        let byID = Dictionary(linked, uniquingKeysWith: { first, _ in first })
+        let matches = today.studentIDs.compactMap { byID[$0] }
+        return (matches, matches.isEmpty ? "今日 · 暂无匹配学生" : "今日")
     }
 
     private func teachingMainPanel(now: Date) -> some View {
@@ -555,35 +553,18 @@ struct TeachingHomeView: View {
                 let tasks = isReflectionTrackingEnabled ? reflectionTasks : [:]
                 let spacing: CGFloat = usesIconNavigation ? 12 : 14
                 let columns = [GridItem(.adaptive(minimum: isFloatingLight ? 175 : (isSoftGold ? 195 : 220), maximum: usesIconNavigation ? 270 : 320), spacing: spacing, alignment: .top)]
-                let todayTimes = showsToday ? Dictionary(grouping: builtInLessons.compactMap { lesson in
-                    guard let student = visibleStudents.first(where: { $0.matchesBuiltInScheduleID(lesson.studentID) })
-                    else { return nil as (UUID, Date)? }
-                    return lesson.occurrence(on: now).map { (student.id, $0) }
-                }, by: \.0).mapValues { $0.map(\.1).sorted() } : [:]
-                let today = visibleStudents.filter { todayTimes[$0.id] != nil }.sorted {
-                    let lhs = todayTimes[$0.id]?.first ?? .distantFuture
-                    let rhs = todayTimes[$1.id]?.first ?? .distantFuture
-                    return lhs == rhs ? $0.id.uuidString < $1.id.uuidString : lhs < rhs
-                }
+                let (today, todayHeading) = websiteTodayStudents(from: visibleStudents, now: now)
                 let todayIDs = Set(today.map(\.id))
                 let others = visibleStudents.filter { !todayIDs.contains($0.id) }
                 ScrollView {
                     LazyVGrid(columns: columns, spacing: spacing) {
                         Section {
                             ForEach(today) { student in
-                                VStack(alignment: .leading, spacing: 4) {
-                                    rosterCard(student, tasks: tasks)
-                                    Text((todayTimes[student.id] ?? []).map {
-                                        $0.formatted(Date.FormatStyle(date: .omitted, time: .shortened,
-                                                                     timeZone: TeachingScheduledLesson.calendar.timeZone))
-                                    }.joined(separator: " · "))
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                                }
+                                rosterCard(student, tasks: tasks)
                             }
                         } header: {
-                            if showsToday {
-                                Text(builtInScheduleError != nil ? "今日 · 课表未载入" : (today.isEmpty ? "今日 · 暂无课程" : "今日"))
+                            if let todayHeading {
+                                Text(todayHeading)
                                     .font(.subheadline.weight(.semibold))
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .accessibilityAddTraits(.isHeader)
@@ -840,7 +821,6 @@ struct TeachingHomeView: View {
             }
             try await TeachingScheduleStudentSync.adopt(remote, teacherID: fresh.teacherID, localID: match.local.id)
             loadStudentsFromSettings()
-            loadBuiltInSchedule()
             await syncScheduleRoster(fullRefresh: false)
         } catch {
             statusMessage = "关联失败：\(error.localizedDescription)"
@@ -1418,11 +1398,6 @@ nonisolated struct TeachingStudentItem: Identifiable, Equatable, Codable {
     var scheduleStudentID: UUID?
     var scheduleTeacherID: UUID?
     var scheduleProfile: TeachingScheduleProfile?
-    var previousScheduleIDs: [UUID]?
-
-    func matchesBuiltInScheduleID(_ id: UUID) -> Bool {
-        self.id == id || previousScheduleIDs?.contains(id) == true
-    }
     var scheduleArchivePending: Bool?
 
     @MainActor var displayColor: Color {
