@@ -59,6 +59,9 @@ struct TeachingAddStudentSheet: View {
             }
             await loadScheduleRoster()
         }
+        .onReceive(NotificationCenter.default.publisher(for: .teachingScheduleConnectionChanged)) { _ in
+            if !saving { Task { await loadScheduleRoster() } }
+        }
         .fileImporter(
             isPresented: $showSyncFolderPicker,
             allowedContentTypes: [.folder],
@@ -149,7 +152,12 @@ struct TeachingAddStudentSheet: View {
         let connection = TeachingScheduleConnection.load()
         if connection?.code != connectionCode { scheduleManager = nil }
         connectionCode = connection?.code
-        guard let connection else { return }
+        guard let connection else {
+            if TeachingScheduleConnection.requiresOnlineStudentWrites {
+                scheduleError = "请先在排课网站完成联动，再创建学生。"
+            }
+            return
+        }
         do {
             let roster = try await connection.roster()
             guard TeachingScheduleConnection.load()?.code == connection.code else {
@@ -158,10 +166,6 @@ struct TeachingAddStudentSheet: View {
             scheduleRoster = roster
         } catch {
             guard !Task.isCancelled else { return }
-            if let state = try? await connection.status(), state == "pending" || state == "disconnected",
-               TeachingScheduleConnection.load()?.code == connection.code {
-                return
-            }
             scheduleError = error.localizedDescription
         }
     }
@@ -402,6 +406,10 @@ struct TeachingAddStudentSheet: View {
             guard TeachingScheduleConnection.load()?.code == connectionCode else {
                 throw TeachingScheduleStudentSync.failure("排课联动已变更，请重新打开建档页面。")
             }
+            guard scheduleRoster != nil || !TeachingScheduleConnection.requiresOnlineStudentWrites else {
+                throw TeachingScheduleStudentSync.failure("请连网并读取排课名单后再创建学生。")
+            }
+            var confirmedStudentID = studentID
             if let scheduleRoster {
                 guard let connection = TeachingScheduleConnection.load(),
                       try await connection.roster().teacherID == scheduleRoster.teacherID else {
@@ -414,17 +422,13 @@ struct TeachingAddStudentSheet: View {
                 if let scheduleManager { fields["academic_manager"] = scheduleManager.uuidString }
                 if let scheduleGrade { fields["grade"] = String(scheduleGrade) }
                 if !scheduleTeacherPrice.isEmpty { fields["default_price"] = scheduleTeacherPrice }
-                try await connection.writeStudent(
+                guard let websiteID = try await connection.writeStudent(
                     id: studentID, method: "PUT", fields: fields,
                     profile: TeachingScheduleProfile(settings: draftSettings)
-                )
-            }
-            if scheduleRoster == nil, let connection = TeachingScheduleConnection.load() {
-                let state = try await connection.status()
-                guard TeachingScheduleConnection.load()?.code == connectionCode,
-                      state == "pending" || state == "disconnected" else {
-                    throw TeachingScheduleStudentSync.failure("排课联动已变更，请重新打开建档页面。")
+                ) else {
+                    throw TeachingScheduleStudentSync.failure("排课网站未确认学生 UUID。")
                 }
+                confirmedStudentID = websiteID
             }
             var profile = draftSettings
             if let baseFolderPath = profile.syncBaseFolderPath?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -437,11 +441,11 @@ struct TeachingAddStudentSheet: View {
             }
 
             let student = TeachingStudentItem(
-                id: studentID,
+                id: confirmedStudentID,
                 name: trimmedName,
                 iconName: iconName,
                 scheduleColorHex: effectiveColor,
-                scheduleStudentID: scheduleRoster == nil ? nil : studentID,
+                scheduleStudentID: scheduleRoster == nil ? nil : confirmedStudentID,
                 scheduleTeacherID: scheduleRoster?.teacherID,
                 scheduleProfile: scheduleRoster == nil ? nil : TeachingScheduleProfile(settings: draftSettings)
             )
@@ -460,7 +464,7 @@ struct TeachingAddStudentSheet: View {
     }
 }
 
-enum TeachingStudentSyncFolderFactory {
+nonisolated enum TeachingStudentSyncFolderFactory {
     static func ensureStudentSyncFolder(
         studentName: String,
         linkedPath: String?,

@@ -236,12 +236,28 @@ struct TeachingStudentProfileSettingsView: View {
         }
     }
 
+    private func verifyWebsiteWrite(for student: TeachingStudentItem) async throws {
+        guard student.scheduleStudentID != nil || TeachingScheduleConnection.requiresOnlineStudentWrites else { return }
+        guard let teacher = student.scheduleTeacherID, let id = student.scheduleStudentID else {
+            throw TeachingScheduleStudentSync.failure("请先确认这位学生的排课关联，再修改学生。")
+        }
+        guard let connection = TeachingScheduleConnection.load() else {
+            throw TeachingScheduleStudentSync.failure("请先登录这位学生对应的排课教师账号。")
+        }
+        let current = try await connection.roster()
+        guard TeachingScheduleConnection.load()?.code == connection.code, current.teacherID == teacher,
+              current.students.contains(where: { $0.id == id && !$0.recycled }) else {
+            throw TeachingScheduleStudentSync.failure("排课学生已变更，请刷新名单后重试。")
+        }
+    }
+
     private func save(provision: Bool = false) async {
         guard !saving else { return }
         saving = true
         defer { saving = false }
         do {
             guard var current = currentStudent else { return }
+            try await verifyWebsiteWrite(for: current)
             let newName = name.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !newName.isEmpty else { throw TeachingScheduleStudentSync.failure("请输入学生姓名。") }
             if newName != current.name {
@@ -258,8 +274,7 @@ struct TeachingStudentProfileSettingsView: View {
                 } ?? settings
             }
             if let remote, let roster {
-                guard let connection = TeachingScheduleConnection.load(),
-                      try await connection.roster().teacherID == roster.teacherID else {
+                guard let connection = TeachingScheduleConnection.load() else {
                     throw TeachingScheduleStudentSync.failure("排课账号已变更，请重新打开学生设置。")
                 }
                 var fields: [String: String] = [:]
@@ -330,6 +345,7 @@ struct TeachingStudentProfileSettingsView: View {
         defer { saving = false }
         do {
             let student = currentStudent ?? student
+            try await verifyWebsiteWrite(for: student)
             if student.scheduleStudentID != nil {
                 try await TeachingScheduleStudentSync.saveProfile(TeachingStudentProfileSettings(), for: student)
             } else {

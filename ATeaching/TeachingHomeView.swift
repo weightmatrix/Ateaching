@@ -19,9 +19,14 @@ struct TeachingHomeView: View {
     @State private var builtInLessons: [TeachingScheduledLesson] = []
     @State private var builtInScheduleError: String?
     @State private var scheduleRoster: TeachingScheduleRoster?
+    @State private var scheduleInboxStudents: [TeachingScheduleRoster.Student] = []
     @Environment(\.scenePhase) private var scenePhase
     @State private var scheduleSyncRunning = false
     @State private var scheduleSyncRequested = false
+    @State private var scheduleFullRefreshRequested = false
+    @State private var scheduleInboxDeferred = false
+    @State private var showsScheduleMatches = false
+    @State private var applyingScheduleMatch = false
     @AppStorage(TeachingReflectionTrackingPreference.key) private var isReflectionTrackingEnabled = false
     @AppStorage("teaching.reflectionTasks") private var reflectionTaskData = Data()
     @State private var students: [TeachingStudentItem] = []
@@ -81,12 +86,83 @@ struct TeachingHomeView: View {
     }
 
     var body: some View {
+        observedHome
+            .sheet(isPresented: $showStudentSystemSettings) {
+                TeachingStudentSystemSettingsView()
+            }
+            .sheet(isPresented: $showAddStudentSheet) {
+                TeachingAddStudentSheet(existingStudents: students) { student, profile in
+                    students.append(student)
+                    saveStudentsToSettings()
+                    saveProfileOverrideIfNeeded(profile, for: student)
+                }
+            }
+            .sheet(item: $editingProfileStudent) { student in
+                Group {
+                    if AppBackgroundSettingsStore.load().designStyle == .floatingLight {
+                        MarkdownPopupPanel(title: "修改学生") {
+                            TeachingStudentProfileSettingsView(student: student).padding(.top, 8)
+                        } actions: {
+                            Button("关闭") { editingProfileStudent = nil }.appGlassButtonStyle()
+                        }
+                    } else {
+                        NavigationStack {
+                            TeachingStudentProfileSettingsView(student: student)
+                                .toolbar {
+                                    ToolbarItem(placement: .cancellationAction) {
+                                        Button("关闭") { editingProfileStudent = nil }
+                                    }
+                                }
+                        }
+                    }
+                }
+                .singleListAdaptivePresentation(minWidth: 600, minHeight: 620)
+            }
+            .sheet(isPresented: $showsScheduleMatches) {
+                scheduleMatchesSheet
+            }
+            .sheet(isPresented: $showDiagnosticsSheet) {
+                TeachingSystemDiagnosticsView()
+            }
+            .sheet(isPresented: $showStudentBackupSheet) {
+                TeachingStudentBackupSheet(students: backupStudent.map { [$0] } ?? students) { selectedIDs in
+                    runStudentBackup(selectedIDs: selectedIDs)
+                }
+            }
+            .sheet(isPresented: $showStudentRestoreSheet) {
+                TeachingStudentRestoreSheet { entries in
+                    runStudentRestore(entries)
+                }
+            }
+            .sheet(item: $presentedHomeStudentDocument) { document in
+                NavigationStack {
+                    SingleListDocumentEditorView(
+                        fileURL: document.fileURL,
+                        showsReflectionSiblingNavigation: document.reflectionTaskID == nil,
+                        navigationTitleOverride: document.title,
+                        onClose: { presentedHomeStudentDocument = nil },
+                        onSaveCourseExport: document.reflectionTaskID.map { taskID in
+                            { completeReflection(taskID) }
+                        }
+                    )
+                }
+                .singleListAdaptivePresentation()
+            }
+    }
+
+    private var homeContent: some View {
         let subpages = windowSubpages
-        VStack(spacing: 12) {
+        return VStack(spacing: 12) {
             topButtons
             panelContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .clipped()
+            if !scheduleMatchSuggestions.isEmpty, selectedCourseStudent == nil {
+                Button("待确认关联 · \(scheduleMatchSuggestions.count)", systemImage: "person.2.badge.key") {
+                    showsScheduleMatches = true
+                }
+                .appGlassButtonStyle()
+            }
             if !statusMessage.isEmpty {
                 Text(statusMessage)
                     .font(.footnote)
@@ -98,115 +174,100 @@ struct TeachingHomeView: View {
         .transformPreference(MainWindowSubpages.self) { $0.insert(contentsOf: subpages, at: 0) }
         .padding(.horizontal, usesCompactIconOnlyButtons ? 10 : (usesIconNavigation ? 24 : 16))
         .padding(.vertical, usesCompactIconOnlyButtons ? 10 : 16)
-        .task {
-            guard !didLoadStudents else { return }
-            didLoadStudents = true
-            loadStudentsFromSettings()
-        }
-        .task(id: scenePhase) {
-            guard scenePhase == .active else { return }
-            loadBuiltInSchedule()
-            while !Task.isCancelled {
+    }
+
+    private var scheduleObservedHome: some View {
+        homeContent
+            .task {
+                guard !didLoadStudents else { return }
+                didLoadStudents = true
+                loadStudentsFromSettings()
+            }
+            .task(id: scenePhase) {
+                guard scenePhase == .active else { return }
+                loadBuiltInSchedule()
                 await syncScheduleRoster()
-                do { try await Task.sleep(for: .seconds(5)) }
-                catch { return }
             }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .teachingScheduleConnectionChanged)) { _ in
-            Task { await syncScheduleRoster() }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .teachingReflectionTaskStarted)) { event in
-            if isReflectionTrackingEnabled, let studentID = event.object as? UUID {
-                var tasks = reflectionTasks
-                tasks[studentID] = TeachingReflectionTask()
-                saveReflectionTasks(tasks)
+            .onReceive(NotificationCenter.default.publisher(for: .teachingScheduleConnectionChanged)) { _ in
+                Task { await syncScheduleRoster() }
             }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .teachingReflectionImageExported)) { event in
-            if isReflectionTrackingEnabled, let url = event.object as? URL,
-               let requestedAt = event.userInfo?["requestedAt"] as? Date {
-                markSharedReflection(url, requestedAt: requestedAt)
+            .onReceive(NotificationCenter.default.publisher(for: .teachingScheduleInboxChanged)) { _ in
+                Task { await syncScheduleRoster(fullRefresh: false) }
             }
-        }
-        .onChange(of: selectedCourseStudent?.id) { _, currentID in
-            if currentID == nil { Task { await syncScheduleRoster() } }
-        }
-        .onChange(of: editingProfileStudent?.id) { _, currentID in
-            if currentID == nil { Task { await syncScheduleRoster() } }
-        }
-        .onChange(of: students) { _, _ in
-            guard !isApplyingStudentSnapshot else { return }
-            saveStudentsToSettings()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .teachingCloudFileChanged)) { notification in
-            guard let path = notification.userInfo?["filePath"] as? String,
-                  URL(fileURLWithPath: path).lastPathComponent == "setting-students" else { return }
-            loadStudentsFromSettings()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .teachingStudentsDidChange)) { _ in
-            loadStudentsFromSettings()
-        }
-        .onDisappear {
-            studentSettingsRetryTask?.cancel()
-        }
-        .sheet(isPresented: $showStudentSystemSettings) {
-            TeachingStudentSystemSettingsView()
-        }
-        .sheet(isPresented: $showAddStudentSheet) {
-            TeachingAddStudentSheet(existingStudents: students) { student, profile in
-                students.append(student)
-                saveStudentsToSettings()
-                saveProfileOverrideIfNeeded(profile, for: student)
-            }
-        }
-        .sheet(item: $editingProfileStudent) { student in
-            Group {
-                if AppBackgroundSettingsStore.load().designStyle == .floatingLight {
-                    MarkdownPopupPanel(title: "修改学生") {
-                        TeachingStudentProfileSettingsView(student: student).padding(.top, 8)
-                    } actions: {
-                        Button("关闭") { editingProfileStudent = nil }.appGlassButtonStyle()
-                    }
-                } else {
-                    NavigationStack {
-                        TeachingStudentProfileSettingsView(student: student)
-                            .toolbar {
-                                ToolbarItem(placement: .cancellationAction) {
-                                    Button("关闭") { editingProfileStudent = nil }
-                                }
-                            }
-                    }
+            .onReceive(NotificationCenter.default.publisher(for: .teachingCourseJobsBecameIdle)) { _ in
+                Task { @MainActor in
+                    if scheduleInboxDeferred { await syncScheduleRoster(fullRefresh: false) }
                 }
             }
-            .singleListAdaptivePresentation(minWidth: 600, minHeight: 620)
-        }
-        .sheet(isPresented: $showDiagnosticsSheet) {
-            TeachingSystemDiagnosticsView()
-        }
-        .sheet(isPresented: $showStudentBackupSheet) {
-            TeachingStudentBackupSheet(students: backupStudent.map { [$0] } ?? students) { selectedIDs in
-                runStudentBackup(selectedIDs: selectedIDs)
+            .onReceive(NotificationCenter.default.publisher(for: .teachingClassSessionDidChange)) { _ in
+                if scheduleInboxDeferred, TeachingClassSessionCenter.shared.session == nil {
+                    Task { await syncScheduleRoster(fullRefresh: false) }
+                }
             }
-        }
-        .sheet(isPresented: $showStudentRestoreSheet) {
-            TeachingStudentRestoreSheet { entries in
-                runStudentRestore(entries)
+            .onChange(of: isRunningStudentBackup) { _, isRunning in
+                if scheduleInboxDeferred, !isRunning { Task { await syncScheduleRoster(fullRefresh: false) } }
             }
-        }
-        .sheet(item: $presentedHomeStudentDocument) { document in
-            NavigationStack {
-                SingleListDocumentEditorView(
-                    fileURL: document.fileURL,
-                    showsReflectionSiblingNavigation: document.reflectionTaskID == nil,
-                    navigationTitleOverride: document.title,
-                    onClose: { presentedHomeStudentDocument = nil },
-                    onSaveCourseExport: document.reflectionTaskID.map { taskID in
-                        { completeReflection(taskID) }
-                    }
-                )
+            .onChange(of: showAddStudentSheet) { _, isOpen in
+                if !isOpen { Task { await syncScheduleRoster(fullRefresh: false) } }
             }
-            .singleListAdaptivePresentation()
+    }
+
+    private var observedHome: some View {
+        scheduleObservedHome
+            .onReceive(NotificationCenter.default.publisher(for: .teachingReflectionTaskStarted)) { event in
+                if isReflectionTrackingEnabled, let studentID = event.object as? UUID {
+                    var tasks = reflectionTasks
+                    tasks[studentID] = TeachingReflectionTask()
+                    saveReflectionTasks(tasks)
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .teachingReflectionImageExported)) { event in
+                if isReflectionTrackingEnabled, let url = event.object as? URL,
+                   let requestedAt = event.userInfo?["requestedAt"] as? Date {
+                    markSharedReflection(url, requestedAt: requestedAt)
+                }
+            }
+            .onChange(of: selectedCourseStudent?.id) { _, currentID in
+                if currentID == nil { Task { await syncScheduleRoster() } }
+            }
+            .onChange(of: editingProfileStudent?.id) { _, currentID in
+                if currentID == nil { Task { await syncScheduleRoster() } }
+            }
+            .onChange(of: students) { _, _ in
+                guard !isApplyingStudentSnapshot else { return }
+                saveStudentsToSettings()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .teachingCloudFileChanged)) { notification in
+                guard let path = notification.userInfo?["filePath"] as? String,
+                      URL(fileURLWithPath: path).lastPathComponent == "setting-students" else { return }
+                loadStudentsFromSettings()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .teachingStudentsDidChange)) { _ in
+                loadStudentsFromSettings()
+            }
+            .onDisappear {
+                studentSettingsRetryTask?.cancel()
+            }
+    }
+
+    private var scheduleMatchesSheet: some View {
+        MarkdownPopupPanel(title: "待确认的学生关联") {
+            List(scheduleMatchSuggestions) { match in
+                HStack {
+                    Text(match.local.name)
+                    Image(systemName: "arrow.right").foregroundStyle(.secondary)
+                    Text(match.remote.name)
+                    Spacer()
+                    Button("确认关联") { Task { await confirmScheduleMatch(match) } }
+                        .disabled(applyingScheduleMatch)
+                        .appGlassButtonStyle(.prominent)
+                }
+            }
+            .scrollContentBackground(.hidden)
+        } actions: {
+            Button("关闭") { showsScheduleMatches = false }.appGlassButtonStyle()
         }
+        .singleListAdaptivePresentation()
     }
 
     @ViewBuilder
@@ -495,7 +556,9 @@ struct TeachingHomeView: View {
                 let spacing: CGFloat = usesIconNavigation ? 12 : 14
                 let columns = [GridItem(.adaptive(minimum: isFloatingLight ? 175 : (isSoftGold ? 195 : 220), maximum: usesIconNavigation ? 270 : 320), spacing: spacing, alignment: .top)]
                 let todayTimes = showsToday ? Dictionary(grouping: builtInLessons.compactMap { lesson in
-                    lesson.occurrence(on: now).map { (lesson.studentID, $0) }
+                    guard let student = visibleStudents.first(where: { $0.matchesBuiltInScheduleID(lesson.studentID) })
+                    else { return nil as (UUID, Date)? }
+                    return lesson.occurrence(on: now).map { (student.id, $0) }
                 }, by: \.0).mapValues { $0.map(\.1).sorted() } : [:]
                 let today = visibleStudents.filter { todayTimes[$0.id] != nil }.sorted {
                     let lhs = todayTimes[$0.id]?.first ?? .distantFuture
@@ -737,48 +800,130 @@ struct TeachingHomeView: View {
         }
     }
 
-    private func syncScheduleRoster() async {
+    private struct ScheduleMatch: Identifiable {
+        let local: TeachingStudentItem
+        let remote: TeachingScheduleRoster.Student
+        var id: UUID { local.id }
+    }
+
+    private var scheduleMatchSuggestions: [ScheduleMatch] {
+        guard let roster = scheduleRoster else { return [] }
+        let claimed = Set(students.filter { $0.scheduleTeacherID == roster.teacherID }.compactMap(\.scheduleStudentID))
+        let localGroups = Dictionary(grouping: students.filter { $0.scheduleStudentID == nil && $0.scheduleTeacherID == nil }) {
+            TeachingScheduleStudentSync.matchName($0.name)
+        }
+        let remotes = Dictionary((scheduleInboxStudents + roster.students).map { ($0.id, $0) },
+                                 uniquingKeysWith: { fresh, _ in fresh }).values
+        let remoteGroups = Dictionary(grouping: remotes.filter { !$0.recycled }) {
+            TeachingScheduleStudentSync.matchName($0.name)
+        }
+        return localGroups.compactMap { name, locals in
+            guard !name.isEmpty, locals.count == 1, let local = locals.first,
+                  let remotes = remoteGroups[name], remotes.count == 1,
+                  let remote = remotes.first, !claimed.contains(remote.id) else { return nil }
+            return ScheduleMatch(local: local, remote: remote)
+        }.sorted { $0.local.name.localizedStandardCompare($1.local.name) == .orderedAscending }
+    }
+
+    private func confirmScheduleMatch(_ match: ScheduleMatch) async {
+        guard !applyingScheduleMatch, let roster = scheduleRoster,
+              let connection = TeachingScheduleConnection.load() else { return }
+        applyingScheduleMatch = true
+        defer { applyingScheduleMatch = false }
+        do {
+            let fresh = try await connection.roster()
+            guard fresh.teacherID == roster.teacherID,
+                  TeachingScheduleConnection.load()?.code == connection.code,
+                  let remote = fresh.students.first(where: { $0.id == match.remote.id && !$0.recycled }),
+                  TeachingScheduleStudentSync.matchName(remote.name) == TeachingScheduleStudentSync.matchName(match.local.name) else {
+                throw TeachingScheduleStudentSync.failure("排课名单已变化，请刷新后确认。")
+            }
+            try await TeachingScheduleStudentSync.adopt(remote, teacherID: fresh.teacherID, localID: match.local.id)
+            loadStudentsFromSettings()
+            loadBuiltInSchedule()
+            await syncScheduleRoster(fullRefresh: false)
+        } catch {
+            statusMessage = "关联失败：\(error.localizedDescription)"
+        }
+    }
+
+    private var canProcessScheduleInbox: Bool {
+        scenePhase == .active && selectedCourseStudent == nil && editingProfileStudent == nil &&
+            !showAddStudentSheet && !isRunningStudentBackup &&
+            TeachingClassSessionCenter.shared.session == nil
+    }
+
+    private func syncScheduleRoster(fullRefresh: Bool = true) async {
         guard scenePhase == .active else { return }
         scheduleSyncRequested = true
+        scheduleFullRefreshRequested = scheduleFullRefreshRequested || fullRefresh
         guard !scheduleSyncRunning else { return }
         scheduleSyncRunning = true
         defer {
             scheduleSyncRunning = false
             if scheduleSyncRequested, scenePhase == .active {
-                Task { await syncScheduleRoster() }
+                Task { await syncScheduleRoster(fullRefresh: false) }
             }
         }
         while scheduleSyncRequested, !Task.isCancelled, scenePhase == .active {
             scheduleSyncRequested = false
+            let refreshRoster = scheduleFullRefreshRequested || scheduleRoster == nil
+            scheduleFullRefreshRequested = false
             guard let connection = TeachingScheduleConnection.load() else {
                 scheduleRoster = nil
+                scheduleInboxStudents = []
                 return
             }
             do {
-                let roster = try await connection.roster()
-                guard !Task.isCancelled, scenePhase == .active,
-                      TeachingScheduleConnection.load()?.code == connection.code else { return }
-                scheduleRoster = roster
-                try? await connection.publishCatalog()
-                guard selectedCourseStudent == nil, editingProfileStudent == nil,
-                      !showAddStudentSheet, !isRunningStudentBackup else { continue }
-                try await TeachingScheduleStudentSync.pull(roster)
-                if statusMessage.hasPrefix("排课联动：") { statusMessage = "" }
-            } catch {
-                let responseError = error as NSError
-                if !Task.isCancelled, responseError.domain == "ATeaching.Schedule",
-                   responseError.code == 403,
-                   (try? await connection.status()) == "disconnected",
-                   !Task.isCancelled, TeachingScheduleConnection.load()?.code == connection.code {
-                    do {
-                        try connection.clearAfterRevocation()
-                        scheduleRoster = nil
-                    } catch {
-                        statusMessage = "排课联动：\(error.localizedDescription)"
-                    }
+                if refreshRoster {
+                    let roster = try await connection.roster()
+                    guard !Task.isCancelled, scenePhase == .active,
+                          TeachingScheduleConnection.load()?.code == connection.code else { return }
+                    if scheduleRoster?.teacherID != roster.teacherID { scheduleInboxStudents = [] }
+                    scheduleRoster = roster
+                    try? await connection.publishCatalog()
+                    if canProcessScheduleInbox { try await TeachingScheduleStudentSync.pull(roster) }
+                }
+                guard canProcessScheduleInbox, let teacherID = scheduleRoster?.teacherID,
+                      !(await TeachingCourseJobCenter.shared.hasActiveJobs()) else {
+                    scheduleInboxDeferred = true
                     continue
                 }
-                if !Task.isCancelled, scheduleRoster != nil {
+                scheduleInboxDeferred = false
+                let pending: [TeachingScheduleRoster.Student]
+                let canAcknowledge: Bool
+                do {
+                    pending = try await connection.archiveInbox()
+                    canAcknowledge = true
+                } catch let error as NSError where error.domain == "ATeaching.Schedule" && error.code == 404 {
+                    pending = scheduleRoster?.students.filter { !$0.recycled && $0.teachingArchiveRequested == true } ?? []
+                    canAcknowledge = false
+                }
+                guard TeachingScheduleConnection.load()?.code == connection.code else { continue }
+                scheduleInboxStudents = pending
+                var firstFailure: Error?
+                for remote in pending {
+                    await Task.yield()
+                    guard canProcessScheduleInbox, !Task.isCancelled,
+                          !(await TeachingCourseJobCenter.shared.hasActiveJobs()),
+                          TeachingScheduleConnection.load()?.code == connection.code else {
+                        scheduleInboxDeferred = true
+                        break
+                    }
+                    do {
+                        if try await TeachingScheduleStudentSync.processArchive(remote, teacherID: teacherID) {
+                            guard TeachingScheduleConnection.load()?.code == connection.code else { break }
+                            if canAcknowledge { try await connection.acknowledgeArchive(remote.id) }
+                            scheduleInboxStudents.removeAll { $0.id == remote.id }
+                        }
+                    } catch {
+                        if firstFailure == nil { firstFailure = error }
+                    }
+                }
+                if let firstFailure { throw firstFailure }
+                if statusMessage.hasPrefix("排课联动：") { statusMessage = "" }
+            } catch {
+                if !Task.isCancelled {
                     statusMessage = "排课联动：\(error.localizedDescription)"
                 }
             }
@@ -932,6 +1077,9 @@ struct TeachingHomeView: View {
         Task(priority: .userInitiated) {
             do {
                 let linked = selectedStudents.filter { $0.scheduleStudentID != nil }
+                if TeachingScheduleConnection.requiresOnlineStudentWrites, linked.count != selectedStudents.count {
+                    throw TeachingScheduleStudentSync.failure("请先确认所选学生的排课关联，再备份。")
+                }
                 if !linked.isEmpty {
                     guard let connection = TeachingScheduleConnection.load() else {
                         throw TeachingScheduleStudentSync.failure("请先打开对应教师账号的排课联动。")
@@ -1270,6 +1418,11 @@ nonisolated struct TeachingStudentItem: Identifiable, Equatable, Codable {
     var scheduleStudentID: UUID?
     var scheduleTeacherID: UUID?
     var scheduleProfile: TeachingScheduleProfile?
+    var previousScheduleIDs: [UUID]?
+
+    func matchesBuiltInScheduleID(_ id: UUID) -> Bool {
+        self.id == id || previousScheduleIDs?.contains(id) == true
+    }
     var scheduleArchivePending: Bool?
 
     @MainActor var displayColor: Color {

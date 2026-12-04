@@ -3,98 +3,52 @@ import SwiftUI
 
 struct TeachingScheduleConnectionView: View {
     @Environment(\.scenePhase) private var scenePhase
-    @State private var connection: TeachingScheduleConnection?
     @State private var state: String?
     @State private var status = ""
-    @State private var busy = false
+    @State private var showsWebsite = false
 
     var body: some View {
-        AppSettingsPage(title: "排课联动", subtitle: "使用李知本·排课的教师账号授权") {
+        AppSettingsPage(title: "排课联动", subtitle: "登录排课网站的教师账号后自动联动") {
             AppSettingsCard(title: "账号联动", systemImage: "link") {
-                if let connection {
-                    if state == "connected" {
-                        Label("联动成功", systemImage: "link")
-                    } else if state == "pending" {
-                        Text("在排课网或排课 App 的教师设置中打开「授权李知本·授课」，输入下方授权码。")
-                        Text(connection.code.uuidString.lowercased()).textSelection(.enabled)
-                        Button("检查授权") { perform { try await refresh(connection) } }
-                            .disabled(busy)
-                    } else {
-                        Text("正在确认联动状态")
-                    }
-
-                    Button("断开联动", role: .destructive) {
-                        perform {
-                            try await connection.revoke()
-                            try TeachingScheduleConnection.save(nil)
-                            self.connection = nil
-                            state = nil
-                            NotificationCenter.default.post(name: .teachingScheduleConnectionChanged, object: nil)
-                        }
-                    }
-                    .disabled(busy)
-                } else {
-                    Button("打开联动") {
-                        perform {
-                            let requested = try await TeachingScheduleConnection.request()
-                            try TeachingScheduleConnection.save(requested)
-                            connection = requested
-                            state = "pending"
-                        }
-                    }
-                    .disabled(busy)
+                if state == "connected" {
+                    Label("联动成功", systemImage: "link")
                 }
-
+                Button(state == "connected" ? "打开排课网站" : "登录排课网站") {
+                    showsWebsite = true
+                }
+                .appGlassButtonStyle(.prominent)
                 AppSettingsStatusMessage(message: status)
             }
         }
-        .task(id: scenePhase) {
-            guard scenePhase == .active else { return }
-            while !Task.isCancelled {
-                if !busy {
-                    connection = TeachingScheduleConnection.load()
-                    if let connection {
-                        do { try await refresh(connection) }
-                        catch { if !Task.isCancelled { status = error.localizedDescription } }
-                    } else {
-                        state = nil
-                    }
-                }
-                do { try await Task.sleep(for: .seconds(5)) }
-                catch { return }
+        .sheet(isPresented: $showsWebsite) {
+            MarkdownPopupPanel(title: "排课网站") {
+                TeachingScheduleWebView(blendsWithWindow: false)
+            } actions: {
+                Button("关闭") { showsWebsite = false }.appGlassButtonStyle()
             }
+            .singleListAdaptivePresentation()
+        }
+        .task(id: scenePhase) {
+            if scenePhase == .active { await refresh() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .teachingScheduleConnectionChanged)) { _ in
-            if TeachingScheduleConnection.load() == nil {
-                connection = nil
-                state = nil
-                status = "已断开联动"
-            }
+            Task { await refresh() }
         }
     }
 
-    private func refresh(_ connection: TeachingScheduleConnection) async throws {
-        let latest = try await connection.status()
-        guard !Task.isCancelled, TeachingScheduleConnection.load()?.code == connection.code else { return }
-        if latest == "disconnected" {
-            try connection.clearAfterRevocation()
-        } else if state != latest {
+    private func refresh() async {
+        guard let current = TeachingScheduleConnection.load() else {
+            state = nil
+            status = TeachingScheduleConnection.expectsWebsiteLink ? "等待排课网站完成联动" : ""
+            return
+        }
+        do {
+            let latest = try await current.status()
+            guard TeachingScheduleConnection.load()?.code == current.code else { return }
             state = latest
-            NotificationCenter.default.post(name: .teachingScheduleConnectionChanged, object: nil)
-        }
-    }
-
-    private func perform(_ action: @escaping @MainActor () async throws -> Void) {
-        guard !busy else { return }
-        busy = true
-        status = ""
-        Task {
-            defer { busy = false }
-            do {
-                try await action()
-            } catch {
-                status = error.localizedDescription
-            }
+            status = latest == "connected" ? "" : "请在排课网站登录教师账号。"
+        } catch {
+            status = error.localizedDescription
         }
     }
 }
@@ -102,6 +56,22 @@ struct TeachingScheduleConnectionView: View {
 struct TeachingScheduleConnection: Codable {
     let code: UUID
     let secret: String
+
+    private static let websiteLinkKey = "teaching.schedule.websiteLinkExpected"
+
+    static var expectsWebsiteLink: Bool {
+        get { UserDefaults.standard.bool(forKey: websiteLinkKey) }
+        set { UserDefaults.standard.set(newValue, forKey: websiteLinkKey) }
+    }
+
+    static var websiteTeacherID: UUID? {
+        get { UserDefaults.standard.string(forKey: "teaching.schedule.websiteTeacherID").flatMap(UUID.init(uuidString:)) }
+        set { UserDefaults.standard.set(newValue?.uuidString, forKey: "teaching.schedule.websiteTeacherID") }
+    }
+
+    static var requiresOnlineStudentWrites: Bool {
+        expectsWebsiteLink || load() != nil
+    }
 
     private static let endpoint = URL(string: "https://zhibenwang.com/api/auth/teaching-connection/")!
     private static let keychain: [String: Any] = [
@@ -115,17 +85,27 @@ struct TeachingScheduleConnection: Codable {
         return try JSONDecoder().decode(Self.self, from: data)
     }
 
-    func status() async throws -> String {
-        struct Result: Decodable {
-            let state: String
-        }
+    struct Status: Decodable {
+        let state: String
+        let teacherID: UUID?
 
+        enum CodingKeys: String, CodingKey {
+            case state
+            case teacherID = "teacher_id"
+        }
+    }
+
+    func status() async throws -> String {
+        try await statusDetails().state
+    }
+
+    func statusDetails() async throws -> Status {
         do {
             let data = try await Self.send(to: resource, method: "GET", secret: secret)
-            return try JSONDecoder().decode(Result.self, from: data).state
+            return try JSONDecoder().decode(Status.self, from: data)
         } catch let error as NSError where error.domain == "ATeaching.Schedule" &&
             [403, 404, 410].contains(error.code) {
-            return "disconnected"
+            return Status(state: "disconnected", teacherID: nil)
         }
     }
 

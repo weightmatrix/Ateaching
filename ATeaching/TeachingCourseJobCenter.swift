@@ -1,5 +1,9 @@
 import Foundation
 
+extension Notification.Name {
+    nonisolated static let teachingCourseJobsBecameIdle = Notification.Name("ATeaching.courseJobsBecameIdle")
+}
+
 struct TeachingCourseJobSnapshot: Hashable, Identifiable {
     enum State: String, Hashable {
         case pending
@@ -96,6 +100,9 @@ actor TeachingCourseJobCenter {
         job.readinessReport = nil
         job.finishedAt = Date()
         jobs[id] = job
+        if !hasActiveJobs() {
+            NotificationCenter.default.post(name: .teachingCourseJobsBecameIdle, object: nil)
+        }
     }
 
     func markFailed(
@@ -112,6 +119,9 @@ actor TeachingCourseJobCenter {
         job.readinessReport = nil
         job.finishedAt = Date()
         jobs[id] = job
+        if !hasActiveJobs() {
+            NotificationCenter.default.post(name: .teachingCourseJobsBecameIdle, object: nil)
+        }
     }
 
     func markCancelled(_ id: UUID, message: String) {
@@ -123,6 +133,9 @@ actor TeachingCourseJobCenter {
         job.readinessReport = nil
         job.finishedAt = Date()
         jobs[id] = job
+        if !hasActiveJobs() {
+            NotificationCenter.default.post(name: .teachingCourseJobsBecameIdle, object: nil)
+        }
     }
 
     func attachReadinessReport(_ id: UUID, report: TeachingCommercialReadinessReport) {

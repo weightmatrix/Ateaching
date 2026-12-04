@@ -42,6 +42,17 @@ private struct ScheduleWebSurface {
 
     func makeWebView(coordinator: Coordinator) -> WKWebView {
         let configuration = WKWebViewConfiguration()
+        configuration.userContentController.add(coordinator, name: "teachingWebsite")
+        configuration.userContentController.addUserScript(WKUserScript(
+            source: """
+            if (location.origin === 'https://zhibenwang.com' && location.pathname.startsWith('/app/')) {
+                window.__lizhibenTeachingNotify = event =>
+                    window.webkit.messageHandlers.teachingWebsite.postMessage(event);
+            }
+            """,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        ))
         if blendsWithWindow {
             let clearPageBackground = WKUserScript(
                 source: """
@@ -74,8 +85,77 @@ private struct ScheduleWebSurface {
         return view
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
         let onFailure: (String?) -> Void
+        private var handoff: Task<Void, Never>?
+        private var websiteTeacherID: UUID?
+        private var completedTeacherID: UUID?
+
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard message.frameInfo.isMainFrame,
+                  isScheduleURL(message.frameInfo.request.url),
+                  message.frameInfo.request.url?.path.hasPrefix("/app/") == true,
+                  let event = message.body as? String else { return }
+            if event == "archive-pending" {
+                NotificationCenter.default.post(name: .teachingScheduleInboxChanged, object: nil)
+            } else if event == "signed-out" {
+                handoff?.cancel()
+                websiteTeacherID = nil
+                completedTeacherID = nil
+                do {
+                    let previous = TeachingScheduleConnection.load()
+                    try TeachingScheduleConnection.save(nil)
+                    TeachingScheduleConnection.expectsWebsiteLink = false
+                    TeachingScheduleConnection.websiteTeacherID = nil
+                    NotificationCenter.default.post(name: .teachingScheduleConnectionChanged, object: nil)
+                    if let previous { Task { try? await previous.revoke() } }
+                } catch { onFailure(error.localizedDescription) }
+            } else if event.hasPrefix("teacher:"),
+                      let teacher = UUID(uuidString: String(event.dropFirst(8))),
+                      let webView = message.webView {
+                if teacher == websiteTeacherID, handoff != nil || completedTeacherID == teacher { return }
+                handoff?.cancel()
+                websiteTeacherID = teacher
+                TeachingScheduleConnection.expectsWebsiteLink = true
+                TeachingScheduleConnection.websiteTeacherID = teacher
+                handoff = Task { [weak self, weak webView] in
+                    guard let self, let webView else { return }
+                    defer { if self.websiteTeacherID == teacher { self.handoff = nil } }
+                    do {
+                        let existing = TeachingScheduleConnection.load()
+                        if let existing, try await existing.statusDetails().teacherID == teacher {
+                            try Task.checkCancellation()
+                        } else {
+                            let challenge = try await TeachingScheduleConnection.request()
+                            try Task.checkCancellation()
+                            let approved = try await webView.callAsyncJavaScript(
+                                "return await window.__lizhibenTeachingApprove(code, secret);",
+                                arguments: ["code": challenge.code.uuidString, "secret": challenge.secret],
+                                in: nil, contentWorld: .page
+                            ) as? Bool
+                            guard approved == true,
+                                  try await challenge.statusDetails().teacherID == teacher else {
+                                throw TeachingScheduleStudentSync.failure("排课网站暂未确认联动，请重新加载网页后再试。")
+                            }
+                            try Task.checkCancellation()
+                            guard TeachingScheduleConnection.websiteTeacherID == teacher else { return }
+                            try TeachingScheduleConnection.save(challenge)
+                            if let existing { Task { try? await existing.revoke() } }
+                        }
+                        self.completedTeacherID = teacher
+                        NotificationCenter.default.post(name: .teachingScheduleConnectionChanged, object: nil)
+                    } catch {
+                        guard !Task.isCancelled else { return }
+                        self.onFailure(error.localizedDescription)
+                    }
+                }
+            }
+        }
+
+        func stop(_ webView: WKWebView) {
+            handoff?.cancel()
+            webView.configuration.userContentController.removeScriptMessageHandler(forName: "teachingWebsite")
+        }
 
         init(onFailure: @escaping (String?) -> Void) {
             self.onFailure = onFailure
@@ -136,6 +216,10 @@ extension ScheduleWebSurface: NSViewRepresentable {
         makeWebView(coordinator: context.coordinator)
     }
 
+    static func dismantleNSView(_ view: WKWebView, coordinator: Coordinator) {
+        coordinator.stop(view)
+    }
+
     func updateNSView(_ nsView: WKWebView, context: Context) {
         if abs(nsView.pageZoom - pageZoom) > 0.005 {
             nsView.pageZoom = pageZoom
@@ -146,6 +230,10 @@ extension ScheduleWebSurface: NSViewRepresentable {
 extension ScheduleWebSurface: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         makeWebView(coordinator: context.coordinator)
+    }
+
+    static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
+        coordinator.stop(view)
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {

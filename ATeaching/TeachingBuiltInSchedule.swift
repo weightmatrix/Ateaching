@@ -163,7 +163,7 @@ struct TeachingBuiltInScheduleView: View {
             Text(time, format: Date.FormatStyle(date: .omitted, time: .shortened, timeZone: calendar.timeZone))
                 .monospacedDigit()
             VStack(alignment: .leading, spacing: 4) {
-                Text(students.first { $0.id == lesson.studentID }?.name ?? "学生已移除")
+                Text(students.first { $0.matchesBuiltInScheduleID(lesson.studentID) }?.name ?? "学生已移除")
                     .font(.headline)
                 Text(lesson.repeatsWeekly ? "\(lesson.minutes) 分钟 · 每周" : "\(lesson.minutes) 分钟")
                     .font(.caption)
@@ -171,7 +171,11 @@ struct TeachingBuiltInScheduleView: View {
             }
             Spacer()
             Menu("课程操作", systemImage: "ellipsis.circle") {
-                Button(lesson.repeatsWeekly ? "编辑每周课程" : "编辑课程") { draft = lesson }
+                Button(lesson.repeatsWeekly ? "编辑每周课程" : "编辑课程") {
+                    var updated = lesson
+                    updated.studentID = students.first { $0.matchesBuiltInScheduleID(lesson.studentID) }?.id ?? lesson.studentID
+                    draft = updated
+                }
                 if lesson.repeatsWeekly {
                     Button("取消当天课程", role: .destructive) {
                         update(lesson) { $0.skippedDays.insert(calendar.startOfDay(for: time)) }

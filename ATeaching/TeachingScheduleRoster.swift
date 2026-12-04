@@ -4,6 +4,7 @@ extension Notification.Name {
     static let teachingReflectionTaskStarted = Notification.Name("ATeaching.reflectionTaskStarted")
     static let teachingReflectionImageExported = Notification.Name("ATeaching.reflectionImageExported")
     static let teachingScheduleConnectionChanged = Notification.Name("ATeaching.scheduleConnectionChanged")
+    static let teachingScheduleInboxChanged = Notification.Name("ATeaching.scheduleInboxChanged")
 }
 
 struct TeachingScheduleRoster: Decodable {
@@ -133,10 +134,31 @@ extension TeachingScheduleConnection {
     func roster() async throws -> TeachingScheduleRoster {
         let data = try await Self.send(to: resource.appendingPathComponent("roster", isDirectory: true),
                                        method: "GET", secret: secret)
-        return try JSONDecoder().decode(TeachingScheduleRoster.self, from: data)
+        let roster = try JSONDecoder().decode(TeachingScheduleRoster.self, from: data)
+        if let teacher = Self.websiteTeacherID, roster.teacherID != teacher {
+            throw TeachingScheduleStudentSync.failure("当前网站账号正在联动，请稍后重试。")
+        }
+        return roster
     }
 
-    func writeStudent(id: UUID, method: String, fields: [String: String]? = nil, profile: TeachingScheduleProfile? = nil, clearedFields: [String] = []) async throws {
+    func archiveInbox() async throws -> [TeachingScheduleRoster.Student] {
+        struct Inbox: Decodable { let students: [TeachingScheduleRoster.Student] }
+        let data = try await Self.send(to: resource.appendingPathComponent("archive-inbox", isDirectory: true),
+                                       method: "GET", secret: secret)
+        return try JSONDecoder().decode(Inbox.self, from: data).students
+    }
+
+    func acknowledgeArchive(_ id: UUID) async throws {
+        let body = try JSONEncoder().encode(["student_id": id.uuidString])
+        _ = try await Self.send(to: resource.appendingPathComponent("archive-inbox", isDirectory: true),
+                                method: "POST", secret: secret, body: body)
+    }
+
+    @discardableResult
+    func writeStudent(id: UUID, method: String, fields: [String: String]? = nil, profile: TeachingScheduleProfile? = nil, clearedFields: [String] = []) async throws -> UUID? {
+        guard Self.load()?.code == code else {
+            throw TeachingScheduleStudentSync.failure("排课联动已变更，请重新打开学生页面。")
+        }
         let url = resource.appendingPathComponent("students", isDirectory: true)
             .appendingPathComponent(id.uuidString.lowercased(), isDirectory: true)
         var payload: [String: Any] = fields ?? [:]
@@ -145,7 +167,10 @@ extension TeachingScheduleConnection {
             payload["teaching_profile"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(profile))
         }
         let body = method == "DELETE" ? nil : try JSONSerialization.data(withJSONObject: payload)
-        _ = try await Self.send(to: url, method: method, secret: secret, body: body)
+        let response = try await Self.send(to: url, method: method, secret: secret, body: body)
+        guard method == "PUT" else { return nil }
+        struct CreatedStudent: Decodable { let uuid: UUID }
+        return try JSONDecoder().decode(CreatedStudent.self, from: response).uuid
     }
 
     @MainActor func publishCatalog() async throws {
@@ -179,6 +204,30 @@ extension TeachingScheduleConnection {
 
 @MainActor
 enum TeachingScheduleStudentSync {
+    static func matchName(_ name: String) -> String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines)
+            .folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+    }
+
+    static func processArchive(_ remote: TeachingScheduleRoster.Student, teacherID: UUID) async throws -> Bool {
+        let snapshot = try TeachingStudentSettingsStore.loadSnapshot()
+        guard !snapshot.hasCloudConflict else { return false }
+        if let local = snapshot.students.first(where: {
+            $0.scheduleTeacherID == teacherID && $0.scheduleStudentID == remote.id
+        }) {
+            try await finishRequestedArchive(studentID: local.id)
+        } else {
+            guard !snapshot.students.contains(where: {
+                matchName($0.name) == matchName(remote.name)
+            }) else { return false }
+            try await adopt(remote, teacherID: teacherID, localID: nil)
+        }
+        let current = try TeachingStudentSettingsStore.loadSnapshot()
+        return !current.hasCloudConflict && current.students.contains {
+            $0.scheduleTeacherID == teacherID && $0.scheduleStudentID == remote.id && $0.scheduleArchivePending != true
+        }
+    }
+
     static func adopt(_ remote: TeachingScheduleRoster.Student, teacherID: UUID, localID: UUID?) async throws {
         guard !remote.recycled else { return }
         let cleanName = remote.name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -209,7 +258,7 @@ enum TeachingScheduleStudentSync {
                 requireUnchangedName: true
             )
             try applyRemoteProfile(remote, localID: remote.id)
-            try finishRequestedArchive(studentID: remote.id)
+            try await finishRequestedArchive(studentID: remote.id)
             NotificationCenter.default.post(name: .teachingStudentsDidChange, object: nil)
             return
         } else {
@@ -235,34 +284,43 @@ enum TeachingScheduleStudentSync {
         }
         try TeachingStudentSettingsStore.saveSnapshot(snapshot)
         NotificationCenter.default.post(name: .teachingStudentsDidChange, object: nil)
-        try finishRequestedArchive(studentID: remote.id)
+        try await finishRequestedArchive(studentID: remote.id)
     }
 
-    private static func finishRequestedArchive(studentID: UUID) throws {
-        var snapshot = try TeachingStudentSettingsStore.loadSnapshot()
-        guard !snapshot.hasCloudConflict,
-              let index = snapshot.students.firstIndex(where: { $0.id == studentID }) else { return }
-        let student = snapshot.students[index]
+    private static func finishRequestedArchive(studentID: UUID) async throws {
+        let baseline = try TeachingStudentSettingsStore.loadSnapshot()
+        guard !baseline.hasCloudConflict,
+              let student = baseline.students.first(where: { $0.id == studentID }) else { return }
         let pending = student.scheduleArchivePending == true
-        var profile = snapshot.studentProfiles[studentID.uuidString] ?? TeachingStudentProfileSettings()
+        let baselineProfile = baseline.studentProfiles[studentID.uuidString]
+        let profile = baselineProfile ?? TeachingStudentProfileSettings()
         let missingLink = profile.syncBaseFolderPath?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true
         guard pending || missingLink else { return }
-        let defaults = try TeachingStudentSettingsStore.loadStudentSystemSettings()
-        let syncPath = try TeachingStudentSyncFolderFactory.ensureStudentSyncFolder(
-            studentName: student.name, linkedPath: profile.syncBaseFolderPath,
-            defaultBasePath: defaults.syncBaseFolderPath
-        )
-        if pending {
-            let flags = try TeachingStudentSettingsStore.loadFeatureFlags()
-            if flags.enableStudentProvisioning {
+
+        let syncPath = try await Task.detached(priority: .utility) {
+            let defaults = try TeachingStudentSettingsStore.loadStudentSystemSettings()
+            let syncPath = try TeachingStudentSyncFolderFactory.ensureStudentSyncFolder(
+                studentName: student.name, linkedPath: profile.syncBaseFolderPath,
+                defaultBasePath: defaults.syncBaseFolderPath
+            )
+            if pending, try TeachingStudentSettingsStore.loadFeatureFlags().enableStudentProvisioning {
                 try TeachingStudentProvisioningService.provisionArchiveSkeleton(
                     for: student, defaultSettings: defaults, profileOverride: profile
                 )
             }
-        }
+            return syncPath
+        }.value
+
         guard pending || syncPath != nil else { return }
-        profile.syncBaseFolderPath = syncPath
-        snapshot.studentProfiles[studentID.uuidString] = profile
+        var snapshot = try TeachingStudentSettingsStore.loadSnapshot()
+        guard !snapshot.hasCloudConflict,
+              let index = snapshot.students.firstIndex(where: { $0.id == studentID && $0.name == student.name }),
+              snapshot.studentProfiles[studentID.uuidString] == baselineProfile else {
+            throw failure("学生档案在建档期间发生变化，将在下次同步时核对。")
+        }
+        var updatedProfile = profile
+        updatedProfile.syncBaseFolderPath = syncPath
+        snapshot.studentProfiles[studentID.uuidString] = updatedProfile
         snapshot.students[index].scheduleArchivePending = nil
         try TeachingStudentSettingsStore.saveSnapshot(snapshot)
         NotificationCenter.default.post(name: .teachingStudentsDidChange, object: nil)
@@ -371,10 +429,10 @@ enum TeachingScheduleStudentSync {
                         try await adopt(remote, teacherID: roster.teacherID, localID: local.id)
                     } else {
                         try applyRemoteProfile(remote, localID: local.id)
-                        try finishRequestedArchive(studentID: local.id)
+                        try await finishRequestedArchive(studentID: local.id)
                     }
-                } else if remote.teachingArchiveRequested == true ||
-                            UserDefaults.standard.bool(forKey: initializationKey(roster.teacherID)) {
+                } else if remote.teachingArchiveRequested != true,
+                          UserDefaults.standard.bool(forKey: initializationKey(roster.teacherID)) {
                     try await adopt(remote, teacherID: roster.teacherID, localID: nil)
                 }
             } catch {
@@ -408,7 +466,7 @@ enum TeachingScheduleStudentSync {
         NotificationCenter.default.post(name: .teachingStudentsDidChange, object: nil)
     }
 
-    static func failure(_ message: String) -> NSError {
+    nonisolated static func failure(_ message: String) -> NSError {
         NSError(domain: "ATeaching.Schedule.Roster", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
     }
 }

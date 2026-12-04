@@ -1,7 +1,7 @@
 import Foundation
 import CoreGraphics
 
-enum TeachingStudentSyncFolderService {
+nonisolated enum TeachingStudentSyncFolderService {
     static func ensureStructure(syncRootPath: String, studentName: String, fileManager: FileManager = .default) throws {
         let trimmedPath = syncRootPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedPath.isEmpty else { return }
