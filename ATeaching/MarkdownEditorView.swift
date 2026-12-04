@@ -4478,6 +4478,14 @@ final class MarkdownWebRenderCoordinator: NSObject {
 }
 
 extension MarkdownWebRenderCoordinator: WKNavigationDelegate {
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor action: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        decisionHandler(markdownWebLinkPolicy(action, in: webView))
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         bootstrapLoaded = true
         if let pendingScript {
@@ -4633,11 +4641,12 @@ func markdownWebBootstrapHTML(style: MarkdownDocumentStyle, preferredScheme: Col
       }
       </style>
       \(markdownWebInlineKaTeXStyleTag())
-      \(markdownWebScriptTag(fileName: "katex.min.js"))
-      \(markdownWebScriptTag(fileName: "auto-render.min.js"))
-      \(markdownWebScriptTag(fileName: "marked.min.js"))
+      \(markdownWebInlineScriptTag(fileName: "katex.min.js"))
+      \(markdownWebInlineScriptTag(fileName: "mhchem.min.js"))
+      \(markdownWebInlineScriptTag(fileName: "marked.min.js"))
       \(markdownWebScriptTag(fileName: "mermaid.min.js"))
-      \(markdownWebScriptTag(fileName: "markdown-renderer.js"))
+      \(markdownWebInlineScriptTag(fileName: "markdown-content.js"))
+      \(markdownWebInlineScriptTag(fileName: "markdown-renderer.js"))
     </head>
     <body><div id="md-root"></div></body>
     </html>
@@ -4758,6 +4767,30 @@ nonisolated func markdownWebAssetURL(fileName: String) -> URL? {
 nonisolated func markdownWebScriptTag(fileName: String) -> String {
     guard let url = markdownWebAssetURL(fileName: fileName) else { return "" }
     return "<script src=\"\(url.absoluteString)\"></script>"
+}
+
+@MainActor
+func markdownWebLinkPolicy(_ action: WKNavigationAction, in webView: WKWebView) -> WKNavigationActionPolicy {
+    guard action.navigationType == .linkActivated, let url = action.request.url else { return .allow }
+    if url.fragment != nil,
+       url.path == webView.url?.path, url.host == webView.url?.host, url.scheme == webView.url?.scheme {
+        return .allow
+    }
+    if let scheme = url.scheme?.lowercased(), ["http", "https", "mailto", "tel"].contains(scheme) {
+        #if os(macOS)
+        NSWorkspace.shared.open(url)
+        #else
+        UIApplication.shared.open(url)
+        #endif
+    }
+    return .cancel
+}
+
+nonisolated func markdownWebInlineScriptTag(fileName: String) -> String {
+    guard let url = markdownWebAssetURL(fileName: fileName),
+          let source = try? String(contentsOf: url, encoding: .utf8) else { return "" }
+    let escaped = source.replacingOccurrences(of: "</script", with: #"<\/script"#, options: .caseInsensitive)
+    return "<script>\n\(escaped)\n</script>"
 }
 
 // MARK: - Web公式样式标签 - v1 - 读取KaTeX样式并修正字体目录映射后内联注入

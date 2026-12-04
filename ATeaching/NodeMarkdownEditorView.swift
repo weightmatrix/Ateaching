@@ -76,6 +76,7 @@ struct NodeMarkdownEditorView: View {
     @State private var diskLoadSucceeded = false
     @State private var statusMessage = ""
     @State private var rowsSnapshot = ""
+    @State private var showsHTMLPreview = false
     @State private var isLargeFileMode = false
     @State private var loadedFileSizeBytes: Int64 = 0
     @State private var saveState: MarkdownSaveState = .clean
@@ -214,6 +215,15 @@ struct NodeMarkdownEditorView: View {
                 styleButton
                 tocButton
                 if !isReadOnlyRendered {
+                    Button {
+                        commitPendingDraftBeforeSyncIfNeeded()
+                        rowsSnapshot = NodeMarkdownHTMLBuilder.buildRows(document: document, style: settingsCenter.documentStyle)
+                        showsHTMLPreview = true
+                    } label: {
+                        Label("HTML 预览", systemImage: "eye")
+                    }
+                    .appGlassControlChrome(.prominent)
+                    .help("HTML 预览")
                     exportMenu
                     saveButton
                 }
@@ -374,6 +384,20 @@ struct NodeMarkdownEditorView: View {
             Text("当前格式：\(pendingExportFormat.rawValue)")
         }
         .preferredColorScheme(preferredColorScheme)
+        .sheet(isPresented: $showsHTMLPreview) {
+            NavigationStack {
+                readOnlyRenderSurface
+                    .navigationTitle("HTML 预览")
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("关闭") { showsHTMLPreview = false }
+                        }
+                    }
+            }
+            #if os(macOS)
+            .frame(minWidth: 640, minHeight: 500)
+            #endif
+        }
         .sheet(isPresented: $showSettingsSheet) {
             NodeMarkdownSettingsSheet(
                 documentStyle: Binding(
@@ -718,16 +742,11 @@ struct NodeMarkdownEditorView: View {
     }
 
     private var readOnlyRenderSurface: some View {
-        #if os(iOS)
         NodeMarkdownReadOnlyRenderView(
             rowsHTML: rowsSnapshot,
             baseURL: fileURL.deletingLastPathComponent()
         )
         .ignoresSafeArea(edges: .bottom)
-        #else
-        NodeMarkdownReadOnlyRenderView(rowsHTML: rowsSnapshot)
-            .ignoresSafeArea(edges: .bottom)
-        #endif
     }
 
     private var textKit2EditorSurface: some View {
@@ -5208,11 +5227,7 @@ nonisolated private enum NodeMarkdownWebAssets {
     }
 
     static func inlineScriptTag(fileName: String) -> String {
-        guard let url = markdownWebAssetURL(fileName: fileName),
-              let source = try? String(contentsOf: url, encoding: .utf8) else {
-            return scriptTag(fileName: fileName)
-        }
-        return "<script>\n\(source)\n</script>"
+        markdownWebInlineScriptTag(fileName: fileName)
     }
 
     static func katexStyleTag() -> String {
@@ -5273,12 +5288,15 @@ nonisolated enum NodeMarkdownHTMLBuilder {
         let katexScriptTag = inlineAssets
             ? NodeMarkdownWebAssets.inlineScriptTag(fileName: "katex.min.js")
             : NodeMarkdownWebAssets.scriptTag(fileName: "katex.min.js")
-        let autoRenderScriptTag = inlineAssets
-            ? NodeMarkdownWebAssets.inlineScriptTag(fileName: "auto-render.min.js")
-            : NodeMarkdownWebAssets.scriptTag(fileName: "auto-render.min.js")
+        let chemistryScriptTag = inlineAssets
+            ? NodeMarkdownWebAssets.inlineScriptTag(fileName: "mhchem.min.js")
+            : NodeMarkdownWebAssets.scriptTag(fileName: "mhchem.min.js")
         let markedScriptTag = inlineAssets
             ? NodeMarkdownWebAssets.inlineScriptTag(fileName: "marked.min.js")
             : NodeMarkdownWebAssets.scriptTag(fileName: "marked.min.js")
+        let contentScriptTag = inlineAssets
+            ? NodeMarkdownWebAssets.inlineScriptTag(fileName: "markdown-content.js")
+            : NodeMarkdownWebAssets.scriptTag(fileName: "markdown-content.js")
         return """
         <!doctype html>
         <html>
@@ -5373,6 +5391,8 @@ nonisolated enum NodeMarkdownHTMLBuilder {
             padding: 0 0.2em;
             color: inherit;
         }
+        .text > :first-child { margin-top: 0; }
+        .text > :last-child { margin-bottom: 0; }
         .text .katex {
             vertical-align: middle;
         }
@@ -5390,8 +5410,9 @@ nonisolated enum NodeMarkdownHTMLBuilder {
         }
         </style>
         \(katexScriptTag)
-        \(autoRenderScriptTag)
+        \(chemistryScriptTag)
         \(markedScriptTag)
+        \(contentScriptTag)
         <script>
         window.__activeSearchIndex = null;
         window.__editingRowIndex = null;
@@ -5611,11 +5632,6 @@ nonisolated enum NodeMarkdownHTMLBuilder {
                 .replace(/"/g, '&quot;')
                 .replace(/'/g, '&#39;');
         };
-        window.__decodeEntities = function(value) {
-            const textarea = document.createElement('textarea');
-            textarea.innerHTML = String(value || '');
-            return textarea.value;
-        };
         window.__sanitizeRenderedSource = function(value) {
             return String(value || '').split(String.fromCharCode(0xFFFC)).join('');
         };
@@ -5623,26 +5639,14 @@ nonisolated enum NodeMarkdownHTMLBuilder {
         window.__renderMarkdownInRows = function(root) {
             if (!root) { return; }
             root.querySelectorAll('.text').forEach(function(textElement) {
-                const source = window.__sanitizeRenderedSource(window.__decodeEntities(textElement.getAttribute('data-markdown') || ''));
+                const source = window.__sanitizeRenderedSource(textElement.getAttribute('data-markdown') || '');
                 const fallback = window.__escapeHTML(source);
                 if (!source) {
                     textElement.innerHTML = '';
                     return;
                 }
                 try {
-                    if (window.marked && typeof window.marked.parseInline === 'function') {
-                        textElement.innerHTML = window.marked.parseInline(source, { gfm: true, breaks: true });
-                    } else if (window.marked && typeof window.marked.parse === 'function') {
-                        textElement.innerHTML = window.marked.parse(source, { gfm: true, breaks: true });
-                    } else if (typeof window.marked === 'function') {
-                        if (typeof window.marked.parse === 'function') {
-                            textElement.innerHTML = window.marked.parse(source, { gfm: true, breaks: true });
-                        } else {
-                            textElement.innerHTML = window.marked(source);
-                        }
-                    } else {
-                        textElement.innerHTML = fallback;
-                    }
+                    textElement.innerHTML = window.markdownContent.parse(source, false);
                 } catch (_) {
                     textElement.innerHTML = fallback;
                 }
@@ -5680,24 +5684,11 @@ nonisolated enum NodeMarkdownHTMLBuilder {
                 img.style.display = img.style.display || 'inline-block';
             });
         };
-        window.__renderMathInRows = function(root) {
-            if (!root || typeof window.renderMathInElement !== 'function') { return; }
-            window.renderMathInElement(root, {
-                delimiters: [
-                    { left: '$$', right: '$$', display: true },
-                    { left: '\\\\[', right: '\\\\]', display: true },
-                    { left: '$', right: '$', display: false },
-                    { left: '\\\\(', right: '\\\\)', display: false }
-                ],
-                throwOnError: false
-            });
-        };
         window.__postProcessRows = function() {
             const root = document.getElementById('rows');
             if (!root) { return; }
             window.__renderMarkdownInRows(root);
             window.__normalizeImagesInRows(root);
-            window.__renderMathInRows(root);
             window.__queueRowLayout();
         };
         window.__postProcessRowAtIndex = function(index) {
@@ -5707,7 +5698,6 @@ nonisolated enum NodeMarkdownHTMLBuilder {
             if (!row) { return; }
             window.__renderMarkdownInRows(row);
             window.__normalizeImagesInRows(row);
-            window.__renderMathInRows(row);
             window.__queueRowLayout({ partial: true, targetIndex: index });
         };
         window.__setActiveSearch = function(index) {
@@ -6036,47 +6026,64 @@ extension View {
     }
 }
 
-#if os(iOS)
-private struct NodeMarkdownReadOnlyRenderView: UIViewRepresentable {
+private struct NodeMarkdownReadOnlyRenderView {
     let rowsHTML: String
     let baseURL: URL
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator()
-    }
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeUIView(context: Context) -> WKWebView {
-        let configuration = WKWebViewConfiguration()
-        let webView = WKWebView(frame: .zero, configuration: configuration)
+    func makeWebView(coordinator: Coordinator) -> WKWebView {
+        let webView = WKWebView(frame: .zero)
+        webView.navigationDelegate = coordinator
+        #if os(macOS)
+        webView.setValue(false, forKey: "drawsBackground")
+        #else
         webView.isOpaque = false
         webView.backgroundColor = .clear
         webView.scrollView.backgroundColor = .clear
-        webView.scrollView.keyboardDismissMode = .onDrag
+        #endif
         return webView
     }
 
-    func updateUIView(_ webView: WKWebView, context: Context) {
-        let html = NodeMarkdownHTMLBuilder.documentHTML(initialRowsHTML: rowsHTML)
-        guard context.coordinator.loadedHTML != html else { return }
-        context.coordinator.loadedHTML = html
-        webView.loadHTMLString(html, baseURL: baseURL)
+    func updateWebView(_ webView: WKWebView, coordinator: Coordinator) {
+        guard coordinator.loadedRows != rowsHTML || coordinator.loadedBaseURL != baseURL else { return }
+        coordinator.loadedRows = rowsHTML
+        coordinator.loadedBaseURL = baseURL
+        webView.loadHTMLString(NodeMarkdownHTMLBuilder.documentHTML(initialRowsHTML: rowsHTML, inlineAssets: true), baseURL: baseURL)
     }
 
-    final class Coordinator {
-        var loadedHTML = ""
+    final class Coordinator: NSObject, WKNavigationDelegate {
+        var loadedRows: String?
+        var loadedBaseURL: URL?
+
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor action: WKNavigationAction,
+            decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+        ) {
+            decisionHandler(markdownWebLinkPolicy(action, in: webView))
+        }
+    }
+}
+
+#if os(macOS)
+extension NodeMarkdownReadOnlyRenderView: NSViewRepresentable {
+    func makeNSView(context: Context) -> WKWebView {
+        makeWebView(coordinator: context.coordinator)
+    }
+
+    func updateNSView(_ webView: WKWebView, context: Context) {
+        updateWebView(webView, coordinator: context.coordinator)
     }
 }
 #else
-private struct NodeMarkdownReadOnlyRenderView: View {
-    let rowsHTML: String
+extension NodeMarkdownReadOnlyRenderView: UIViewRepresentable {
+    func makeUIView(context: Context) -> WKWebView {
+        makeWebView(coordinator: context.coordinator)
+    }
 
-    var body: some View {
-        ScrollView {
-            Text(rowsHTML)
-                .font(.system(.caption, design: .monospaced))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(12)
-        }
+    func updateUIView(_ webView: WKWebView, context: Context) {
+        updateWebView(webView, coordinator: context.coordinator)
     }
 }
 #endif
@@ -6161,19 +6168,17 @@ private struct NodeMarkdownFormulaPreviewView: NSViewRepresentable {
         </head>
         <body style="margin:8px;background:transparent;font-family:-apple-system;">
         <div id="formula"></div>
-        \(NodeMarkdownWebAssets.scriptTag(fileName: "katex.min.js"))
-        \(NodeMarkdownWebAssets.scriptTag(fileName: "auto-render.min.js"))
-        \(NodeMarkdownWebAssets.scriptTag(fileName: "marked.min.js"))
+        \(NodeMarkdownWebAssets.inlineScriptTag(fileName: "katex.min.js"))
+        \(NodeMarkdownWebAssets.inlineScriptTag(fileName: "mhchem.min.js"))
+        \(NodeMarkdownWebAssets.inlineScriptTag(fileName: "marked.min.js"))
+        \(NodeMarkdownWebAssets.inlineScriptTag(fileName: "markdown-content.js"))
         <script>
         const source = '\(escaped)';
         const root = document.getElementById('formula');
         if (window.marked && root) {
-            root.innerHTML = marked.parse(source);
+            root.innerHTML = window.markdownContent.parse(source, false);
         } else if (root) {
             root.textContent = source;
-        }
-        if (window.renderMathInElement) {
-            renderMathInElement(root, {throwOnError:false});
         }
         </script>
         </body>

@@ -32,6 +32,8 @@ extension NodeMarkdownTextKit2TextView {
         usesScreenMinimumFontSize: Bool = true
     ) -> [NSRange] {
         var protectedRanges: [NSRange] = []
+        let codeRanges = NodeMarkdownFormulaLatexNormalizer.inlineCode
+            .matches(in: source as String, range: contentRange).map(\.range)
 
         func applyFormulaPattern(
             _ pattern: String,
@@ -39,7 +41,7 @@ extension NodeMarkdownTextKit2TextView {
             fontSize: CGFloat
         ) {
             applyInlinePattern(pattern, source: source, contentRange: contentRange) { fullRange, innerRange in
-                guard !overlapsAny(fullRange, protectedRanges) else { return }
+                guard !overlapsAny(fullRange, protectedRanges), !overlapsAny(fullRange, codeRanges) else { return }
                 let latex = source.substring(with: innerRange)
                 let sourceToken = source.substring(with: fullRange)
                 guard let (image, metrics) = renderedFormula(
@@ -78,10 +80,11 @@ extension NodeMarkdownTextKit2TextView {
 
         let formulaFontSize = baseFont.pointSize
         let displayFormulaSize = baseFont.pointSize * 1.2
-        applyFormulaPattern(#"\$\$([^$\n]+)\$\$"#, mode: .display, fontSize: displayFormulaSize)
-        applyFormulaPattern(#"(?<!\$)\$([^$\n]+)\$(?!\$)"#, mode: .text, fontSize: formulaFontSize)
-        applyFormulaPattern(#"\\\(([^)\n]+)\\\)"#, mode: .text, fontSize: formulaFontSize)
-        applyFormulaPattern(#"\\\[([^\]\n]+)\\\]"#, mode: .display, fontSize: displayFormulaSize)
+        applyFormulaPattern(NodeMarkdownFormulaLatexNormalizer.displayDollar, mode: .display, fontSize: displayFormulaSize)
+        applyFormulaPattern(NodeMarkdownFormulaLatexNormalizer.inlineDollar, mode: .text, fontSize: formulaFontSize)
+        applyFormulaPattern(NodeMarkdownFormulaLatexNormalizer.inlineParentheses, mode: .text, fontSize: formulaFontSize)
+        applyFormulaPattern(NodeMarkdownFormulaLatexNormalizer.displayBrackets, mode: .display, fontSize: displayFormulaSize)
+        applyFormulaPattern(NodeMarkdownFormulaLatexNormalizer.bareCommand, mode: .text, fontSize: formulaFontSize)
 
         return protectedRanges
     }

@@ -1765,90 +1765,34 @@ private struct NodeMarkdownTextKitRepresentable: NSViewRepresentable {
                 )
             }
 
-            applyLineRegex(#"\$\$([^$\n]+)\$\$"#) { fullRange, innerRange in
-                if renderMode {
-                    let formulaText = source.substring(with: innerRange)
-                    let fontSize = max(baseFont.pointSize * 1.2, 18)
-                    let renderedHeight = recordFormulaRender(
-                        fullRange: fullRange,
-                        innerRange: innerRange,
-                        latex: formulaText,
-                        mode: .display,
-                        isBlock: true,
-                        fontSize: fontSize
-                    )
-                    if let renderedHeight {
+            if renderMode {
+                let codeRanges = NodeMarkdownFormulaLatexNormalizer.inlineCode
+                    .matches(in: lineText, range: lineContentRange)
+                    .map { NSRange(location: lineRange.location + $0.range.location, length: $0.range.length) }
+                let formulaPatterns: [(String, NodeMarkdownFormulaRenderMode)] = [
+                    (NodeMarkdownFormulaLatexNormalizer.displayDollar, .display),
+                    (NodeMarkdownFormulaLatexNormalizer.displayBrackets, .display),
+                    (NodeMarkdownFormulaLatexNormalizer.inlineDollar, .text),
+                    (NodeMarkdownFormulaLatexNormalizer.inlineParentheses, .text),
+                    (NodeMarkdownFormulaLatexNormalizer.bareCommand, .text)
+                ]
+                for (pattern, mode) in formulaPatterns {
+                    applyLineRegex(pattern) { fullRange, innerRange in
+                        guard !overlapsFormula(fullRange),
+                              !codeRanges.contains(where: { NSIntersectionRange($0, fullRange).length > 0 }) else { return }
+                        let isBlock = mode == .display
+                        let fontSize = isBlock ? max(baseFont.pointSize * 1.2, 18) : max(baseFont.pointSize, 14)
+                        guard let renderedHeight = recordFormulaRender(
+                            fullRange: fullRange,
+                            innerRange: innerRange,
+                            latex: source.substring(with: innerRange),
+                            mode: mode,
+                            isBlock: isBlock,
+                            fontSize: fontSize
+                        ) else { return }
                         formulaFullRanges.append(fullRange)
                         requiredInlineLineHeight = max(requiredInlineLineHeight, renderedHeight)
-                        requiredFormulaHeight = max(requiredFormulaHeight, renderedHeight)
-                    } else {
-                        return
-                    }
-                }
-            }
-
-            applyLineRegex(#"(?<!\$)\$([^$\n]+)\$(?!\$)"#) { fullRange, innerRange in
-                if renderMode {
-                    let formulaText = source.substring(with: innerRange)
-                    let fontSize = max(baseFont.pointSize, 14)
-                    let renderedHeight = recordFormulaRender(
-                        fullRange: fullRange,
-                        innerRange: innerRange,
-                        latex: formulaText,
-                        mode: .text,
-                        isBlock: false,
-                        fontSize: fontSize
-                    )
-                    if let renderedHeight {
-                        formulaFullRanges.append(fullRange)
-                        requiredInlineLineHeight = max(requiredInlineLineHeight, renderedHeight)
-                        requiredFormulaHeight = max(requiredFormulaHeight, renderedHeight)
-                    } else {
-                        return
-                    }
-                }
-            }
-
-            applyLineRegex(#"\\\(([^)\n]+)\\\)"#) { fullRange, innerRange in
-                if renderMode {
-                    let formulaText = source.substring(with: innerRange)
-                    let fontSize = max(baseFont.pointSize, 14)
-                    let renderedHeight = recordFormulaRender(
-                        fullRange: fullRange,
-                        innerRange: innerRange,
-                        latex: formulaText,
-                        mode: .text,
-                        isBlock: false,
-                        fontSize: fontSize
-                    )
-                    if let renderedHeight {
-                        formulaFullRanges.append(fullRange)
-                        requiredInlineLineHeight = max(requiredInlineLineHeight, renderedHeight)
-                        requiredFormulaHeight = max(requiredFormulaHeight, renderedHeight)
-                    } else {
-                        return
-                    }
-                }
-            }
-
-            applyLineRegex(#"\\\[([^\]\n]+)\\\]"#) { fullRange, innerRange in
-                if renderMode {
-                    let formulaText = source.substring(with: innerRange)
-                    let fontSize = max(baseFont.pointSize * 1.2, 18)
-                    let renderedHeight = recordFormulaRender(
-                        fullRange: fullRange,
-                        innerRange: innerRange,
-                        latex: formulaText,
-                        mode: .display,
-                        isBlock: true,
-                        fontSize: fontSize
-                    )
-                    if let renderedHeight {
-                        formulaFullRanges.append(fullRange)
-                        requiredInlineLineHeight = max(requiredInlineLineHeight, renderedHeight)
-                        requiredFormulaHeight = max(requiredFormulaHeight, renderedHeight)
-                    } else {
-                        return
+                        if isBlock { requiredFormulaHeight = max(requiredFormulaHeight, renderedHeight) }
                     }
                 }
             }
@@ -1904,16 +1848,6 @@ private struct NodeMarkdownTextKitRepresentable: NSViewRepresentable {
                 )
             }
 
-            applyLineRegex(#"<(?:strong|b)>([^<\n]+)</(?:strong|b)>"#) { fullRange, innerRange in
-                if overlapsFormula(fullRange) { return }
-                applyInlineDelimiterStyle(fullRange: fullRange, innerRange: innerRange)
-                storage.addAttributes(
-                    [
-                        .font: NSFontManager.shared.convert(baseFont, toHaveTrait: .boldFontMask)
-                    ],
-                    range: innerRange
-                )
-            }
 
             applyLineRegex(#"(?<!\*)\*([^*\n]+)\*(?!\*)|(?<!_)_([^_\n]+)_(?!_)"#) { fullRange, innerRange in
                 if overlapsFormula(fullRange) { return }
@@ -1926,16 +1860,6 @@ private struct NodeMarkdownTextKitRepresentable: NSViewRepresentable {
                 )
             }
 
-            applyLineRegex(#"<(?:em|i)>([^<\n]+)</(?:em|i)>"#) { fullRange, innerRange in
-                if overlapsFormula(fullRange) { return }
-                applyInlineDelimiterStyle(fullRange: fullRange, innerRange: innerRange)
-                storage.addAttributes(
-                    [
-                        .font: NSFontManager.shared.convert(baseFont, toHaveTrait: .italicFontMask)
-                    ],
-                    range: innerRange
-                )
-            }
 
             applyLineRegex(#"~~([^~\n]+)~~"#) { fullRange, innerRange in
                 if overlapsFormula(fullRange) { return }
@@ -1948,16 +1872,6 @@ private struct NodeMarkdownTextKitRepresentable: NSViewRepresentable {
                 )
             }
 
-            applyLineRegex(#"<(?:s|del)>([^<\n]+)</(?:s|del)>"#) { fullRange, innerRange in
-                if overlapsFormula(fullRange) { return }
-                applyInlineDelimiterStyle(fullRange: fullRange, innerRange: innerRange)
-                storage.addAttributes(
-                    [
-                        .strikethroughStyle: NSUnderlineStyle.single.rawValue
-                    ],
-                    range: innerRange
-                )
-            }
 
             applyLineRegex(#"==([^=\n]+)=="#) { fullRange, innerRange in
                 applyInlineDelimiterStyle(fullRange: fullRange, innerRange: innerRange)
@@ -1969,27 +1883,15 @@ private struct NodeMarkdownTextKitRepresentable: NSViewRepresentable {
                 )
             }
 
-            applyLineRegex(#"<mark>([^<\n]+)</mark>"#) { fullRange, innerRange in
-                applyInlineDelimiterStyle(fullRange: fullRange, innerRange: innerRange)
-                storage.addAttributes(
-                    [
-                        nodeMarkdownHighlightBackgroundColorKey: highlightColor
-                    ],
-                    range: innerRange
-                )
-            }
 
-            applyLineRegex(#"<u>([^<\n]+)</u>"#) { fullRange, innerRange in
-                if overlapsFormula(fullRange) { return }
-                applyInlineDelimiterStyle(fullRange: fullRange, innerRange: innerRange)
-                storage.addAttributes(
-                    [
-                        .underlineStyle: NSUnderlineStyle.single.rawValue,
-                        .underlineColor: NSColor.systemBlue
-                    ],
-                    range: innerRange
-                )
-            }
+
+            NodeMarkdownTextKit2TextView.applyNativeHTMLStyles(
+                to: storage, source: source,
+                contentRange: NSRange(location: lineRange.location + lineContentRange.location, length: lineContentRange.length),
+                baseFont: baseFont, textColor: textColor,
+                protectedRanges: formulaFullRanges + imageFullRanges,
+                rendered: renderMode, usesSourceTokenProjection: false
+            )
 
             applyLineRegex(#"\[([^\]\n]+)\]\(([^\)\n]+)\)"#) { fullRange, innerRange in
                 if overlapsFormula(fullRange) || overlapsImage(fullRange) { return }

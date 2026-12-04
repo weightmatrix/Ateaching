@@ -322,7 +322,8 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 parent.onScroll(line)
             }
             if kind == "link", let text = data["url"] as? String, let url = URL(string: text),
-               let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme), url.host != nil {
+               let scheme = url.scheme?.lowercased(),
+               (["http", "https"].contains(scheme) && url.host != nil) || ["mailto", "tel"].contains(scheme) {
                 #if os(macOS)
                 NSWorkspace.shared.open(url)
                 #else

@@ -156,6 +156,14 @@ final class NodeMarkdownTextKit2TextView: NSTextView {
             nodeTextLayoutManager.ensureLayout(for: containerRect)
         }
         let clickPoint = convert(event.locationInWindow, from: nil)
+        if event.modifierFlags.contains(.command) {
+            let index = characterIndexForInsertion(at: clickPoint)
+            if index < nodeTextStorage.length,
+               let link = nodeTextStorage.attribute(.link, at: index, effectiveRange: nil) as? URL {
+                NSWorkspace.shared.open(link)
+                return
+            }
+        }
         // Claim the Node before NSTextView starts its mouse tracking. Entering the
         // field editor can publish SwiftUI state synchronously; without an active
         // Node that update is allowed to reload table rows and cancels this click.

@@ -6,8 +6,12 @@ import {GFM} from "@lezer/markdown"
 import {basicSetup} from "codemirror"
 import katex from "katex"
 import "katex/dist/katex.min.css"
+import "katex/contrib/mhchem"
+import "../../ATeaching/MarkdownAssets/markdown-content.js"
 import "./editor.css"
 import {installScrollThumb} from "./scroll-thumb.js"
+
+const {fragment, mathAt, renderMathText} = window.markdownContent
 
 let removeScrollThumb
 import {hierarchyTab} from "./hierarchy.js"
@@ -20,12 +24,9 @@ const formula = {
     before: "Escape",
     parse(cx, next, pos) {
       if (next !== 36 && next !== 92) return -1
-      const char = String.fromCharCode(next)
       const rest = cx.slice(pos, Math.min(cx.end, pos + 8192))
-      const match = char === "$"
-        ? /^(\$\$?)(?!\s|\$)((?:\\.|[^$\n])+?)\1(?!\$)/.exec(rest)
-        : char === "\\" ? /^(?:\\\((.+?)\\\)|\\\[(.+?)\\\])/.exec(rest) : null
-      return match ? cx.addElement(cx.elt("InlineFormula", pos, pos + match[0].length)) : -1
+      const token = mathAt(rest)
+      return token ? cx.addElement(cx.elt("InlineFormula", pos, pos + token.raw.length)) : -1
     }
   }],
   parseBlock: [{
@@ -33,8 +34,9 @@ const formula = {
     before: "FencedCode",
     parse(cx, line) {
       const open = line.text.slice(line.pos).trim()
-      if (open !== "$$" && open !== "\\[") return false
-      const close = open === "$$" ? "$$" : "\\]"
+      const environment = /^\\begin\{(equation\*?|align\*?|alignat\*?|gather\*?|CD)\}$/.exec(open)
+      if (open !== "$$" && open !== "\\[" && !environment) return false
+      const close = environment ? "\\end{" + environment[1] + "}" : open === "$$" ? "$$" : "\\]"
       const from = cx.lineStart + line.pos
       let to = from + open.length
       while (cx.nextLine()) {
@@ -50,6 +52,17 @@ const formula = {
   }]
 }
 
+function matchingHTMLTagEnd(source, name) {
+  const tags = new RegExp(String.raw`</?${name}(?=[\s/>])(?:"[^"]*"|'[^']*'|[^'"<>])*>`, "gi")
+  let depth = 0
+  for (const tag of source.matchAll(tags)) {
+    if (tag[0].startsWith("</")) depth--
+    else if (!tag[0].endsWith("/>")) depth++
+    if (depth === 0) return tag.index + tag[0].length
+  }
+  return 0
+}
+
 const htmlStyles = {
   u: "Underline", ins: "Underline", mark: "Highlight", b: "InlineHTMLStrong", strong: "InlineHTMLStrong",
   stong: "InlineHTMLStrong", i: "InlineHTMLEmphasis", em: "InlineHTMLEmphasis", code: "InlineHTMLCode",
@@ -58,7 +71,7 @@ const htmlStyles = {
 }
 const pairedTag = new RegExp("^<(" + Object.keys(htmlStyles).join("|") + ")>(.+?)</\\1>", "i")
 const teachingInline = {
-  defineNodes: ["Highlight", "Underline", "InlineHTMLStrong", "InlineHTMLEmphasis", "InlineHTMLCode", "InlineHTMLStrike", "WikiLink", "FootnoteReference", "TeachingMark", "TeachingImage", "TeachingBreak", "InlineSubscript", "InlineSuperscript", "InlineKeyboard", "InlineSmall"],
+  defineNodes: ["Highlight", "Underline", "InlineHTMLStrong", "InlineHTMLEmphasis", "InlineHTMLCode", "InlineHTMLStrike", "WikiLink", "FootnoteReference", "TeachingMark", "TeachingImage", "TeachingBreak", "TeachingHTML", "InlineSubscript", "InlineSuperscript", "InlineKeyboard", "InlineSmall"],
   parseInline: [{
     name: "TeachingInline",
     before: "HTMLTag",
@@ -66,7 +79,7 @@ const teachingInline = {
       if (next !== 60 && next !== 61 && next !== 91) return -1
       const rest = cx.slice(pos, Math.min(cx.end, pos + 4096))
       if (next === 60) {
-        const lineBreak = /^<br\s*\/?>/i.exec(rest)
+        const lineBreak = /^<br(?:\s+[^<>]*)?\s*\/?>/i.exec(rest)
         if (lineBreak) return cx.addElement(cx.elt("TeachingBreak", pos, pos + lineBreak[0].length))
         const html = pairedTag.exec(rest)
         if (html) {
@@ -82,6 +95,15 @@ const teachingInline = {
         }
         const image = /^<img\b[^<>]+>/i.exec(rest)
         if (image) return cx.addElement(cx.elt("TeachingImage", pos, pos + image[0].length))
+        const tag = /^<([a-z][a-z0-9-]*)(?:\s+(?:"[^"]*"|'[^']*'|[^"'<>])*)?\s*\/?>/i.exec(rest)
+        if (tag) {
+          const name = tag[1].toLowerCase()
+          const voidTag = /^(area|col|hr|input|source|track|wbr)$/.test(name)
+          const end = voidTag ? tag[0].length : matchingHTMLTagEnd(rest, name)
+          if (end) {
+            return cx.addElement(cx.elt("TeachingHTML", pos, pos + end))
+          }
+        }
       }
       const match = next === 61 ? /^(==)([^=\n]+)(==)/.exec(rest)
         : next === 91 ? /^(\[\[)([^\]\n]+)(\]\])/.exec(rest) ?? /^(\[\^)([^\]\n]+)(\])(?!:)/.exec(rest)
@@ -163,13 +185,14 @@ class FormulaWidget extends WidgetType {
     const dom = document.createElement("span")
     dom.className = this.isPreview ? "formula formula-active" : "formula"
     const source = this.source.trim()
-    const edge = source.startsWith("$$") || source.startsWith("\\") ? 2 : 1
+    const token = mathAt(source)
+    const latex = token?.latex ?? source.slice(2, -2).trim()
     if (source.length <= 8192) {
       try {
         let html = formulaCache.get(source)
         if (!html) {
-          html = katex.renderToString(source.slice(edge, -edge).trim(), {
-            displayMode: source.startsWith("$$") || source.startsWith("\\["),
+          html = katex.renderToString(latex, {
+            displayMode: token?.display ?? true,
             throwOnError: true, trust: false, maxExpand: 300, maxSize: 20
           })
           if (formulaCache.size >= 128) formulaCache.delete(formulaCache.keys().next().value)
@@ -266,33 +289,25 @@ class TaskWidget extends WidgetType {
   }
 }
 
-const safeHTMLTags = new Set(["p", "div", "span", "h1", "h2", "h3", "h4", "h5", "h6",
-  "blockquote", "pre", "code", "strong", "b", "em", "i", "u", "ins", "s", "strike", "del",
-  "sub", "sup", "small", "mark", "kbd", "br", "hr", "ul", "ol", "li", "table", "thead", "tbody", "tr", "td", "th"])
-
 class HTMLWidget extends WidgetType {
   constructor(source) { super(); this.source = source }
   eq(other) { return other.source === this.source }
   toDOM() {
-    const template = document.createElement("template")
-    template.innerHTML = this.source
     const preview = document.createElement("span")
     preview.className = "md-html-preview"
-    const copy = (parent, source, depth) => {
-      if (depth > 24) return false
-      for (const child of source.childNodes) {
-        if (child.nodeType === Node.TEXT_NODE) {
-          parent.append(document.createTextNode(child.textContent))
-          continue
-        }
-        if (child.nodeType !== Node.ELEMENT_NODE || !safeHTMLTags.has(child.localName)) return false
-        const element = document.createElement(child.localName)
-        if (!copy(element, child, depth + 1)) return false
-        parent.append(element)
-      }
-      return true
-    }
-    if (!copy(preview, template.content, 0)) preview.textContent = this.source
+    preview.append(fragment(this.source, {
+      imageURL: path => "ateaching-md-image://relative/?path=" + encodeURIComponent(path)
+    }))
+    renderMathText(preview, katex)
+    if (!preview.hasChildNodes()) preview.textContent = this.source
+    preview.addEventListener("click", event => {
+      const link = event.target.closest?.("a[href], area[href]")
+      if (!link) return
+      const url = link.getAttribute("href")
+      event.preventDefault()
+      if (/^(?:https?:\/\/|mailto:|tel:)/i.test(url)) send({kind: "link", epoch, url})
+      else if (url.startsWith("#")) document.getElementById(url.slice(1))?.scrollIntoView({block: "nearest"})
+    })
     return preview
   }
   ignoreEvent() { return false }
@@ -549,6 +564,10 @@ const preview = ViewPlugin.fromClass(class {
           result.push(hidden.range(from, to))
         }
         if (!editing(from, to) && from >= visible.from && to <= visible.to) {
+          if (name === "TeachingHTML") {
+            result.push(Decoration.replace({widget: new HTMLWidget(state.sliceDoc(from, to))}).range(from, to))
+            return false
+          }
           if (name === "TeachingBreak") {
             result.push(Decoration.replace({widget: new BreakWidget()}).range(from, to))
             return false
@@ -575,6 +594,10 @@ const preview = ViewPlugin.fromClass(class {
               return false
             }
           }
+          if (name === "TeachingImage") {
+            result.push(Decoration.replace({widget: new HTMLWidget(state.sliceDoc(from, to))}).range(from, to))
+            return false
+          }
           if (name === "TaskMarker") {
             result.push(Decoration.replace({widget: new TaskWidget(/x/i.test(state.sliceDoc(from, to)))}).range(from, to))
             return false
@@ -592,8 +615,7 @@ const preview = ViewPlugin.fromClass(class {
         }
         if (name === "HTMLBlock" && !editing(from, to) && to - from <= 8192) {
           const source = state.sliceDoc(from, to)
-          const root = /^<([a-z][a-z0-9]*)[\s/>]/i.exec(source)?.[1]?.toLowerCase()
-          if (safeHTMLTags.has(root)) {
+          if (/^\s*</.test(source)) {
             const first = state.doc.lineAt(from), last = state.doc.lineAt(Math.max(from, to - 1))
             for (let number = Math.max(first.number, state.doc.lineAt(visible.from).number);
                  number <= Math.min(last.number, state.doc.lineAt(visible.to).number); number++) {
@@ -631,7 +653,7 @@ const preview = ViewPlugin.fromClass(class {
         }
         if (name === "DisplayFormula") {
           const first = state.doc.lineAt(from), last = state.doc.lineAt(to)
-          if (!editing(from, to) && to - from <= 8192 && /(?:\$\$|\\\])\s*$/.test(state.sliceDoc(first.to, to))) {
+          if (!editing(from, to) && to - from <= 8192 && mathAt(state.sliceDoc(from, to).trim())) {
             for (let n = Math.max(first.number, state.doc.lineAt(visible.from).number);
                  n <= Math.min(last.number, state.doc.lineAt(visible.to).number); n++) {
               const line = state.doc.line(n)
@@ -713,7 +735,7 @@ const followLink = EditorView.domEventHandlers({
     const target = link.name === "URL" ? link : link.getChild("URL")
     if (!target) return false
     const url = view.state.sliceDoc(target.from, target.to).replace(/^<|>$/g, "")
-    if (!/^https?:\/\//i.test(url)) return false
+    if (!/^(?:https?:\/\/|mailto:|tel:)/i.test(url)) return false
     send({kind: "link", epoch, url})
     return true
   }

@@ -42,6 +42,7 @@
             for (var i = 0; i < values.length; i++) {
                 var token = values[i], tag;
                 if (token.type === 'strong' || token.type === 'em' || token.type === 'del' || token.type === 'link') {
+                    if (token.type === 'link' && !window.markdownContent.safeURL(token.href || '', 'link')) return false;
                     tag = token.type === 'link' ? ['<a href="' + escapeHTML(token.href || '').replace(/"/g,'&quot;') + '">','</a>']
                         : ['<' + token.type + '>','</' + token.type + '>'];
                     if (!walk(token.tokens || [], wrappers.concat([tag]))) return false;
@@ -258,7 +259,7 @@
                 var cacheKey = block.markdown;
                 var cachedHTML = fragmentCache.get(cacheKey);
                 node.innerHTML = cachedHTML || renderMarkdown(block.markdown);
-                if (!cachedHTML) { renderMath(node); rememberFragment(cacheKey, node.innerHTML); }
+                if (!cachedHTML) rememberFragment(cacheKey, node.innerHTML);
                 prepareRenderedBlock(node);
                 renderedCount++;
                 node.querySelectorAll('img').forEach(function (img) {
@@ -313,19 +314,6 @@
             });
             diagramJobs.add(job);
             job.finally(function () { diagramJobs.delete(job); });
-        });
-    }
-
-    function renderMath(root) {
-        if (typeof window.renderMathInElement !== 'function') return;
-        window.renderMathInElement(root, {
-            delimiters: [
-                { left: '$$', right: '$$', display: true },
-                { left: '\\[', right: '\\]', display: true },
-                { left: '$', right: '$', display: false },
-                { left: '\\(', right: '\\)', display: false }
-            ],
-            throwOnError: false
         });
     }
 
@@ -401,7 +389,7 @@
         // A marker-only line needs a space too. Fenced code above bypasses this rule.
         if (/^ {0,3}#{1,6}$/.test(markdown)) return '<p>' + escapeHTML(markdown) + '</p>';
         if (window.marked && typeof window.marked.parse === 'function') {
-            return window.marked.parse(markdown, {gfm: true, breaks: true});
+            return window.markdownContent.parse(markdown, false);
         }
         return renderBasicMarkdown(markdown);
     }
@@ -415,24 +403,7 @@
     }
 
     function renderInlineMarkdown(value) {
-        value = normalizeMarkdownSource(value);
-        if (window.marked && typeof window.marked.parseInline === 'function') {
-            return normalizeRenderedHTML(window.marked.parseInline(value, {
-                gfm: true,
-                breaks: true,
-                pedantic: false,
-                smartypants: false
-            }));
-        }
-        return renderBasicMarkdown(value);
-    }
-
-    function normalizeRenderedHTML(value) {
-        return String(value)
-            .replace(/(?:&lt;|<)(?:strong|stong|b)(?:&gt;|>)([\s\S]*?)(?:&lt;|<)\/(?:strong|stong|b)(?:&gt;|>)/gi, '<strong>$1</strong>')
-            .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
-            .replace(/__([^_\n]+)__/g, '<strong>$1</strong>')
-            .replace(/&lt;br\s*\/?&gt;/gi, '<br>');
+        return window.markdownContent.parse(value, true, true);
     }
 
     function renderBasicMarkdown(value) {
@@ -453,7 +424,7 @@
                 return line;
             }
             if (inFence) return line;
-            if (line.indexOf('#') === 0) return line;
+            if (/^\s*(?:#|<|\$\$|\\\[)/.test(line)) return line;
             var match = /^( *)(.*?\d+)\. +(.*)$/.exec(line);
             if (!match || /^\d{1,9}$/.test(match[2])) return line;
             var indent = match[1].length;

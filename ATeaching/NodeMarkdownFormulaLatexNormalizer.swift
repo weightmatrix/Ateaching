@@ -1,8 +1,20 @@
 import Foundation
 
 enum NodeMarkdownFormulaLatexNormalizer {
+    static let inlineDollar = #"(?<![\\$])\$((?:\\.|[^$\\\n])+)\$(?!\$)"#
+    static let displayDollar = #"(?<![\\$])\$\$((?:\\.|[^$\\\n])+)\$\$(?!\$)"#
+    static let inlineParentheses = #"(?<!\\)\\\(((?:[^\\\n]|\\(?!\)))+?)\\\)"#
+    static let displayBrackets = #"(?<!\\)\\\[((?:[^\\\n]|\\(?!\]))+?)\\\]"#
+    static let bareCommand = #"(?<!\\)(\\(?:mathrm|mathbf|mathit|mathsf|mathtt|mathcal|mathbb|mathfrak|mathscr|boldsymbol|bm|text|operatorname\*?)\s*\{(?:\\.|[^{}\\\n]|\{(?:\\.|[^{}\\\n]|\{[^{}\n]*\})*\})*\})"#
+    static let inlineCode = try! NSRegularExpression(
+        pattern: #"`([^`\n]+)`|<code(?:\s+[^<>]*)?>[^\n]*?</code\s*>"#,
+        options: [.caseInsensitive]
+    )
+
     static func normalize(_ latex: String) -> String {
         let punctuationNormalized = latex
+            .replacingOccurrences(of: #"\\mathscr(?=\s*\{)"#, with: #"\\mathcal"#, options: .regularExpression)
+            .replacingOccurrences(of: #"\\textnormal(?=\s*\{)"#, with: #"\\text"#, options: .regularExpression)
             .replacingOccurrences(of: "，", with: ",")
             .replacingOccurrences(of: "。", with: ".")
             .replacingOccurrences(of: "；", with: ";")
