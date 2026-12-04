@@ -1,58 +1,6 @@
 import Security
 import SwiftUI
 
-struct TeachingScheduleConnectionView: View {
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var state: String?
-    @State private var status = ""
-    @State private var showsWebsite = false
-
-    var body: some View {
-        AppSettingsPage(title: "排课联动", subtitle: "登录排课网站的教师账号后自动联动") {
-            AppSettingsCard(title: "账号联动", systemImage: "link") {
-                if state == "connected" {
-                    Label("联动成功", systemImage: "link")
-                }
-                Button(state == "connected" ? "打开排课网站" : "登录排课网站") {
-                    showsWebsite = true
-                }
-                .appGlassButtonStyle(.prominent)
-                AppSettingsStatusMessage(message: status)
-            }
-        }
-        .sheet(isPresented: $showsWebsite) {
-            MarkdownPopupPanel(title: "排课网站") {
-                TeachingScheduleWebView(blendsWithWindow: false)
-            } actions: {
-                Button("关闭") { showsWebsite = false }.appGlassButtonStyle()
-            }
-            .singleListAdaptivePresentation()
-        }
-        .task(id: scenePhase) {
-            if scenePhase == .active { await refresh() }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .teachingScheduleConnectionChanged)) { _ in
-            Task { await refresh() }
-        }
-    }
-
-    private func refresh() async {
-        guard let current = TeachingScheduleConnection.load() else {
-            state = nil
-            status = TeachingScheduleConnection.expectsWebsiteLink ? "等待排课网站完成联动" : ""
-            return
-        }
-        do {
-            let latest = try await current.status()
-            guard TeachingScheduleConnection.load()?.code == current.code else { return }
-            state = latest
-            status = latest == "connected" ? "" : "请在排课网站登录教师账号。"
-        } catch {
-            status = error.localizedDescription
-        }
-    }
-}
-
 struct TeachingScheduleConnection: Codable {
     let code: UUID
     let secret: String
@@ -88,10 +36,12 @@ struct TeachingScheduleConnection: Codable {
     struct Status: Decodable {
         let state: String
         let teacherID: UUID?
+        let websiteLogin: Bool?
 
         enum CodingKeys: String, CodingKey {
             case state
             case teacherID = "teacher_id"
+            case websiteLogin = "website_login"
         }
     }
 
@@ -105,7 +55,7 @@ struct TeachingScheduleConnection: Codable {
             return try JSONDecoder().decode(Status.self, from: data)
         } catch let error as NSError where error.domain == "ATeaching.Schedule" &&
             [403, 404, 410].contains(error.code) {
-            return Status(state: "disconnected", teacherID: nil)
+            return Status(state: "disconnected", teacherID: nil, websiteLogin: nil)
         }
     }
 
@@ -124,6 +74,7 @@ struct TeachingScheduleConnection: Codable {
     }
 
     static func load() -> Self? {
+        guard websiteTeacherID != nil else { return nil }
         var query = keychain
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne

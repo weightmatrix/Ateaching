@@ -21,7 +21,6 @@ struct ATeachingApp: App {
                 .task {
                     await ATeachingLaunchBootstrapper.bootstrapIfNeeded()
                 }
-                .onOpenURL(perform: handleTeachingURL)
         }
         #else
         Settings {
@@ -68,12 +67,6 @@ struct ATeachingApp: App {
         .handlesExternalEvents(matching: [])
         #endif
     }
-}
-
-@MainActor
-private func handleTeachingURL(_ url: URL) {
-    guard url.scheme == "zhiben-teaching", url.host == "sync-students" else { return }
-    NotificationCenter.default.post(name: .teachingScheduleConnectionChanged, object: nil)
 }
 
 private enum ATeachingWindowID {
@@ -211,9 +204,7 @@ private final class ATeachingMacApplicationDelegate: NSObject, NSApplicationDele
 
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls {
-            if !openMarkdown(url) {
-                handleTeachingURL(url)
-            }
+            _ = openMarkdown(url)
         }
     }
 

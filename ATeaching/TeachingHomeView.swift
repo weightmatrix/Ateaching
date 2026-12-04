@@ -184,7 +184,11 @@ struct TeachingHomeView: View {
             }
             .task(id: scenePhase) {
                 guard scenePhase == .active else { return }
-                await syncScheduleRoster()
+                while !Task.isCancelled {
+                    await syncScheduleRoster()
+                    do { try await Task.sleep(for: .seconds(15)) }
+                    catch { return }
+                }
             }
             .onChange(of: selectedPage) { previous, current in
                 if previous == .schedule && current == .teaching {

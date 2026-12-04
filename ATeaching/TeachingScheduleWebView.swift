@@ -125,7 +125,8 @@ private struct ScheduleWebSurface {
                     defer { if self.websiteTeacherID == teacher { self.handoff = nil } }
                     do {
                         let existing = TeachingScheduleConnection.load()
-                        if let existing, try await existing.statusDetails().teacherID == teacher {
+                        let existingStatus = try await existing?.statusDetails()
+                        if existingStatus?.teacherID == teacher, existingStatus?.websiteLogin == true {
                             try Task.checkCancellation()
                         } else {
                             let challenge = try await TeachingScheduleConnection.request()

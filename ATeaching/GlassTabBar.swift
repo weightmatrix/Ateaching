@@ -610,13 +610,13 @@ struct ProjectUsageSettingsView: View {
 
     var body: some View {
         AppSettingsPage(title: "项目设置", subtitle: "管理主界面项目的显示与使用方式") {
-            AppSettingsCard(title: "排课联动", systemImage: "link") {
+            AppSettingsCard(title: "排课显示", systemImage: "calendar") {
                 AppSettingsNavigationRow(
-                    title: "排课联动",
-                    subtitle: "管理教师授权和排课网站的今日显示",
-                    systemImage: "link"
+                    title: "排课显示",
+                    subtitle: "设置今日上课名单",
+                    systemImage: "calendar"
                 ) {
-                    TeachingScheduleProjectSettingsView()
+                    TeachingScheduleDisplaySettingsView()
                 }
             }
             AppSettingsCard(title: "教案", systemImage: "book.closed") {
@@ -652,21 +652,11 @@ struct ProjectUsageSettingsView: View {
     }
 }
 
-private struct TeachingScheduleProjectSettingsView: View {
+private struct TeachingScheduleDisplaySettingsView: View {
     @AppStorage("teaching.schedule.showToday") private var showsToday = true
 
     var body: some View {
-        AppSettingsPage(title: "排课联动", subtitle: "管理教师授权和排课网站的今日显示") {
-            AppSettingsCard(title: "账号联动", systemImage: "link") {
-                AppSettingsNavigationRow(
-                    title: "排课联动",
-                    subtitle: "打开联动或断开联动",
-                    systemImage: "link"
-                ) {
-                    TeachingScheduleConnectionView()
-                }
-            }
-
+        AppSettingsPage(title: "排课显示", subtitle: "管理今日上课名单") {
             AppSettingsCard(title: "名单", systemImage: "person.2") {
                 Toggle(isOn: $showsToday) {
                     VStack(alignment: .leading, spacing: 4) {
