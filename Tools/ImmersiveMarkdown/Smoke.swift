@@ -96,14 +96,20 @@ import WebKit
                 const gutter = document.querySelector('.cm-lineNumbers');
                 const fold = document.querySelector('.cm-foldGutter');
                 const visible = node => node && getComputedStyle(node).display !== 'none';
-                const before = visible(gutter);
+                const divider = document.querySelector('.cm-gutters');
+                const dividerWidth = () => parseFloat(getComputedStyle(divider).borderInlineEndWidth);
+                const before = visible(gutter) && dividerWidth() > 0;
                 window.immersive.style({}, false, false);
-                const hidden = !visible(gutter) && visible(fold);
+                const hidden = !visible(gutter) && visible(fold) && dividerWidth() === 0;
+                fold.querySelector('.cm-gutterElement span')?.click();
+                const folded = document.querySelector('.cm-foldPlaceholder') !== null;
+                fold.querySelector('.cm-gutterElement span')?.click();
+                const unfolded = document.querySelector('.cm-foldPlaceholder') === null;
                 window.immersive.style({}, true, true);
-                return before && hidden && visible(gutter) && gutter.isConnected;
+                return before && hidden && folded && unfolded && visible(gutter) && gutter.isConnected && dividerWidth() > 0;
                 """, contentWorld: .page)
                 guard lineNumbers as? Bool == true else { exit(19) }
-                print("PASS: toggle line numbers in place while keeping folding controls")
+                print("PASS: hide line numbers and divider while folding and unfolding remain available")
                 let layout = try await view.callAsyncJavaScript("""
                 const headings = Array.from({length:6}, (_,i) => '#'.repeat(i+1) + ' 标题' + (i+1));
                 const body = Array.from({length:5}, (_,i) => '  '.repeat(i) + '- 正文' + (i+1));

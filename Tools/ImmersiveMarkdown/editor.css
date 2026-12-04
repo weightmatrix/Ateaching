@@ -123,3 +123,4 @@ body { background: var(--paper); color: var(--ink); }
 .cm-editor .md-box-end { border-end-start-radius: 8px; border-end-end-radius: 8px; }
 
 .hide-line-numbers .cm-editor .cm-lineNumbers { display: none !important; }
+.hide-line-numbers .cm-editor .cm-gutters { border-inline-end: 0; }
