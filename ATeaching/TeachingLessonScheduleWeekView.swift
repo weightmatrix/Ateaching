@@ -193,42 +193,23 @@ struct TeachingScheduleExportSnapshotView: View {
     let monthTitle: String
     let pages: [WeeklySchedulePage]
     var layout: TeachingScheduleExportLayout = .month
-    var usesGradientBackground = false
 
     var body: some View {
-        ZStack {
-            if usesGradientBackground {
-                LinearGradient(
-                    colors: [
-                        Color(red: 0.72, green: 0.88, blue: 0.72),
-                        Color(red: 0.98, green: 0.82, blue: 0.36)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
+        VStack(alignment: layout == .weeklyTemplate ? .center : .leading, spacing: 18) {
+            Text(layout == .weeklyTemplate ? "周课程表" : "\(monthTitle) 课表")
+                .font(.system(size: 32, weight: .bold))
+                .foregroundStyle(Color.black.opacity(0.9))
+                .frame(maxWidth: .infinity, alignment: layout == .weeklyTemplate ? .center : .leading)
+
+            ForEach(pages) { page in
+                TeachingScheduleWeekView(
+                    page: page,
+                    compact: true,
+                    showsWeekTitle: layout == .month,
+                    showsDayDate: layout != .weeklyTemplate
                 )
-                .opacity(0.55)
-            } else {
-                Color.white
             }
-
-            VStack(alignment: layout == .weeklyTemplate ? .center : .leading, spacing: 18) {
-                Text(layout == .weeklyTemplate ? "周课程表" : "\(monthTitle) 课表")
-                    .font(.system(size: 32, weight: .bold))
-                    .foregroundStyle(Color.black.opacity(0.9))
-                    .frame(maxWidth: .infinity, alignment: layout == .weeklyTemplate ? .center : .leading)
-
-                ForEach(pages) { page in
-                    TeachingScheduleWeekView(
-                        page: page,
-                        compact: true,
-                        showsWeekTitle: layout == .month,
-                        showsDayDate: layout != .weeklyTemplate
-                    )
-                }
-            }
-            .padding(24)
         }
         .foregroundStyle(Color.black)
-        .clipShape(RoundedRectangle(cornerRadius: usesGradientBackground ? 28 : 0, style: .continuous))
     }
 }

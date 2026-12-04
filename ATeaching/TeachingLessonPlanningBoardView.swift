@@ -992,32 +992,11 @@ private struct TeachingLessonPlanningBoardView: View {
             return
         }
         let layout = exportLayout(for: visibleInterval)
-        let renderer = ImageRenderer(
-            content: TeachingScheduleExportSnapshotView(
-                monthTitle: title,
-                pages: pages,
-                layout: layout,
-                usesGradientBackground: true
-            )
-            .frame(width: exportWidth(for: pages, layout: layout))
-            .padding(24)
-        )
-        renderer.scale = 2
-        renderer.isOpaque = false
-        #if os(macOS)
-        guard let image = renderer.nsImage,
-              let tiff = image.tiffRepresentation,
-              let rep = NSBitmapImageRep(data: tiff),
-              let data = rep.representation(using: .png, properties: [:]) else {
+        let snapshot = TeachingScheduleExportSnapshotView(monthTitle: title, pages: pages, layout: layout)
+        guard let data = TeachingTableImageExport.png(snapshot, width: exportWidth(for: pages, layout: layout) + 48) else {
             statusMessage = "导出失败：无法生成图片。"
             return
         }
-        #else
-        guard let image = renderer.uiImage, let data = image.pngData() else {
-            statusMessage = "导出失败：无法生成图片。"
-            return
-        }
-        #endif
         do {
             let sourceURL = FileManager.default.temporaryDirectory.appendingPathComponent("\(safeFilename(title)).png")
             try TeachingDocumentExportService.exportToWeChat(
@@ -1078,32 +1057,11 @@ private struct TeachingLessonPlanningBoardView: View {
             statusMessage = "没有可导出的课程。"
             return
         }
-        let renderer = ImageRenderer(
-            content: TeachingScheduleExportSnapshotView(
-                monthTitle: title,
-                pages: pages,
-                layout: layout,
-                usesGradientBackground: true
-            )
-            .frame(width: exportWidth(for: pages, layout: layout))
-            .padding(24)
-        )
-        renderer.scale = 2
-        renderer.isOpaque = false
-        #if os(macOS)
-        guard let image = renderer.nsImage,
-              let tiff = image.tiffRepresentation,
-              let rep = NSBitmapImageRep(data: tiff),
-              let data = rep.representation(using: .png, properties: [:]) else {
+        let snapshot = TeachingScheduleExportSnapshotView(monthTitle: title, pages: pages, layout: layout)
+        guard let data = TeachingTableImageExport.png(snapshot, width: exportWidth(for: pages, layout: layout) + 48) else {
             statusMessage = "导出失败：无法生成图片。"
             return
         }
-        #else
-        guard let image = renderer.uiImage, let data = image.pngData() else {
-            statusMessage = "导出失败：无法生成图片。"
-            return
-        }
-        #endif
         do {
             let sourceURL = FileManager.default.temporaryDirectory.appendingPathComponent("\(safeFilename(title)).png")
             try TeachingDocumentExportService.exportToWeChat(

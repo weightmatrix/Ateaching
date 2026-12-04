@@ -829,32 +829,12 @@ struct TeachingLessonStatisticsSubpageView: View {
         let snapshot = TeachingScheduleExportSnapshotView(
             monthTitle: "\(institution.name) \(TeachingLessonScheduleBuilder.monthTitle(for: month))",
             pages: pages,
-            layout: .horizontalMonth,
-            usesGradientBackground: true
+            layout: .horizontalMonth
         )
-        let renderer = ImageRenderer(
-            content: snapshot
-                .frame(width: TeachingScheduleExportSizing.width(for: pages, layout: .horizontalMonth))
-                .padding(24)
-        )
-        renderer.scale = 2
-        renderer.isOpaque = false
-
-        #if os(macOS)
-        guard let image = renderer.nsImage,
-              let tiff = image.tiffRepresentation,
-              let rep = NSBitmapImageRep(data: tiff),
-              let data = rep.representation(using: .png, properties: [:]) else {
+        guard let data = TeachingTableImageExport.png(snapshot, width: TeachingScheduleExportSizing.width(for: pages, layout: .horizontalMonth) + 48) else {
             statusMessage = "导出失败：无法生成图片。"
             return
         }
-        #else
-        guard let image = renderer.uiImage,
-              let data = image.pngData() else {
-            statusMessage = "导出失败：无法生成图片。"
-            return
-        }
-        #endif
 
         do {
             let sourceURL = FileManager.default.temporaryDirectory
@@ -933,32 +913,12 @@ struct TeachingLessonStatisticsSubpageView: View {
         let snapshot = TeachingScheduleExportSnapshotView(
             monthTitle: title,
             pages: pages,
-            layout: .horizontalMonth,
-            usesGradientBackground: true
+            layout: .horizontalMonth
         )
-        let renderer = ImageRenderer(
-            content: snapshot
-                .frame(width: TeachingScheduleExportSizing.width(for: pages, layout: .horizontalMonth))
-                .padding(24)
-        )
-        renderer.scale = 2
-        renderer.isOpaque = false
-
-        #if os(macOS)
-        guard let image = renderer.nsImage,
-              let tiff = image.tiffRepresentation,
-              let rep = NSBitmapImageRep(data: tiff),
-              let data = rep.representation(using: .png, properties: [:]) else {
+        guard let data = TeachingTableImageExport.png(snapshot, width: TeachingScheduleExportSizing.width(for: pages, layout: .horizontalMonth) + 48) else {
             statusMessage = "导出失败：无法生成图片。"
             return
         }
-        #else
-        guard let image = renderer.uiImage,
-              let data = image.pngData() else {
-            statusMessage = "导出失败：无法生成图片。"
-            return
-        }
-        #endif
 
         do {
             let sourceURL = FileManager.default.temporaryDirectory
@@ -1005,26 +965,12 @@ struct TeachingLessonStatisticsSubpageView: View {
         let snapshot = TeachingScheduleExportSnapshotView(
             monthTitle: title,
             pages: pages,
-            layout: layout,
-            usesGradientBackground: true
+            layout: layout
         )
-        let renderer = ImageRenderer(content: snapshot.frame(width: TeachingScheduleExportSizing.width(for: pages, layout: layout)).padding(24))
-        renderer.scale = 2
-        renderer.isOpaque = false
-        #if os(macOS)
-        guard let image = renderer.nsImage,
-              let tiff = image.tiffRepresentation,
-              let rep = NSBitmapImageRep(data: tiff),
-              let data = rep.representation(using: .png, properties: [:]) else {
+        guard let data = TeachingTableImageExport.png(snapshot, width: TeachingScheduleExportSizing.width(for: pages, layout: layout) + 48) else {
             statusMessage = "导出失败：无法生成图片。"
             return
         }
-        #else
-        guard let image = renderer.uiImage, let data = image.pngData() else {
-            statusMessage = "导出失败：无法生成图片。"
-            return
-        }
-        #endif
         do {
             let sourceURL = FileManager.default.temporaryDirectory.appendingPathComponent("\(safeScheduleFilename(title)).png")
             try TeachingDocumentExportService.exportToWeChat(

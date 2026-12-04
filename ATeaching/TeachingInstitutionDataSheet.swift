@@ -191,24 +191,10 @@ struct TeachingInstitutionDataSheet: View {
             monthTitle: monthTitle(for: displayedMonth),
             summary: summary
         )
-        let renderer = ImageRenderer(content: snapshot.frame(width: 1200).padding(24).background(Color.white))
-        renderer.scale = 2
-
-        #if os(macOS)
-        guard let image = renderer.nsImage,
-              let tiff = image.tiffRepresentation,
-              let rep = NSBitmapImageRep(data: tiff),
-              let data = rep.representation(using: .png, properties: [:]) else {
+        guard let data = TeachingTableImageExport.png(snapshot, width: 1248) else {
             statusMessage = "导出失败：无法生成图片。"
             return
         }
-        #else
-        guard let image = renderer.uiImage,
-              let data = image.pngData() else {
-            statusMessage = "导出失败：无法生成图片。"
-            return
-        }
-        #endif
 
         do {
             let sourceURL = FileManager.default.temporaryDirectory

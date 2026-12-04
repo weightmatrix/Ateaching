@@ -1,4 +1,7 @@
 import SwiftUI
+import CoreText
+import ImageIO
+import UniformTypeIdentifiers
 
 #if os(macOS)
 import AppKit
@@ -122,5 +125,85 @@ private struct AppBackgroundView: View {
         #else
         Color(.background)
         #endif
+    }
+}
+
+
+// MARK: - 表格图片共享导出画布
+
+@MainActor
+enum TeachingTableImageExport {
+    static func png<Content: View>(_ content: Content, width: CGFloat) -> Data? {
+        let renderer = ImageRenderer(content: canvas(content, width: width))
+        renderer.scale = 2
+        renderer.isOpaque = false
+
+        #if os(macOS)
+        var image: CGImage?
+        if let appearance = NSAppearance(named: .aqua) {
+            appearance.performAsCurrentDrawingAppearance { image = renderer.cgImage }
+        } else {
+            image = renderer.cgImage
+        }
+        #else
+        var image: CGImage?
+        UITraitCollection(userInterfaceStyle: .light).performAsCurrent { image = renderer.cgImage }
+        #endif
+
+        guard let image,
+              let data = CFDataCreateMutable(nil, 0),
+              let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil)
+        else { return nil }
+        CGImageDestinationAddImage(destination, image, nil)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return data as Data
+    }
+
+    private static func canvas<Content: View>(_ content: Content, width: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 20) {
+            content.frame(maxWidth: .infinity, alignment: .leading)
+            signature.frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .padding(28)
+        .frame(width: width)
+        .background {
+            AppBackgroundVisualStyle.pageBackground.background(Color.white)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
+        .environment(\.colorScheme, .light)
+    }
+
+    private static var signature: some View {
+        let ink = Color(red: 0.31, green: 0.26, blue: 0.23)
+        return HStack(spacing: 10) {
+            signatureFlourish
+            Text("李知本·授课")
+                .font(signatureFont)
+                .foregroundStyle(ink)
+                .fixedSize()
+            signatureFlourish
+        }
+        .padding(.vertical, 3)
+    }
+
+    private static var signatureFlourish: some View {
+        VictorianFlourish()
+            .stroke(
+                Color(red: 0.50, green: 0.41, blue: 0.33),
+                style: StrokeStyle(lineWidth: 1.1, lineCap: .round, lineJoin: .round)
+            )
+            .frame(width: 35, height: 19)
+            .accessibilityHidden(true)
+    }
+
+    private static var signatureFont: Font {
+        let choices = ["STKaitiSC-Bold", "STKaitiSC-Regular", "STKaiti", "KaiTi"]
+        for name in choices {
+            let font = CTFontCreateWithName(name as CFString, 25, nil)
+            if CTFontCopyPostScriptName(font) as String == name {
+                return .custom(name, size: 25)
+            }
+        }
+        return .system(size: 23, weight: .semibold, design: .serif)
     }
 }

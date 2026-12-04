@@ -704,25 +704,11 @@ struct SingleListDocumentEditorView: View {
             title: meta.title.isEmpty ? currentFileURL.deletingPathExtension().lastPathComponent : meta.title,
             titleStyle: titleStyle
         )
-        let renderer = ImageRenderer(content: exportView.frame(width: 1200))
-        renderer.scale = 2
-
-        #if os(macOS)
-        guard let nsImage = renderer.nsImage,
-              let tiff = nsImage.tiffRepresentation,
-              let rep = NSBitmapImageRep(data: tiff),
-              let data = rep.representation(using: .png, properties: [:]) else {
+        guard let data = TeachingTableImageExport.png(exportView, width: 1200) else {
             statusMessage = "导出失败：无法生成图片。"
             return nil
         }
         return data
-        #else
-        guard let data = renderer.uiImage?.pngData() else {
-            statusMessage = "导出失败：无法生成图片。"
-            return nil
-        }
-        return data
-        #endif
     }
 
     private func sanitizedExportFilename() -> String {
