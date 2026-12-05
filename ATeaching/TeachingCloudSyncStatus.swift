@@ -9,7 +9,7 @@ import UIKit
 
 @MainActor
 final class TeachingCloudSyncStatus: NSObject, ObservableObject {
-    private static let scanLogger = Logger(subsystem: "Han.ATeaching", category: "CloudSync.Scan")
+    private nonisolated static let scanLogger = Logger(subsystem: "Han.ATeaching", category: "CloudSync.Scan")
 
     enum CheckSource: String {
         case manual, startup, foreground, timer, initialGather, metadataUpdate
@@ -28,6 +28,25 @@ final class TeachingCloudSyncStatus: NSObject, ObservableObject {
     private var retryInProgress = false
     private var resolvingPaths: Set<String> = []
     private var foregroundObserver: NSObjectProtocol?
+    private var scanInProgress = false
+    private var pendingScan: CheckSource?
+
+    // Metadata results are read-only handles. The query stays on the main actor,
+    // and only one worker reads these handles at a time.
+    private nonisolated struct MetadataSnapshot: @unchecked Sendable {
+        let items: [NSMetadataItem]
+    }
+
+    private nonisolated struct ScanResult: Sendable {
+        var pending = 0
+        var uploading = 0
+        var uploaded = 0
+        var errors: [String] = []
+        var details: [String] = []
+        var fingerprints: [URL: String] = [:]
+        var notCurrent: Set<URL> = []
+        var requestedDownloads: Set<String>
+    }
 
     func start() {
         guard foregroundObserver == nil else { return }
@@ -78,7 +97,7 @@ final class TeachingCloudSyncStatus: NSObject, ObservableObject {
                     NotificationCenter.default.addObserver(self, selector: #selector(updated), name: .NSMetadataQueryDidUpdate, object: q)
                     query = q
                     guard q.start() else { query = nil; throw TeachingCloudFileAccess.AccessError.coordination }
-                } else { inspect(requestDownload: true, source: source) }
+                } else { inspect(source: source) }
                 timeout?.cancel()
                 timeout = Task {
                     try? await Task.sleep(for: .seconds(15))
@@ -97,7 +116,7 @@ final class TeachingCloudSyncStatus: NSObject, ObservableObject {
 
     @objc private func updated(_ notification: Notification) {
         let source: CheckSource = notification.name == .NSMetadataQueryDidFinishGathering ? .initialGather : .metadataUpdate
-        inspect(requestDownload: isChecking, source: source)
+        inspect(source: source)
     }
 
     private func refreshLatest(_ url: URL) {
@@ -114,8 +133,36 @@ final class TeachingCloudSyncStatus: NSObject, ObservableObject {
         }
     }
 
-    private func inspect(requestDownload: Bool, source: CheckSource) {
+    private func inspect(source: CheckSource) {
         guard let query else { return }
+        guard !scanInProgress else {
+            pendingScan = source
+            return
+        }
+
+        scanInProgress = true
+        query.disableUpdates()
+        let snapshot = MetadataSnapshot(items: query.results.compactMap { $0 as? NSMetadataItem })
+        query.enableUpdates()
+        let requested = requestedDownloads
+        Task {
+            let result = await Task.detached(priority: .utility) {
+                Self.scan(snapshot, requestedDownloads: requested, source: source)
+            }.value
+            applyScan(result)
+            scanInProgress = false
+            if let next = pendingScan {
+                pendingScan = nil
+                inspect(source: next)
+            }
+        }
+    }
+
+    private nonisolated static func scan(
+        _ snapshot: MetadataSnapshot,
+        requestedDownloads: Set<String>,
+        source: CheckSource
+    ) -> ScanResult {
         let started = DispatchTime.now().uptimeNanoseconds
         var elapsedByStep: [String: UInt64] = [:]
         var slowest = (step: "", nanoseconds: UInt64(0), item: 0)
@@ -135,21 +182,15 @@ final class TeachingCloudSyncStatus: NSObject, ObservableObject {
             measure(key) { item.value(forAttribute: key) }
         }
 
-        var resultCount = 0
-        measure("disableUpdates") { query.disableUpdates() }
         defer {
-            itemNumber = 0
-            measure("enableUpdates") { query.enableUpdates() }
             let elapsedMs = (DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
             if elapsedMs >= 200 {
                 let stepTotals = elapsedByStep.sorted { $0.value > $1.value }.map { "\($0.key)=\($0.value / 1_000_000)" }.joined(separator: " ")
-                Self.scanLogger.notice("slow scan source=\(source.rawValue, privacy: .public) total_ms=\(elapsedMs, privacy: .public) items=\(resultCount, privacy: .public) slowest_step=\(slowest.step, privacy: .public) slowest_ms=\(slowest.nanoseconds / 1_000_000, privacy: .public) slowest_item=\(slowest.item, privacy: .public) step_totals_ms=\(stepTotals, privacy: .public)")
+                Self.scanLogger.notice("slow scan source=\(source.rawValue, privacy: .public) total_ms=\(elapsedMs, privacy: .public) items=\(snapshot.items.count, privacy: .public) slowest_step=\(slowest.step, privacy: .public) slowest_ms=\(slowest.nanoseconds / 1_000_000, privacy: .public) slowest_item=\(slowest.item, privacy: .public) step_totals_ms=\(stepTotals, privacy: .public)")
             }
         }
-        var pending = 0, uploading = 0, uploaded = 0, errors: [String] = [], details: [String] = []
-        let results = measure("results") { query.results }
-        resultCount = results.count
-        for case let item as NSMetadataItem in results {
+        var result = ScanResult(requestedDownloads: requestedDownloads)
+        for item in snapshot.items {
             itemNumber += 1
             guard let url = attribute(NSMetadataItemURLKey, of: item) as? URL else { continue }
             let name = url.lastPathComponent
@@ -158,34 +199,48 @@ final class TeachingCloudSyncStatus: NSObject, ObservableObject {
             let status = attribute(NSMetadataUbiquitousItemDownloadingStatusKey, of: item) as? String
             let error = (attribute(NSMetadataUbiquitousItemDownloadingErrorKey, of: item) as? NSError)
                 ?? (attribute(NSMetadataUbiquitousItemUploadingErrorKey, of: item) as? NSError)
-            if let error { errors.append("\(name)：\(error.localizedDescription)") }
-            if status != NSMetadataUbiquitousItemDownloadingStatusCurrent { pending += 1 }
-            if status != NSMetadataUbiquitousItemDownloadingStatusCurrent && requestedDownloads.insert(url.path).inserted {
+            if let error { result.errors.append("\(name)：\(error.localizedDescription)") }
+            if status != NSMetadataUbiquitousItemDownloadingStatusCurrent { result.pending += 1 }
+            if status != NSMetadataUbiquitousItemDownloadingStatusCurrent && result.requestedDownloads.insert(url.path).inserted {
                 do { try measure("startDownload") { try FileManager.default.startDownloadingUbiquitousItem(at: url) } }
-                catch { errors.append("\(name)：\(error.localizedDescription)") }
+                catch { result.errors.append("\(name)：\(error.localizedDescription)") }
             }
-            if status == NSMetadataUbiquitousItemDownloadingStatusCurrent { requestedDownloads.remove(url.path) }
+            if status == NSMetadataUbiquitousItemDownloadingStatusCurrent { result.requestedDownloads.remove(url.path) }
             let isUploaded = (attribute(NSMetadataUbiquitousItemIsUploadedKey, of: item) as? NSNumber)?.boolValue == true
-            if isUploaded { uploaded += 1 }
-            else { uploading += 1 }
+            if isUploaded { result.uploaded += 1 }
+            else { result.uploading += 1 }
             let date = attribute(NSMetadataItemFSContentChangeDateKey, of: item) as? Date
             let fingerprint = "\(date?.timeIntervalSince1970 ?? 0)|\(status ?? "unknown")|\(String(describing: attribute(NSMetadataItemFSSizeKey, of: item)))|\(String(describing: attribute(NSMetadataUbiquitousItemHasUnresolvedConflictsKey, of: item)))"
-            let previous = fingerprints.updateValue(fingerprint, forKey: url.path)
-            if previous != fingerprint && status == NSMetadataUbiquitousItemDownloadingStatusCurrent {
-                refreshLatest(url)
+            if status == NSMetadataUbiquitousItemDownloadingStatusCurrent {
+                result.fingerprints[url] = fingerprint
+            } else {
+                result.fingerprints[url] = nil
+                result.notCurrent.insert(url)
             }
-            details.append("\(name)：\(status == NSMetadataUbiquitousItemDownloadingStatusCurrent ? "本机当前" : "待下载")，\(isUploaded ? "iCloud 标记已上传" : "尚未确认上传")")
+            result.details.append("\(name)：\(status == NSMetadataUbiquitousItemDownloadingStatusCurrent ? "本机当前" : "待下载")，\(isUploaded ? "iCloud 标记已上传" : "尚未确认上传")")
         }
         itemNumber = 0
-        files = measure("sortDetails") { details.sorted() }
+        result.details = measure("sortDetails") { result.details.sorted() }
+        return result
+    }
+
+    private func applyScan(_ result: ScanResult) {
+        requestedDownloads = result.requestedDownloads
+        for url in result.notCurrent { fingerprints.removeValue(forKey: url.path) }
+        for (url, fingerprint) in result.fingerprints {
+            if fingerprints.updateValue(fingerprint, forKey: url.path) != fingerprint {
+                refreshLatest(url)
+            }
+        }
+        if files != result.details { files = result.details }
         checkedAt = Date()
-        if !errors.isEmpty {
-            message = errors.prefix(5).joined(separator: "\n")
+        if !result.errors.isEmpty {
+            message = result.errors.prefix(5).joined(separator: "\n")
             isChecking = false
-        } else if pending > 0 {
-            message = "等待下载 \(pending) 个文件；尚未确认上传 \(uploading) 个。"
+        } else if result.pending > 0 {
+            message = "等待下载 \(result.pending) 个文件；尚未确认上传 \(result.uploading) 个。"
         } else {
-            message = "本机可读文件 \(details.count) 个；iCloud 标记已上传 \(uploaded) 个，尚未确认上传 \(uploading) 个。此状态不能证明其他设备最新修改已到达。"
+            message = "本机可读文件 \(result.details.count) 个；iCloud 标记已上传 \(result.uploaded) 个，尚未确认上传 \(result.uploading) 个。此状态不能证明其他设备最新修改已到达。"
             isChecking = false
         }
         if !isChecking { timeout?.cancel() }
