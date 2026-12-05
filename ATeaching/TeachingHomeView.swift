@@ -217,6 +217,9 @@ struct TeachingHomeView: View {
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active { todayRefreshToken = UUID() }
             }
+            .onChange(of: showsToday) { _, enabled in
+                if enabled { todayRefreshToken = UUID() }
+            }
             .onChange(of: selectedPage) { previous, current in
                 if current == .teaching { todayRefreshToken = UUID() }
                 if previous == .schedule && current == .teaching {
@@ -632,7 +635,11 @@ struct TeachingHomeView: View {
             return (id, student)
         }
         let byID = Dictionary(linked, uniquingKeysWith: { first, _ in first })
-        let matches = today.studentIDs.compactMap { byID[$0] }
+        var seen = Set<UUID>()
+        let matches = today.studentIDs.compactMap { id -> TeachingStudentItem? in
+            guard seen.insert(id).inserted else { return nil }
+            return byID[id]
+        }
         return (matches, matches.isEmpty ? "今日 · 暂无匹配学生" : "今日")
     }
 
@@ -984,6 +991,10 @@ struct TeachingHomeView: View {
                           TeachingScheduleSession.load()?.code == connection.code else { return }
                     if scheduleRoster?.teacherID != roster.teacherID { scheduleInboxStudents = [] }
                     scheduleRoster = roster
+                    if let today = roster.today, today.isCurrent(on: Date()) {
+                        todaySchedule = .init(teacherID: roster.teacherID, today: today)
+                        todayLoadError = nil
+                    }
                     scheduleRosterNeedsApply = true
                     try? await connection.publishCatalog()
                 }

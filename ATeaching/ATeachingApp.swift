@@ -290,13 +290,36 @@ private enum ATeachingMacMainWindowPresenter {
 }
 
 private struct MacMainWindowRoot: View {
+    @State private var scenePhase: ScenePhase = Self.currentScenePhase()
+
     var body: some View {
         ATeachingRootWindowView()
             .environment(\.font, .system(size: 14, weight: .regular))
-                .modifier(TeachingSkinAppearance())
+            .environment(\.scenePhase, scenePhase)
+            .modifier(TeachingSkinAppearance())
+            .onAppear {
+                scenePhase = Self.currentScenePhase()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                scenePhase = .active
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+                scenePhase = NSApp.isHidden ? .background : .inactive
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didHideNotification)) { _ in
+                scenePhase = .background
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didUnhideNotification)) { _ in
+                scenePhase = Self.currentScenePhase()
+            }
             .task {
                 await ATeachingLaunchBootstrapper.bootstrapIfNeeded()
             }
+    }
+
+    private static func currentScenePhase() -> ScenePhase {
+        if NSApp.isHidden { return .background }
+        return NSApp.isActive ? .active : .inactive
     }
 }
 
