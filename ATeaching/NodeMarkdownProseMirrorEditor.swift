@@ -198,7 +198,9 @@ struct NodeMarkdownProseMirrorRepresentable: NSViewRepresentable {
             scroll.hasVerticalScroller = true
             MarkdownDragClipView.install(in: scroll, clipView: MarkdownDragClipView())
             scroll.hasHorizontalScroller = false
-            scroll.autohidesScrollers = true
+            // Keep the legacy scroller gutter reserved while measured rows grow.
+            // Otherwise a height change can toggle the gutter and invalidate the row measurements.
+            scroll.autohidesScrollers = false
             scroll.scrollerStyle = .overlay
             scroll.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
             scroll.documentView = table
