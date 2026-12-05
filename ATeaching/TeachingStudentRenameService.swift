@@ -14,6 +14,26 @@ extension Notification.Name {
 /// 5. 任意一步失败都逆序恢复已移动文件、CSV 内容、设置和三份课单。
 @MainActor
 enum TeachingStudentRenameService {
+    private struct SyncFolderPermissionError: LocalizedError {
+        let parent: URL
+
+        var errorDescription: String? {
+            "改名需要“\(parent.lastPathComponent)”目录的写入权限。"
+        }
+
+        static func matches(_ error: Error) -> Bool {
+            let failure = error as NSError
+            if failure.domain == NSCocoaErrorDomain,
+               [CocoaError.fileWriteNoPermission.rawValue, CocoaError.fileReadNoPermission.rawValue].contains(failure.code) {
+                return true
+            }
+            if failure.domain == NSPOSIXErrorDomain, [Int(EACCES), Int(EPERM)].contains(failure.code) {
+                return true
+            }
+            return (failure.userInfo[NSUnderlyingErrorKey] as? Error).map(matches) ?? false
+        }
+    }
+
     private struct FileMove {
         let source: URL
         let destination: URL
@@ -108,12 +128,16 @@ enum TeachingStudentRenameService {
         } else {
             scheduleConnection = nil
         }
-        try await TeachingStudentRenameService.renameStudent(
-            studentID: student.id,
-            from: student.name,
-            to: nextName,
-            requireUnchangedName: true
-        )
+        do {
+            try await renameStudent(studentID: student.id, from: student.name, to: nextName, requireUnchangedName: true)
+        } catch let failure as SyncFolderPermissionError {
+            #if os(macOS)
+            try TeachingSecurityScopedAccess.authorizeParentForStudentRename(failure.parent)
+            try await renameStudent(studentID: student.id, from: student.name, to: nextName, requireUnchangedName: true)
+            #else
+            throw failure
+            #endif
+        }
         if let scheduleConnection, let id = student.scheduleStudentID {
             do {
                 try await scheduleConnection.writeStudent(
@@ -272,8 +296,12 @@ enum TeachingStudentRenameService {
                 completedRewrites.append(rewrite)
             }
             for move in moves {
-                let completedMove = try performMove(move, fileManager: fileManager)
-                completedMoves.append(completedMove)
+                do {
+                    completedMoves.append(try performMove(move, fileManager: fileManager))
+                } catch where SyncFolderPermissionError.matches(error)
+                    && move.destination.path == newProfile.syncBaseFolderPath {
+                    throw SyncFolderPermissionError(parent: move.source.deletingLastPathComponent())
+                }
             }
             writtenDigests[lessonRecordsURL.path] = try TeachingLessonStatisticsStore.saveLessonRecords(newLessonRecords, fileManager: fileManager)
             writtenDigests[planningRecordsURL.path] = try TeachingLessonPlanningStore.save(newPlanningRecords, kind: .planning, fileManager: fileManager)

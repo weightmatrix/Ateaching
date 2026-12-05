@@ -135,27 +135,41 @@ nonisolated enum TeachingSecurityScopedAccess {
     }
 
     #if os(macOS)
+    @MainActor
+    static func authorizeParentForStudentRename(_ parent: URL) throws {
+        let selected = try requestWritableAuthorization(
+            for: parent,
+            actionDescription: "学生改名",
+            initialDirectory: parent
+        )
+        try storeBookmark(for: selected)
+    }
+
     /// 失效的普通书签不能被程序静默升级，这是macOS沙盒的硬限制。
     /// 下课自动导出允许在失败点直接补授权；用户可以选择目标学生目录，
     /// 也可以选择它的任意上级目录，一次授权可覆盖同目录下其他学生。
     @MainActor
-    private static func requestWritableAuthorization(for targetURL: URL) throws -> URL {
+    private static func requestWritableAuthorization(
+        for targetURL: URL,
+        actionDescription: String = "下课",
+        initialDirectory: URL? = nil
+    ) throws -> URL {
         let panel = NSOpenPanel()
         panel.title = "重新授权学生同步目录"
-        panel.message = "目录地址仍然有效，但旧授权已经失效。请选择“\(targetURL.lastPathComponent)”或它的上级文件夹，授权后本次下课会自动继续。"
+        panel.message = "请选择“\(targetURL.lastPathComponent)”或它的上级文件夹，授权后继续\(actionDescription)。"
         panel.prompt = "重新授权"
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
         panel.canCreateDirectories = false
-        panel.directoryURL = targetURL.deletingLastPathComponent()
+        panel.directoryURL = initialDirectory ?? targetURL.deletingLastPathComponent()
         panel.nameFieldStringValue = targetURL.lastPathComponent
 
         guard panel.runModal() == .OK, let selectedURL = panel.url else {
             throw NSError(
                 domain: "TeachingSecurityScopedAccess",
                 code: 6,
-                userInfo: [NSLocalizedDescriptionKey: "已取消同步目录重新授权，本次下课尚未完成。"]
+                userInfo: [NSLocalizedDescriptionKey: "已取消同步目录授权，本次\(actionDescription)尚未完成。"]
             )
         }
 
