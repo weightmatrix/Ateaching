@@ -472,6 +472,20 @@ enum TeachingStudentRenameService {
                     ))
                 }
             }
+            let lessonFolder = resolvedOldFolder.appendingPathComponent("1·教案", isDirectory: true)
+            let splitNotebookSuffix = "·笔记按天切分内容相同"
+            let splitNotebook = lessonFolder.appendingPathComponent(
+                "随堂笔记·\(oldName)\(splitNotebookSuffix)", isDirectory: true
+            )
+            var isDirectory: ObjCBool = false
+            if fileManager.fileExists(atPath: splitNotebook.path, isDirectory: &isDirectory), isDirectory.boolValue {
+                moves.append(FileMove(
+                    source: splitNotebook,
+                    destination: lessonFolder.appendingPathComponent(
+                        "随堂笔记·\(newName)\(splitNotebookSuffix)", isDirectory: true
+                    )
+                ))
+            }
             moves.append(FileMove(source: resolvedOldFolder, destination: resolvedNewFolder))
             profile.syncBaseFolderPath = resolvedNewFolder.path
         }
