@@ -278,6 +278,7 @@ final class TeachingAnnotationCanvasView: NSView {
     weak var controller: TeachingAnnotationController?
     private var tool: TeachingAnnotationTool = .pen
     private var isInputActive = false
+    private var cursorTrackingArea: NSTrackingArea?
     var lastAppliedClearToken = 0
 
     private var strokes: [TeachingAnnotationStroke] = []
@@ -327,6 +328,23 @@ final class TeachingAnnotationCanvasView: NSView {
         CATransaction.commit()
         setNeedsDisplay(bounds)
         window?.invalidateCursorRects(for: self)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let cursorTrackingArea { removeTrackingArea(cursorTrackingArea) }
+        let area = NSTrackingArea(rect: .zero, options: [.cursorUpdate, .activeInKeyWindow, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        cursorTrackingArea = area
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        guard isInputActive, drawingRect.contains(convert(event.locationInWindow, from: nil)) else {
+            super.cursorUpdate(with: event)
+            return
+        }
+        (tool == .pen ? Self.penCursor : Self.eraserCursor).set()
     }
 
     override func resetCursorRects() {

@@ -619,6 +619,15 @@ struct ProjectUsageSettingsView: View {
                     TeachingScheduleAccountSettingsView()
                 }
             }
+            AppSettingsCard(title: "学生配置", systemImage: "person.2.badge.key") {
+                AppSettingsNavigationRow(
+                    title: "学生配置",
+                    subtitle: "匹配授课与排课的学生",
+                    systemImage: "person.2.badge.key"
+                ) {
+                    TeachingScheduleInitializationView()
+                }
+            }
             AppSettingsCard(title: "排课显示", systemImage: "calendar") {
                 AppSettingsNavigationRow(
                     title: "排课显示",

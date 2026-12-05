@@ -89,7 +89,7 @@ extension NodeMarkdownTextKit2TextView {
             applyStrikethroughStyle(fullRange: fullRange, innerRange: innerRange)
         }
 
-        applyInlinePattern(#"==([^=\n]+)=="#, source: source, contentRange: contentRange) { fullRange, innerRange in
+        applyInlinePattern(#"==([^\n]+?)=="#, source: source, contentRange: contentRange) { fullRange, innerRange in
             applyDelimiterStyle(fullRange: fullRange, innerRange: innerRange)
             let color = inlineHighlightColor()
             storage.addAttributes(
@@ -182,7 +182,7 @@ extension NodeMarkdownTextKit2TextView {
                     storage.addAttribute(.foregroundColor, value: textColor.withAlphaComponent(0.36), range: delimiter)
                 }
             }
-            guard inner.length > 0, !overlapsAny(inner, protectedRanges) else { continue }
+            guard inner.length > 0, name == "mark" || !overlapsAny(inner, protectedRanges) else { continue }
             let trait: NSFontTraitMask
             switch name {
             case "b", "strong", "stong": trait = .boldFontMask

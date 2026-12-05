@@ -12,12 +12,13 @@ struct TeachingAddStudentSheet: View {
     @State private var scheduleError: String?
 
     @State private var studentID = UUID()
+    @State private var allocatedStudentID: UUID?
     @State private var saving = false
     @State private var scheduleManager: UUID?
     @State private var scheduleTeacherPrice = ""
     @State private var scheduleGrade: Int?
     @State private var schedulePayment = "postpaid"
-    let onConfirm: (TeachingStudentItem, TeachingStudentProfileSettings) -> Void
+    let onConfirm: (TeachingStudentItem, TeachingStudentProfileSettings, String?) async throws -> Void
 
     @State private var name = ""
     @State private var iconName = TeachingStudentItem.supportedIcons.first ?? "person.fill"
@@ -150,7 +151,10 @@ struct TeachingAddStudentSheet: View {
         scheduleError = nil
         scheduleRoster = nil
         let connection = TeachingScheduleSession.load()
-        if connection?.code != connectionCode { scheduleManager = nil }
+        if connection?.code != connectionCode {
+            scheduleManager = nil
+            allocatedStudentID = nil
+        }
         connectionCode = connection?.code
         guard let connection else {
             if TeachingScheduleSession.requiresOnlineStudentWrites {
@@ -397,6 +401,8 @@ struct TeachingAddStudentSheet: View {
             statusMessage = "请输入学生姓名。"
             return
         }
+        var onlineConfirmed = false
+        var stage = "validate"
         do {
             guard !existingStudents.contains(where: {
                 $0.name.compare(trimmedName, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
@@ -409,12 +415,29 @@ struct TeachingAddStudentSheet: View {
             guard scheduleRoster != nil || !TeachingScheduleSession.requiresOnlineStudentWrites else {
                 throw TeachingScheduleStudentSync.failure("请连网并读取排课名单后再创建学生。")
             }
+            let snapshot = try await Task.detached(priority: .utility) {
+                try TeachingStudentSettingsStore.loadSnapshot()
+            }.value
+            guard !snapshot.hasCloudConflict else {
+                throw TeachingScheduleStudentSync.failure("学生设置存在 iCloud 冲突，请先检查同步状态。")
+            }
+            stage = "website"
             var confirmedStudentID = studentID
             var confirmedStudentName = trimmedName
             if let scheduleRoster {
-                guard let connection = TeachingScheduleSession.load(),
-                      try await connection.roster().teacherID == scheduleRoster.teacherID else {
+                guard let connection = TeachingScheduleSession.load() else {
                     throw TeachingScheduleStudentSync.failure("教师账号已变更，请重新打开建档页面。")
+                }
+                let fresh = try await connection.roster()
+                guard fresh.teacherID == scheduleRoster.teacherID,
+                      connection.code == connectionCode, TeachingScheduleSession.load()?.code == connection.code else {
+                    throw TeachingScheduleStudentSync.failure("教师账号已变更，请重新打开建档页面。")
+                }
+                if fresh.students.contains(where: {
+                    !$0.recycled && $0.id != allocatedStudentID &&
+                    $0.name.compare(trimmedName, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
+                }) {
+                    throw TeachingScheduleStudentSync.failure("排课网已有同名学生。请关闭建档窗口，在「匹配排课学生」中核对并导入已有记录。")
                 }
                 var fields = [
                     "name": trimmedName, "color": effectiveColor,
@@ -423,45 +446,83 @@ struct TeachingAddStudentSheet: View {
                 if let scheduleManager { fields["academic_manager"] = scheduleManager.uuidString }
                 if let scheduleGrade { fields["grade"] = String(scheduleGrade) }
                 if !scheduleTeacherPrice.isEmpty { fields["default_price"] = scheduleTeacherPrice }
+                let remoteID: UUID
+                if let allocatedStudentID {
+                    remoteID = allocatedStudentID
+                } else {
+                    remoteID = try await connection.allocateStudentID()
+                    guard TeachingScheduleSession.load()?.code == connection.code else {
+                        throw TeachingScheduleStudentSync.failure("排课账号已变更，请重新打开建档页面。")
+                    }
+                    allocatedStudentID = remoteID
+                }
                 guard let websiteStudent = try await connection.writeStudent(
-                    id: studentID, method: "PUT", fields: fields,
+                    id: remoteID, method: "PUT", fields: fields,
                     profile: TeachingScheduleProfile(settings: draftSettings)
                 ) else {
                     throw TeachingScheduleStudentSync.failure("排课网站未确认学生 UUID。")
                 }
                 confirmedStudentID = websiteStudent.uuid
                 confirmedStudentName = websiteStudent.name
+                onlineConfirmed = true
             }
-            var profile = draftSettings
-            if let baseFolderPath = profile.syncBaseFolderPath?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !baseFolderPath.isEmpty {
-                let studentSyncFolder = try TeachingStudentSyncFolderFactory.createStudentSyncFolder(
-                    baseFolderPath: baseFolderPath,
-                    studentName: confirmedStudentName
-                )
-                profile.syncBaseFolderPath = studentSyncFolder.path
-            }
-
-            let student = TeachingStudentItem(
+            let draft = draftSettings
+            let defaults = defaultSettings
+            let provision = featureFlags.enableStudentProvisioning
+            var student = TeachingStudentItem(
                 id: confirmedStudentID,
                 name: confirmedStudentName,
                 iconName: iconName,
                 scheduleColorHex: effectiveColor,
-                scheduleStudentID: scheduleRoster == nil ? nil : confirmedStudentID,
+                scheduleStudentID: onlineConfirmed ? confirmedStudentID : nil,
                 scheduleTeacherID: scheduleRoster?.teacherID,
-                scheduleProfile: scheduleRoster == nil ? nil : TeachingScheduleProfile(settings: draftSettings)
+                scheduleProfile: onlineConfirmed ? TeachingScheduleProfile(settings: draft) : nil
             )
-            if featureFlags.enableStudentProvisioning {
-                try TeachingStudentProvisioningService.provisionArchiveSkeleton(
-                    for: student,
-                    defaultSettings: defaultSettings,
-                    profileOverride: profile
-                )
-            }
-            onConfirm(student, profile)
+            let initialStudent = student
+            stage = "folders"
+            let (profile, warning) = await Task.detached(priority: .utility) {
+                var profile = draft
+                var warning: String?
+                do {
+                    if let basePath = draft.syncBaseFolderPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !basePath.isEmpty {
+                        profile.syncBaseFolderPath = try TeachingStudentSyncFolderFactory.createStudentSyncFolder(
+                            baseFolderPath: basePath, studentName: initialStudent.name, reuseExisting: true
+                        ).path
+                    }
+                } catch {
+                    profile.syncBaseFolderPath = nil
+                    let failure = error as NSError
+                    TeachingDebugLogStore.append("create optional=sync-folder domain=\(failure.domain) code=\(failure.code)",
+                                                 category: "Student.Write", force: true)
+                    warning = "同步文件夹待补齐：\(error.localizedDescription)"
+                }
+                if provision {
+                    do {
+                        try TeachingStudentProvisioningService.provisionArchiveSkeleton(
+                            for: initialStudent, defaultSettings: defaults, profileOverride: profile
+                        )
+                    } catch {
+                        let failure = error as NSError
+                        TeachingDebugLogStore.append("create optional=archive domain=\(failure.domain) code=\(failure.code)",
+                                                     category: "Student.Write", force: true)
+                        let archiveWarning = "档案待补齐：\(error.localizedDescription)"
+                        warning = warning.map { $0 + "；" + archiveWarning } ?? archiveWarning
+                    }
+                }
+                return (profile, warning)
+            }.value
+            if warning != nil, onlineConfirmed { student.scheduleArchivePending = true }
+            stage = "local-save"
+            try await onConfirm(student, profile, warning.map { "学生已创建。\($0)" })
             dismiss()
         } catch {
-            statusMessage = "建档失败：\(error.localizedDescription)"
+            let failure = error as NSError
+            TeachingDebugLogStore.append("create stage=\(stage) onlineConfirmed=\(onlineConfirmed) domain=\(failure.domain) code=\(failure.code)",
+                                         category: "Student.Write", force: true)
+            statusMessage = onlineConfirmed
+                ? "排课网已创建，本机保存失败：\(error.localizedDescription)"
+                : "建档失败：\(error.localizedDescription)"
         }
     }
 }

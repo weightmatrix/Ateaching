@@ -86,6 +86,23 @@ nonisolated enum TeachingStudentSettingsStore {
         try saveSnapshot(snapshot, fileManager: fileManager)
     }
 
+    static func insertStudent(_ student: TeachingStudentItem, profile: TeachingStudentProfileSettings) throws {
+        var snapshot = try loadSnapshot()
+        guard !snapshot.hasCloudConflict else {
+            throw TeachingScheduleStudentSync.failure("学生设置存在 iCloud 冲突，请先检查同步状态。")
+        }
+        guard !snapshot.students.contains(where: { $0.id == student.id }) else { return }
+        guard !snapshot.students.contains(where: {
+            $0.name.compare(student.name, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
+        }) else {
+            throw TeachingScheduleStudentSync.failure("已有同名学生，请先确认排课匹配。")
+        }
+        snapshot.students.append(student)
+        snapshot.studentProfiles[student.id.uuidString] = profile.normalized()
+        guard snapshot.validationIssues().isEmpty else { throw StoreError.invalidData }
+        try saveSnapshot(snapshot)
+    }
+
     static func loadStudentProfile(
         studentID: UUID,
         fileManager: FileManager = .default

@@ -102,10 +102,12 @@ struct TeachingHomeView: View {
                 TeachingStudentSystemSettingsView()
             }
             .sheet(isPresented: $showAddStudentSheet) {
-                TeachingAddStudentSheet(existingStudents: students) { student, profile in
-                    students.append(student)
-                    saveStudentsToSettings()
-                    saveProfileOverrideIfNeeded(profile, for: student)
+                TeachingAddStudentSheet(existingStudents: students) { student, profile, warning in
+                    try await Task.detached(priority: .utility) {
+                        try TeachingStudentSettingsStore.insertStudent(student, profile: profile)
+                    }.value
+                    loadStudentsFromSettings()
+                    statusMessage = warning ?? "学生已创建。"
                 }
             }
             .sheet(item: $editingProfileStudent) { student in
@@ -1152,27 +1154,6 @@ struct TeachingHomeView: View {
             loadedStudentsBaseline = students
         } catch {
             statusMessage = "学生设置保存失败：\(error.localizedDescription)"
-        }
-    }
-
-    private func saveProfileOverrideIfNeeded(_ profile: TeachingStudentProfileSettings, for student: TeachingStudentItem) {
-        let normalized = profile.normalized()
-        let hasOverride =
-            normalized.studentInfoTemplateID != nil ||
-            normalized.studentNameKeyID != nil ||
-            normalized.classInfoTemplateID != nil ||
-            normalized.classInfoNameKeyID != nil ||
-            normalized.classInfoContentKeyID != nil ||
-            normalized.classInfoTimeKeyID != nil ||
-            !normalized.lessonPlanFolderIDs.isEmpty ||
-            normalized.workbookFileID != nil ||
-            normalized.syncBaseFolderPath != nil ||
-            normalized.lessonStatistics != TeachingStudentLessonStatisticsSettings()
-        guard hasOverride else { return }
-        do {
-            try TeachingStudentSettingsStore.saveStudentProfile(normalized, studentID: student.id)
-        } catch {
-            statusMessage = "学生覆盖配置保存失败：\(error.localizedDescription)"
         }
     }
 

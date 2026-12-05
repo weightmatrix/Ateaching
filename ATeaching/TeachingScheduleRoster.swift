@@ -203,6 +203,13 @@ extension TeachingScheduleSession {
         _ = try await request(url, method: "POST", body: body)
     }
 
+    func allocateStudentID() async throws -> UUID {
+        struct Allocation: Decodable { let uuid: UUID }
+        let url = resource.appendingPathComponent("student-id", isDirectory: true)
+        let data = try await request(url, method: "POST")
+        return try JSONDecoder().decode(Allocation.self, from: data).uuid
+    }
+
     struct CreatedStudent: Decodable {
         let uuid: UUID
         let name: String
@@ -537,7 +544,7 @@ struct TeachingScheduleInitializationView: View {
     @State private var busy = false
 
     var body: some View {
-        AppSettingsPage(title: "排课网初始化", subtitle: "关联排课网所有未进入回收站的学生") {
+        AppSettingsPage(title: "学生配置", subtitle: "确认建议匹配，或手动选择授课学生") {
             AppSettingsCard(title: "学生名单", systemImage: "person.2") {
                 Button("刷新排课名单") { run { try await reload() } }.disabled(busy)
                 if let roster {
@@ -554,12 +561,12 @@ struct TeachingScheduleInitializationView: View {
                                     get: { choices[remote.id] },
                                     set: { choices[remote.id] = $0 }
                                 )) {
-                                    Text("新建档案").tag(UUID?.none)
-                                    ForEach(localStudents.filter { $0.scheduleTeacherID == nil }) { student in
+                                    Text("暂不匹配").tag(UUID?.none)
+                                    ForEach(localStudents.filter { $0.scheduleTeacherID == nil && $0.scheduleStudentID == nil }) { student in
                                         Text(student.name).tag(Optional(student.id))
                                     }
                                 }
-                                Button("关联") {
+                                Button(choices[remote.id] == nil ? "添加到授课" : "确认匹配") {
                                     run {
                                         try await TeachingScheduleStudentSync.adopt(
                                             remote, teacherID: roster.teacherID, localID: choices[remote.id]
@@ -587,6 +594,16 @@ struct TeachingScheduleInitializationView: View {
         try TeachingScheduleStudentSync.syncMatchedColors(roster)
         try await connection.publishCatalog()
         localStudents = try TeachingStudentSettingsStore.loadSnapshot().students
+        let claimed = Set(localStudents.filter { $0.scheduleTeacherID == roster.teacherID }.compactMap(\.scheduleStudentID))
+        let keepLocal = Set(UserDefaults.standard.stringArray(forKey: "teaching.schedule.localOnly.\(roster.teacherID.uuidString)") ?? [])
+        let matches = TeachingScheduleNameMatching.suggestions(
+            local: localStudents.filter { $0.scheduleTeacherID == nil && $0.scheduleStudentID == nil }
+                .map { ($0.id, $0.name) },
+            remote: roster.students.filter { !$0.recycled && !claimed.contains($0.id) }.map { ($0.id, $0.name) }
+        )
+        choices = Dictionary(uniqueKeysWithValues: matches.compactMap { local, remote in
+            keepLocal.contains(local.uuidString) ? nil : (remote, local)
+        })
     }
 
     private func run(_ action: @escaping @MainActor () async throws -> Void) {

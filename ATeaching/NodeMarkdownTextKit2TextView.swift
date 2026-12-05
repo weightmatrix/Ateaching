@@ -134,6 +134,7 @@ final class NodeMarkdownTextKit2TextView: NSTextView {
 
     override func draw(_ dirtyRect: NSRect) {
         _ = drawNodeMarkdownBackgroundBars(in: dirtyRect)
+        _ = drawNodeMarkdownInlineHighlights(in: dirtyRect)
         super.draw(dirtyRect)
         _ = drawNodeMarkdownMarkers(in: dirtyRect)
         onSplitStyleDiagnostic?("draw", "")

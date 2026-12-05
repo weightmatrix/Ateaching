@@ -1873,7 +1873,7 @@ private struct NodeMarkdownTextKitRepresentable: NSViewRepresentable {
             }
 
 
-            applyLineRegex(#"==([^=\n]+)=="#) { fullRange, innerRange in
+            applyLineRegex(#"==([^\n]+?)=="#) { fullRange, innerRange in
                 applyInlineDelimiterStyle(fullRange: fullRange, innerRange: innerRange)
                 storage.addAttributes(
                     [

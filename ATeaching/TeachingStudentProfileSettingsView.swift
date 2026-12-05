@@ -101,7 +101,7 @@ struct TeachingStudentProfileSettingsView: View {
                     HStack(spacing: 12) { settingsActions }
                     VStack(alignment: .leading, spacing: 8) { settingsActions }
                 }
-                .disabled(saving || !didLoad || loadingLinkedFields || linkedFieldsError != nil)
+                .disabled(saving || !didLoad || loadingLinkedFields)
             }
         }
         .formStyle(.grouped)
@@ -333,7 +333,15 @@ struct TeachingStudentProfileSettingsView: View {
                 }
             }
             if !provision, let path = draft.syncBaseFolderPath, !path.isEmpty {
-                try TeachingStudentSyncFolderService.ensureStructure(syncRootPath: path, studentName: current.name)
+                let currentName = current.name
+                do {
+                    try await Task.detached(priority: .utility) {
+                        try TeachingStudentSyncFolderService.ensureStructure(syncRootPath: path, studentName: currentName)
+                    }.value
+                } catch {
+                    statusMessage = "学生设置已保存，文件夹待补齐：\(error.localizedDescription)"
+                    return
+                }
             }
             if provision {
                 statusMessage = draft.syncBaseFolderPath == nil
@@ -343,6 +351,9 @@ struct TeachingStudentProfileSettingsView: View {
                 statusMessage = "已保存。"
             }
         } catch {
+            let failure = error as NSError
+            TeachingDebugLogStore.append("edit domain=\(failure.domain) code=\(failure.code)",
+                                         category: "Student.Write", force: true)
             statusMessage = "保存失败：\(error.localizedDescription)"
         }
     }

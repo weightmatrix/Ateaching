@@ -89,7 +89,7 @@ extension NodeMarkdownTextKit2TextView {
         guard let visibleRange, visibleRange.length > 0 else { return 0 }
 
         var drawnCount = 0
-        nodeTextLayoutManager.ensureLayout(for: visibleTextContainerRect(in: dirtyRect))
+        var preparedLayout = false
         attributed.enumerateAttribute(
             Self.inlineHighlightBackgroundColorKey,
             in: visibleRange,
@@ -98,6 +98,10 @@ extension NodeMarkdownTextKit2TextView {
             guard let color = value as? NSColor,
                   range.length > 0,
                   let layout = rowLayout(containing: range) else { return }
+            if !preparedLayout {
+                nodeTextLayoutManager.ensureLayout(for: visibleTextContainerRect(in: dirtyRect))
+                preparedLayout = true
+            }
             let lineFragments = highlightLineFragments(for: range)
             color.setFill()
             let highlightRects = inlineHighlightRects(
