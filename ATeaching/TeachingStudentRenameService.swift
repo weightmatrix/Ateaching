@@ -21,17 +21,7 @@ enum TeachingStudentRenameService {
             "改名需要“\(parent.lastPathComponent)”目录的写入权限。"
         }
 
-        static func matches(_ error: Error) -> Bool {
-            let failure = error as NSError
-            if failure.domain == NSCocoaErrorDomain,
-               [CocoaError.fileWriteNoPermission.rawValue, CocoaError.fileReadNoPermission.rawValue].contains(failure.code) {
-                return true
-            }
-            if failure.domain == NSPOSIXErrorDomain, [Int(EACCES), Int(EPERM)].contains(failure.code) {
-                return true
-            }
-            return (failure.userInfo[NSUnderlyingErrorKey] as? Error).map(matches) ?? false
-        }
+
     }
 
     private struct FileMove {
@@ -298,7 +288,7 @@ enum TeachingStudentRenameService {
             for move in moves {
                 do {
                     completedMoves.append(try performMove(move, fileManager: fileManager))
-                } catch where SyncFolderPermissionError.matches(error)
+                } catch where TeachingSecurityScopedAccess.isPermissionError(error)
                     && move.destination.path == newProfile.syncBaseFolderPath {
                     throw SyncFolderPermissionError(parent: move.source.deletingLastPathComponent())
                 }

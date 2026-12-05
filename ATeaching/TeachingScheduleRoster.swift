@@ -291,7 +291,7 @@ enum TeachingScheduleStudentSync {
         }
     }
 
-    static func adopt(_ remote: TeachingScheduleRoster.Student, teacherID: UUID, localID: UUID?) async throws {
+    static func adopt(_ remote: TeachingScheduleRoster.Student, teacherID: UUID, localID: UUID?, interactive: Bool = false) async throws {
         guard !remote.recycled else { return }
         let cleanName = remote.name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanName.isEmpty, cleanName != ".", cleanName != "..",
@@ -321,7 +321,7 @@ enum TeachingScheduleStudentSync {
                 requireUnchangedName: true
             )
             try applyRemoteProfile(remote, localID: remote.id)
-            try await finishRequestedArchive(studentID: remote.id)
+            try await finishRequestedArchive(studentID: remote.id, interactive: interactive)
             NotificationCenter.default.post(name: .teachingStudentsDidChange, object: nil)
             return
         } else {
@@ -347,10 +347,33 @@ enum TeachingScheduleStudentSync {
         }
         try TeachingStudentSettingsStore.saveSnapshot(snapshot)
         NotificationCenter.default.post(name: .teachingStudentsDidChange, object: nil)
-        try await finishRequestedArchive(studentID: remote.id)
+        try await finishRequestedArchive(studentID: remote.id, interactive: interactive)
     }
 
-    private static func finishRequestedArchive(studentID: UUID) async throws {
+    private struct SyncFolderAuthorizationRequired: LocalizedError {
+        let directory: URL
+
+        var errorDescription: String? {
+            "学生已匹配。请授权“\(directory.lastPathComponent)”后补齐同步文件夹。"
+        }
+    }
+
+    static func finishRequestedArchive(studentID: UUID, interactive: Bool = false) async throws {
+        do {
+            try await completeRequestedArchive(studentID: studentID)
+        } catch let failure as SyncFolderAuthorizationRequired {
+            #if os(macOS)
+            if interactive {
+                try TeachingSecurityScopedAccess.authorizeStudentFolder(failure.directory, actionDescription: "学生建档")
+                try await completeRequestedArchive(studentID: studentID)
+                return
+            }
+            #endif
+            throw failure
+        }
+    }
+
+    private static func completeRequestedArchive(studentID: UUID) async throws {
         let baseline = try TeachingStudentSettingsStore.loadSnapshot()
         guard !baseline.hasCloudConflict,
               let student = baseline.students.first(where: { $0.id == studentID }) else { return }
@@ -362,10 +385,16 @@ enum TeachingScheduleStudentSync {
 
         let syncPath = try await Task.detached(priority: .utility) {
             let defaults = try TeachingStudentSettingsStore.loadStudentSystemSettings()
-            let syncPath = try TeachingStudentSyncFolderFactory.ensureStudentSyncFolder(
-                studentName: student.name, linkedPath: profile.syncBaseFolderPath,
-                defaultBasePath: defaults.syncBaseFolderPath
-            )
+            let syncPath: String?
+            do {
+                syncPath = try TeachingStudentSyncFolderFactory.ensureStudentSyncFolder(
+                    studentName: student.name, linkedPath: profile.syncBaseFolderPath,
+                    defaultBasePath: defaults.syncBaseFolderPath
+                )
+            } catch where TeachingSecurityScopedAccess.isPermissionError(error) {
+                guard let path = missingLink ? defaults.syncBaseFolderPath : profile.syncBaseFolderPath else { throw error }
+                throw SyncFolderAuthorizationRequired(directory: URL(fileURLWithPath: path, isDirectory: true))
+            }
             if pending, try TeachingStudentSettingsStore.loadFeatureFlags().enableStudentProvisioning {
                 try TeachingStudentProvisioningService.provisionArchiveSkeleton(
                     for: student, defaultSettings: defaults, profileOverride: profile
@@ -539,6 +568,7 @@ enum TeachingScheduleStudentSync {
 struct TeachingScheduleInitializationView: View {
     @State private var roster: TeachingScheduleRoster?
     @State private var localStudents: [TeachingStudentItem] = []
+    @State private var missingSyncFolderIDs: Set<UUID> = []
     @State private var choices: [UUID: UUID] = [:]
     @State private var message = ""
     @State private var busy = false
@@ -556,6 +586,15 @@ struct TeachingScheduleInitializationView: View {
                                 $0.scheduleTeacherID == roster.teacherID && $0.scheduleStudentID == remote.id
                             }) {
                                 Text(matched.name).foregroundStyle(.secondary)
+                                if matched.scheduleArchivePending == true || missingSyncFolderIDs.contains(matched.id) {
+                                    Button("补齐同步文件夹") {
+                                        run {
+                                            try await TeachingScheduleStudentSync.finishRequestedArchive(studentID: matched.id, interactive: true)
+                                            try refreshLocalStudents()
+                                        }
+                                    }
+                                    .disabled(busy)
+                                }
                             } else {
                                 Picker("对应授课学生", selection: Binding(
                                     get: { choices[remote.id] },
@@ -569,9 +608,9 @@ struct TeachingScheduleInitializationView: View {
                                 Button(choices[remote.id] == nil ? "添加到授课" : "确认匹配") {
                                     run {
                                         try await TeachingScheduleStudentSync.adopt(
-                                            remote, teacherID: roster.teacherID, localID: choices[remote.id]
+                                            remote, teacherID: roster.teacherID, localID: choices[remote.id], interactive: true
                                         )
-                                        localStudents = try TeachingStudentSettingsStore.loadSnapshot().students
+                                        try refreshLocalStudents()
                                     }
                                 }
                                 .disabled(busy)
@@ -593,7 +632,7 @@ struct TeachingScheduleInitializationView: View {
         self.roster = roster
         try TeachingScheduleStudentSync.syncMatchedColors(roster)
         try await connection.publishCatalog()
-        localStudents = try TeachingStudentSettingsStore.loadSnapshot().students
+        try refreshLocalStudents()
         let claimed = Set(localStudents.filter { $0.scheduleTeacherID == roster.teacherID }.compactMap(\.scheduleStudentID))
         let keepLocal = Set(UserDefaults.standard.stringArray(forKey: "teaching.schedule.localOnly.\(roster.teacherID.uuidString)") ?? [])
         let matches = TeachingScheduleNameMatching.suggestions(
@@ -606,6 +645,17 @@ struct TeachingScheduleInitializationView: View {
         })
     }
 
+    private func refreshLocalStudents() throws {
+        let snapshot = try TeachingStudentSettingsStore.loadSnapshot()
+        localStudents = snapshot.students
+        missingSyncFolderIDs = []
+        if let base = snapshot.studentSystem.syncBaseFolderPath, !base.isEmpty {
+            missingSyncFolderIDs = Set(snapshot.students.filter {
+                snapshot.studentProfiles[$0.id.uuidString]?.syncBaseFolderPath?.isEmpty ?? true
+            }.map(\.id))
+        }
+    }
+
     private func run(_ action: @escaping @MainActor () async throws -> Void) {
         guard !busy else { return }
         busy = true
@@ -613,7 +663,10 @@ struct TeachingScheduleInitializationView: View {
         Task {
             defer { busy = false }
             do { try await action() }
-            catch { message = error.localizedDescription }
+            catch {
+                message = error.localizedDescription
+                try? refreshLocalStudents()
+            }
         }
     }
 }

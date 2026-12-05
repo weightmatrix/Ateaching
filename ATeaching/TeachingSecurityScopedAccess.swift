@@ -134,13 +134,30 @@ nonisolated enum TeachingSecurityScopedAccess {
         }
     }
 
+    static func isPermissionError(_ error: Error) -> Bool {
+        let failure = error as NSError
+        if failure.domain == NSCocoaErrorDomain,
+           [CocoaError.fileWriteNoPermission.rawValue, CocoaError.fileReadNoPermission.rawValue].contains(failure.code) {
+            return true
+        }
+        if failure.domain == NSPOSIXErrorDomain, [Int(EACCES), Int(EPERM)].contains(failure.code) {
+            return true
+        }
+        return (failure.userInfo[NSUnderlyingErrorKey] as? Error).map(isPermissionError) ?? false
+    }
+
     #if os(macOS)
     @MainActor
     static func authorizeParentForStudentRename(_ parent: URL) throws {
+        try authorizeStudentFolder(parent, actionDescription: "学生改名")
+    }
+
+    @MainActor
+    static func authorizeStudentFolder(_ folder: URL, actionDescription: String) throws {
         let selected = try requestWritableAuthorization(
-            for: parent,
-            actionDescription: "学生改名",
-            initialDirectory: parent
+            for: folder,
+            actionDescription: actionDescription,
+            initialDirectory: folder
         )
         try storeBookmark(for: selected)
     }

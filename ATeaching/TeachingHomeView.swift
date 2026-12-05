@@ -936,7 +936,7 @@ struct TeachingHomeView: View {
                   roster.students.first(where: { $0.id == remoteID })?.name == remote.name else {
                 throw TeachingScheduleStudentSync.failure("排课名单已变化，请刷新后确认。")
             }
-            try await TeachingScheduleStudentSync.adopt(remote, teacherID: fresh.teacherID, localID: local?.id)
+            try await TeachingScheduleStudentSync.adopt(remote, teacherID: fresh.teacherID, localID: local?.id, interactive: true)
             if let local {
                 manualScheduleMatches.removeValue(forKey: local.id)
                 setScheduleLocalOnly(local.id, keepLocal: false)
