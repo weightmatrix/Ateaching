@@ -32,7 +32,7 @@ struct TeachingStudentProfileSettingsView: View {
         Form {
             Section("学生") {
                 TextField("学生姓名", text: $name)
-                TeachingStudentAvatarPicker(selection: $icon)
+                TeachingStudentAvatarPicker(selection: $icon, color: avatarColor)
             }
 
             Section("学生颜色") {
@@ -151,9 +151,17 @@ struct TeachingStudentProfileSettingsView: View {
         Button("重跑建档") { Task { await save(provision: true) } }.appGlassButtonStyle()
     }
 
+    private var activeColorHex: String? {
+        chosenColor ?? remote?.color ?? currentStudent?.scheduleColorHex ?? student.scheduleColorHex
+    }
+
+    private var avatarColor: Color {
+        activeColorHex.flatMap(TeachingScheduleStudentColors.color) ?? (currentStudent ?? student).displayColor
+    }
+
     private var colorControls: some View {
-        let activeHex = chosenColor ?? remote?.color ?? currentStudent?.scheduleColorHex ?? student.scheduleColorHex
-        let preview = activeHex.flatMap(TeachingScheduleStudentColors.color) ?? student.displayColor
+        let activeHex = activeColorHex
+        let preview = avatarColor
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 Circle().fill(preview).frame(width: 19, height: 19)
@@ -376,11 +384,24 @@ struct TeachingStudentProfileSettingsView: View {
 
 }
 
-struct TeachingStudentAvatarPicker: View {
-    @Environment(\.colorScheme) private var colorScheme
-    @Binding var selection: String
+struct TeachingStudentAvatar: View {
+    let symbol: String
+    let color: Color
 
-    private let hues: [Double] = [0.67, 0.09, 0.94, 0.77, 0.37, 0.01, 0.58, 0.48]
+    var body: some View {
+        Image(systemName: symbol)
+            .symbolRenderingMode(.monochrome)
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(color)
+            .frame(width: 32, height: 32)
+            .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 9))
+            .accessibilityHidden(true)
+    }
+}
+
+struct TeachingStudentAvatarPicker: View {
+    @Binding var selection: String
+    let color: Color
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
@@ -388,52 +409,30 @@ struct TeachingStudentAvatarPicker: View {
                 .font(.subheadline.weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 44), spacing: 8)], spacing: 8) {
-                ForEach(Array(TeachingStudentItem.supportedIcons.enumerated()), id: \.element) { index, symbol in
-                    avatarButton(symbol, hue: hues[index % hues.count])
+                ForEach(TeachingStudentItem.supportedIcons, id: \.self) { symbol in
+                    let selected = selection == symbol
+                    let label = TeachingStudentItem.displayName(forIcon: symbol)
+                    Button { selection = symbol } label: {
+                        TeachingStudentAvatar(symbol: symbol, color: color)
+                            .frame(width: 44, height: 44)
+                            .overlay(alignment: .topTrailing) {
+                                if selected {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .symbolRenderingMode(.palette)
+                                        .foregroundStyle(.white, color)
+                                        .accessibilityHidden(true)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(label)
+                    .accessibilityLabel(label)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
         }
         .padding(.vertical, 4)
-    }
-
-    private func avatarButton(_ symbol: String, hue: Double) -> some View {
-        let selected = selection == symbol
-        let dark = colorScheme == .dark
-        let tint = Color(hue: hue, saturation: dark ? 0.37 : 0.76, brightness: dark ? 0.96 : 0.63)
-        let label = TeachingStudentItem.displayName(forIcon: symbol)
-        let tile = RoundedRectangle(cornerRadius: 14, style: .continuous)
-        return Button {
-            selection = symbol
-        } label: {
-            Image(systemName: symbol == "person.fill" ? "face.smiling.fill" : symbol)
-                .font(.system(size: 20, weight: .semibold, design: .rounded))
-                .symbolRenderingMode(.hierarchical)
-                .foregroundStyle(tint)
-                .frame(width: 44, height: 44)
-                .background {
-                    tile.fill(.thinMaterial)
-                    tile.fill(
-                        LinearGradient(
-                            colors: [tint.opacity(selected ? 0.40 : 0.18), tint.opacity(0.06)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                }
-                .overlay(alignment: .topTrailing) {
-                    if selected {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 11, weight: .bold))
-                            .symbolRenderingMode(.palette)
-                            .foregroundStyle(.white, tint.opacity(0.94))
-                            .padding(3)
-                    }
-                }
-                .contentShape(tile)
-        }
-        .buttonStyle(.plain)
-        .help(label)
-        .accessibilityLabel(label)
-        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

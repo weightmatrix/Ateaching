@@ -69,10 +69,7 @@ struct TeachingStudentsSubpageView: View {
 
     private func studentRow(_ student: TeachingStudentItem) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: student.iconName)
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(student.displayColor)
-                .frame(width: 26, height: 26)
+            TeachingStudentAvatar(symbol: student.iconName, color: student.displayColor)
             Text(student.name)
                 .font(.system(size: 15, weight: .medium))
             Spacer()

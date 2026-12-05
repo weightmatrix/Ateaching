@@ -17,6 +17,11 @@ struct TeachingHomeView: View {
     @State private var statusMessage = ""
     @AppStorage("teaching.schedule.showToday") private var showsToday = true
     @State private var scheduleRoster: TeachingScheduleRoster?
+    @State private var todaySchedule: TeachingScheduleSession.TodaySchedule?
+    @State private var todayRefreshToken = UUID()
+    @State private var todayRequestID = UUID()
+    @State private var todayLoading = false
+    @State private var todayLoadError: String?
     @State private var scheduleInboxStudents: [TeachingScheduleRoster.Student] = []
     @Environment(\.scenePhase) private var scenePhase
     @State private var scheduleSyncRunning = false
@@ -200,7 +205,18 @@ struct TeachingHomeView: View {
                     catch { return }
                 }
             }
+            .task(id: todayRefreshToken) {
+                while !Task.isCancelled {
+                    await refreshTodaySchedule()
+                    do { try await Task.sleep(for: .seconds(15)) }
+                    catch { return }
+                }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active { todayRefreshToken = UUID() }
+            }
             .onChange(of: selectedPage) { previous, current in
+                if current == .teaching { todayRefreshToken = UUID() }
                 if previous == .schedule && current == .teaching {
                     Task { await syncScheduleRoster() }
                 }
@@ -210,6 +226,9 @@ struct TeachingHomeView: View {
                 scheduleLocalOnlyIDs = Set(saved.compactMap(UUID.init(uuidString:)))
             }
             .onReceive(NotificationCenter.default.publisher(for: .teachingScheduleConnectionChanged)) { _ in
+                todaySchedule = nil
+                todayLoadError = nil
+                todayRefreshToken = UUID()
                 scheduleRoster = nil
                 scheduleInboxStudents = []
                 scheduleRosterNeedsApply = false
@@ -569,6 +588,30 @@ struct TeachingHomeView: View {
             }
     }
 
+    private func refreshTodaySchedule() async {
+        guard showsToday, scenePhase != .background, let session = TeachingScheduleSession.load() else { return }
+        let requestID = UUID()
+        todayRequestID = requestID
+        todayLoading = true
+        defer {
+            if todayRequestID == requestID { todayLoading = false }
+        }
+        do {
+            let schedule = try await session.todaySchedule()
+            guard !Task.isCancelled, todayRequestID == requestID,
+                  TeachingScheduleSession.load()?.code == session.code else { return }
+            guard schedule.teacherID == session.teacherID, schedule.today?.isCurrent(on: Date()) == true else {
+                throw TeachingScheduleStudentSync.failure("排课网未返回本账号当天的课表。")
+            }
+            todaySchedule = schedule
+            todayLoadError = nil
+        } catch {
+            guard !Task.isCancelled, todayRequestID == requestID,
+                  TeachingScheduleSession.load()?.code == session.code else { return }
+            todayLoadError = error.localizedDescription
+        }
+    }
+
     private func websiteTodayStudents(
         from visibleStudents: [TeachingStudentItem], now: Date
     ) -> (students: [TeachingStudentItem], heading: String?) {
@@ -576,14 +619,14 @@ struct TeachingHomeView: View {
         guard let session = TeachingScheduleSession.load() else {
             return ([], "今日 · \(TeachingScheduleSession.signInNotice ?? "请登录排课教师账号")")
         }
-        guard let roster = scheduleRoster,
-              session.teacherID == roster.teacherID,
-              let today = roster.today, today.isCurrent(on: now) else {
-            return ([], statusMessage.hasPrefix("排课：") ? "今日 · 课表加载失败" : "今日 · 正在载入课表")
+        guard let schedule = todaySchedule, session.teacherID == schedule.teacherID,
+              let today = schedule.today, today.isCurrent(on: now) else {
+            if todayLoadError != nil { return ([], "今日 · 课表加载失败") }
+            return ([], todayLoading ? "今日 · 正在载入课表" : "今日 · 等待刷新课表")
         }
         guard !today.studentIDs.isEmpty else { return ([], "今日 · 暂无课程") }
         let linked = visibleStudents.compactMap { student -> (UUID, TeachingStudentItem)? in
-            guard student.scheduleTeacherID == roster.teacherID, let id = student.scheduleStudentID else { return nil }
+            guard student.scheduleTeacherID == schedule.teacherID, let id = student.scheduleStudentID else { return nil }
             return (id, student)
         }
         let byID = Dictionary(linked, uniquingKeysWith: { first, _ in first })
@@ -624,6 +667,13 @@ struct TeachingHomeView: View {
             }
 
             let (today, todayHeading) = websiteTodayStudents(from: visibleStudents, now: now)
+            if showsToday, let todayLoadError {
+                HStack {
+                    Text(todayLoadError).font(.footnote).foregroundStyle(.secondary)
+                    Button("重试今日课表") { todayRefreshToken = UUID() }
+                        .disabled(todayLoading)
+                }
+            }
             if visibleStudents.isEmpty {
                 if let todayHeading {
                     Text(todayHeading)
@@ -679,7 +729,7 @@ struct TeachingHomeView: View {
             selectedCourseStudent = student
         } label: {
             HStack(spacing: 8) {
-                studentAvatar(iconName: student.iconName, color: student.displayColor)
+                TeachingStudentAvatar(symbol: student.iconName, color: student.displayColor)
                 Text(student.name)
                     .font(.callout.weight(.medium))
                     .foregroundStyle(.primary)
@@ -769,28 +819,6 @@ struct TeachingHomeView: View {
             } label: {
                 Label("设置", systemImage: "slider.horizontal.3")
             }
-        }
-    }
-
-    @ViewBuilder
-    private func studentAvatar(iconName: String, color: Color) -> some View {
-        if isFloatingLight {
-            let symbol = iconName.hasSuffix(".fill") ? String(iconName.dropLast(5)) : iconName
-            Image(systemName: symbol)
-                .symbolRenderingMode(.monochrome)
-                .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(.primary)
-                .frame(width: 32, height: 32)
-                .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 9))
-                .padding(.trailing, 2)
-                .accessibilityHidden(true)
-        } else {
-            Image(systemName: iconName)
-                .font(.system(size: usesIconNavigation ? 16 : 21, weight: .semibold))
-                .foregroundStyle(color)
-                .frame(width: usesIconNavigation ? 34 : 46, height: usesIconNavigation ? 34 : 46)
-                .background(color.opacity(0.13), in: Circle())
-                .padding(.trailing, usesIconNavigation ? 2 : 6)
         }
     }
 

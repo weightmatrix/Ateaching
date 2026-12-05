@@ -138,6 +138,26 @@ private enum TeachingPublishedCatalog {
 }
 
 extension TeachingScheduleSession {
+    struct TodaySchedule: Decodable {
+        let teacherID: UUID
+        let today: TeachingScheduleRoster.Today?
+
+        enum CodingKeys: String, CodingKey {
+            case teacherID = "teacher_id"
+            case today
+        }
+    }
+
+    func todaySchedule() async throws -> TodaySchedule {
+        let data: Data
+        do {
+            data = try await request(resource.appendingPathComponent("today", isDirectory: true), method: "GET")
+        } catch let error as NSError where error.domain == "ATeaching.Schedule" && error.code == 404 {
+            data = try await request(resource.appendingPathComponent("roster", isDirectory: true), method: "GET")
+        }
+        return try JSONDecoder().decode(TodaySchedule.self, from: data)
+    }
+
     func roster() async throws -> TeachingScheduleRoster {
         let data = try await request(resource.appendingPathComponent("roster", isDirectory: true), method: "GET")
         let roster = try JSONDecoder().decode(TeachingScheduleRoster.self, from: data)

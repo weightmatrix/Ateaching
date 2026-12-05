@@ -174,7 +174,7 @@ struct TeachingAddStudentSheet: View {
         let activeColor = effectiveColor
         return Section("基础信息") {
             TextField("学生姓名", text: $name)
-            TeachingStudentAvatarPicker(selection: $iconName)
+            TeachingStudentAvatarPicker(selection: $iconName, color: TeachingScheduleStudentColors.color(activeColor) ?? .accentColor)
             Button("自动选色") { selectedColor = nil }
                 .appGlassButtonStyle()
                 .accessibilityAddTraits(selectedColor == nil ? .isSelected : [])
