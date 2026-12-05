@@ -49,7 +49,6 @@ struct TeachingHomeView: View {
     @State private var studentSearch = ""
     @FocusState private var isStudentSearchFocused: Bool
     @State private var didLoadStudents = false
-    @State private var isApplyingStudentSnapshot = false
     @State private var studentSettingsRetryTask: Task<Void, Never>?
     @State private var showStudentSystemSettings = false
     @State private var showAddStudentSheet = false
@@ -286,7 +285,7 @@ struct TeachingHomeView: View {
                 if currentID == nil { Task { await syncScheduleRoster() } }
             }
             .onChange(of: students) { _, _ in
-                guard !isApplyingStudentSnapshot else { return }
+                guard students != loadedStudentsBaseline else { return }
                 saveStudentsToSettings()
             }
             .onReceive(NotificationCenter.default.publisher(for: .teachingCloudFileChanged)) { notification in
@@ -1121,13 +1120,6 @@ struct TeachingHomeView: View {
     }
 
     private func loadStudentsFromSettings() {
-        isApplyingStudentSnapshot = true
-        defer {
-            Task { @MainActor in
-                await Task.yield()
-                isApplyingStudentSnapshot = false
-            }
-        }
         do {
             let snapshot = try TeachingStudentSettingsStore.loadSnapshot()
             studentSettingsRetryTask?.cancel()
@@ -1305,7 +1297,7 @@ struct TeachingHomeView: View {
                 includingPropertiesForKeys: [.isDirectoryKey],
                 options: [.skipsHiddenFiles]
             )
-            let rebuilt = folderURLs.compactMap { url -> TeachingStudentItem? in
+            let discovered = folderURLs.compactMap { url -> TeachingStudentItem? in
                 let values = try? url.resourceValues(forKeys: [.isDirectoryKey])
                 guard values?.isDirectory == true else { return nil }
                 let name = url.lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1316,7 +1308,12 @@ struct TeachingHomeView: View {
                 }
                 return TeachingStudentItem(name: name)
             }
-            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            let discoveredByID = Dictionary(discovered.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let retained = existingStudents.compactMap { discoveredByID[$0.id] }
+            let existingIDs = Set(existingStudents.map(\.id))
+            let added = discovered.filter { !existingIDs.contains($0.id) }
+                .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            let rebuilt = retained + added
             students = rebuilt
             saveStudentsToSettings()
             let failedInjection = batchInjectStudentInitialization(for: rebuilt)
