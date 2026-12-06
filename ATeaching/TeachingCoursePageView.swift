@@ -702,7 +702,7 @@ struct TeachingCoursePageView: View {
             modeStatusMessage = "已经在上课中，请到随堂笔记窗口操作。"
             return
         }
-        NotificationCenter.default.post(name: .teachingReflectionTaskStarted, object: student.id)
+        TeachingReflectionTrackingStore.start(student.id)
         isRunningWorkflow = true
         modeStatusMessage = "正在准备上课..."
         Task(priority: .userInitiated) {

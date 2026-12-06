@@ -683,11 +683,7 @@ struct SingleListDocumentEditorView: View {
                     suggestedFileName: suggestedName
                 ),
                 onCompleted: {
-                    NotificationCenter.default.post(
-                        name: .teachingReflectionImageExported,
-                        object: exportedURL,
-                        userInfo: ["requestedAt": requestedAt]
-                    )
+                    TeachingReflectionTrackingStore.completeExport(of: exportedURL, requestedAt: requestedAt)
                 },
                 dataProvider: { data }
             )

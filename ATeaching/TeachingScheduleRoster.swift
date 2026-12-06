@@ -1,8 +1,6 @@
 import SwiftUI
 
 extension Notification.Name {
-    static let teachingReflectionTaskStarted = Notification.Name("ATeaching.reflectionTaskStarted")
-    static let teachingReflectionImageExported = Notification.Name("ATeaching.reflectionImageExported")
     static let teachingScheduleConnectionChanged = Notification.Name("ATeaching.scheduleConnectionChanged")
     static let teachingScheduleStudentsChanged = Notification.Name("ATeaching.scheduleStudentsChanged")
     static let teachingScheduleInboxChanged = Notification.Name("ATeaching.scheduleInboxChanged")

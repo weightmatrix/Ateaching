@@ -39,7 +39,7 @@ struct TeachingHomeView: View {
     @State private var scheduleMatchError: String?
     @State private var applyingScheduleMatch = false
     @AppStorage(TeachingReflectionTrackingPreference.key) private var isReflectionTrackingEnabled = false
-    @AppStorage("teaching.reflectionTasks") private var reflectionTaskData = Data()
+    @AppStorage(TeachingReflectionTrackingStore.tasksKey) private var reflectionTaskData = Data()
     @State private var students: [TeachingStudentItem] = []
     @State private var loadedStudentsBaseline: [TeachingStudentItem] = []
     @State private var hasLoadedStudentsSnapshot = false
@@ -154,7 +154,7 @@ struct TeachingHomeView: View {
                         navigationTitleOverride: document.title,
                         onClose: { presentedHomeStudentDocument = nil },
                         onSaveCourseExport: document.reflectionTaskID.map { taskID in
-                            { completeReflection(taskID) }
+                            { TeachingReflectionTrackingStore.complete(taskID) }
                         }
                     )
                 }
@@ -265,19 +265,6 @@ struct TeachingHomeView: View {
 
     private var observedHome: some View {
         scheduleObservedHome
-            .onReceive(NotificationCenter.default.publisher(for: .teachingReflectionTaskStarted)) { event in
-                if isReflectionTrackingEnabled, let studentID = event.object as? UUID {
-                    var tasks = reflectionTasks
-                    tasks[studentID] = TeachingReflectionTask()
-                    saveReflectionTasks(tasks)
-                }
-            }
-            .onReceive(NotificationCenter.default.publisher(for: .teachingReflectionImageExported)) { event in
-                if isReflectionTrackingEnabled, let url = event.object as? URL,
-                   let requestedAt = event.userInfo?["requestedAt"] as? Date {
-                    markSharedReflection(url, requestedAt: requestedAt)
-                }
-            }
             .onChange(of: selectedCourseStudent?.id) { _, currentID in
                 if currentID == nil { Task { await syncScheduleRoster() } }
             }
@@ -794,14 +781,14 @@ struct TeachingHomeView: View {
             if isReflectionTrackingEnabled {
                 let isPending = tasks[student.id]?.isComplete == false
                 Button {
-                    markReflectionComplete(for: student.id)
+                    TeachingReflectionTrackingStore.completeStudent(student.id)
                 } label: {
                     Label("标为完成", systemImage: "checkmark.square")
                 }
                 .disabled(!isPending)
 
                 Button {
-                    reopenReflection(for: student.id)
+                    TeachingReflectionTrackingStore.reopen(student.id)
                 } label: {
                     Label("标为未完成", systemImage: "square")
                 }
@@ -848,45 +835,7 @@ struct TeachingHomeView: View {
     }
 
     private var reflectionTasks: [UUID: TeachingReflectionTask] {
-        (try? JSONDecoder().decode([UUID: TeachingReflectionTask].self, from: reflectionTaskData)) ?? [:]
-    }
-
-    private func saveReflectionTasks(_ tasks: [UUID: TeachingReflectionTask]) {
-        if let data = try? JSONEncoder().encode(tasks) {
-            reflectionTaskData = data
-        }
-    }
-
-    private func markReflectionComplete(for studentID: UUID) {
-        if let task = reflectionTasks[studentID] {
-            completeReflection(task.id)
-        }
-    }
-
-    private func reopenReflection(for studentID: UUID) {
-        guard isReflectionTrackingEnabled else { return }
-        var tasks = reflectionTasks
-        var task = tasks[studentID] ?? TeachingReflectionTask()
-        task.id = UUID()
-        task.isComplete = false
-        tasks[studentID] = task
-        saveReflectionTasks(tasks)
-    }
-
-    private func completeReflection(_ taskID: UUID) {
-        guard isReflectionTrackingEnabled else { return }
-        var tasks = reflectionTasks
-        guard let studentID = tasks.first(where: { $0.value.id == taskID })?.key else { return }
-        tasks[studentID]?.isComplete = true
-        saveReflectionTasks(tasks)
-    }
-
-    private func markSharedReflection(_ url: URL, requestedAt: Date) {
-        guard let student = students.first(where: { $0.name == url.deletingLastPathComponent().lastPathComponent }),
-              let task = reflectionTasks[student.id], task.startedAt <= requestedAt,
-              let expected = try? TeachingCourseWorkflowService.expectedClassInfoFileURL(student: student, on: task.startedAt),
-              url.standardizedFileURL == expected.standardizedFileURL else { return }
-        completeReflection(task.id)
+        TeachingReflectionTrackingStore.decode(reflectionTaskData)
     }
 
     private func openReflection(student: TeachingStudentItem, task: TeachingReflectionTask) {
@@ -1445,10 +1394,66 @@ private struct TeachingReflectionBrushMark: View {
     }
 }
 
-private struct TeachingReflectionTask: Codable {
+struct TeachingReflectionTask: Codable, Equatable {
     var id = UUID()
     var startedAt = Date()
     var isComplete = false
+}
+
+@MainActor
+enum TeachingReflectionTrackingStore {
+    static let tasksKey = "teaching.reflectionTasks"
+
+    static func decode(_ data: Data) -> [UUID: TeachingReflectionTask] {
+        (try? JSONDecoder().decode([UUID: TeachingReflectionTask].self, from: data)) ?? [:]
+    }
+
+    static func start(_ studentID: UUID) {
+        update { $0[studentID] = TeachingReflectionTask() }
+    }
+
+    static func reopen(_ studentID: UUID) {
+        update { tasks in
+            var task = tasks[studentID] ?? TeachingReflectionTask()
+            task.id = UUID()
+            task.isComplete = false
+            tasks[studentID] = task
+        }
+    }
+
+    static func completeStudent(_ studentID: UUID) {
+        update { $0[studentID]?.isComplete = true }
+    }
+
+    static func complete(_ taskID: UUID) {
+        update { tasks in
+            guard let studentID = tasks.first(where: { $0.value.id == taskID })?.key else { return }
+            tasks[studentID]?.isComplete = true
+        }
+    }
+
+    static func completeExport(of url: URL, requestedAt: Date) {
+        guard UserDefaults.standard.bool(forKey: TeachingReflectionTrackingPreference.key),
+              let students = try? TeachingStudentSettingsStore.loadStudents(),
+              let student = students.first(where: { $0.name == url.deletingLastPathComponent().lastPathComponent }) else { return }
+        update { tasks in
+            guard let task = tasks[student.id], !task.isComplete, task.startedAt <= requestedAt,
+                  let expected = try? TeachingCourseWorkflowService.expectedClassInfoFileURL(student: student, on: task.startedAt),
+                  expected.resolvingSymlinksInPath() == url.resolvingSymlinksInPath() else { return }
+            tasks[student.id]?.isComplete = true
+        }
+    }
+
+    private static func update(_ change: (inout [UUID: TeachingReflectionTask]) -> Void) {
+        let defaults = UserDefaults.standard
+        guard defaults.bool(forKey: TeachingReflectionTrackingPreference.key) else { return }
+        var tasks = decode(defaults.data(forKey: tasksKey) ?? Data())
+        let before = tasks
+        change(&tasks)
+        if tasks != before, let data = try? JSONEncoder().encode(tasks) {
+            defaults.set(data, forKey: tasksKey)
+        }
+    }
 }
 
 private struct TeachingHomeStudentDocument: Identifiable {
