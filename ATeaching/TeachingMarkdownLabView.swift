@@ -12,6 +12,9 @@ struct TeachingMarkdownLabView: View {
     @State private var errorMessage: String?
     @State private var lessonSelection: LessonSelection?
     @State private var notebookEdit: MarkdownEditorView.SourceEdit?
+    @State private var planEdit: MarkdownEditorView.SourceEdit?
+    @State private var pendingUpdate: UpdatePresentation?
+    @State private var updateStatus: String?
     @State private var isLoadingLessonPackages = false
     @State private var isFinishing = false
     @State private var exportedPDF: URL?
@@ -24,6 +27,10 @@ struct TeachingMarkdownLabView: View {
         let sourcePath: String
         let completed: Set<UUID>
     }
+    private struct UpdatePresentation: Identifiable {
+        let id = UUID()
+        let update: TeachingMarkdownLabDocument.Update
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -33,6 +40,9 @@ struct TeachingMarkdownLabView: View {
                 Button("教案", systemImage: "book.closed", action: openLessonPlan)
                     .tint(showingLessonPlan ? .accentColor : .secondary)
                 Spacer()
+                if showingLessonPlan, let lessonPlan {
+                    Button("更新", systemImage: "arrow.clockwise") { registerPlanDrafts(lessonPlan) }
+                }
                 if let notebook = classroom.notebook, !showingLessonPlan {
                     Button(isFinishing ? "正在导出…" : "下课", systemImage: "stop.fill") { finishClass(notebook) }
                         .disabled(isFinishing)
@@ -60,16 +70,26 @@ struct TeachingMarkdownLabView: View {
                 }
                 .scrollContentBackground(.hidden)
             }
+            if let updateStatus {
+                Text(updateStatus).font(.footnote).foregroundStyle(.secondary)
+                    .padding(.horizontal)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .preference(key: MainWindowSubpages.self, value: [pageTitle])
         .sheet(item: $lessonSelection) { selection in
             TeachingMarkdownLabLessonPicker(
-                packages: selection.document.packages,
+                packages: selection.document.packages.filter { $0.id != nil },
                 completed: selection.completed
             ) { ids in
                 lessonSelection = nil
                 requestInsertion(ids, selection: selection)
+            }
+        }
+        .sheet(item: $pendingUpdate) { presentation in
+            TeachingMarkdownLabUpdatePicker(items: presentation.update.items) { selected in
+                pendingUpdate = nil
+                applyUpdate(presentation.update, selected: selected)
             }
         }
         .alert("试验课堂操作失败", isPresented: Binding(
@@ -102,6 +122,7 @@ struct TeachingMarkdownLabView: View {
                         Task { await chooseLessonPackages(for: notebook) }
                     }
                     .disabled(isLoadingLessonPackages)
+                    Button("更新", systemImage: "arrow.clockwise") { previewUpdate(notebook) }
                 }
             }
             .padding(.horizontal)
@@ -123,7 +144,7 @@ struct TeachingMarkdownLabView: View {
     }
 
     private func editor(for url: URL) -> some View {
-        MarkdownEditorView(fileURL: url, isEmbedded: true, isLessonLab: true)
+        MarkdownEditorView(fileURL: url, isEmbedded: true, sourceEdit: planEdit, isLessonLab: true)
             .id(url)
     }
 
@@ -140,6 +161,7 @@ struct TeachingMarkdownLabView: View {
         do {
             notebookEdit = nil
             exportedPDF = nil
+            updateStatus = nil
             classroom.notebook = try TeachingMarkdownLabStorage.newNotebook(for: student)
         } catch {
             errorMessage = error.localizedDescription
@@ -159,13 +181,9 @@ struct TeachingMarkdownLabView: View {
                     throw CocoaError(.fileReadInapplicableStringEncoding)
                 }
                 let document = try TeachingMarkdownLabDocument(source: source)
-                let ready = try document.assigningMissingIDs()
-                if ready != source {
-                    try TeachingMarkdownLabStorage.writeAssignedIDs(Data(ready.utf8), replacing: data, in: plan)
-                }
                 let saved = try TeachingMarkdownLabDocument(source: String(contentsOf: notebook, encoding: .utf8))
                 let completed = Set(saved.packages.compactMap { $0.source?.path == sourcePath ? $0.source?.id : nil })
-                return (try TeachingMarkdownLabDocument(source: ready), completed)
+                return (document, completed)
             }.value
             guard classroom.notebook == notebook, !showingLessonPlan else { return }
             lessonSelection = LessonSelection(
@@ -178,6 +196,37 @@ struct TeachingMarkdownLabView: View {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    private func registerPlanDrafts(_ plan: URL) {
+        planEdit = MarkdownEditorView.SourceEdit(apply: { $0 }, onError: { errorMessage = $0.localizedDescription }, afterSave: { _ in
+            let before = try TeachingMarkdownLabStorage.readDocument(plan)
+            let after = try before.assigningMissingIDs()
+            if after != before.source {
+                try TeachingMarkdownLabStorage.writeAssignedIDs(Data(after.utf8), replacing: Data(before.source.utf8), in: plan)
+            }
+            let registered = try TeachingMarkdownLabDocument(source: after)
+            updateStatus = "已入库 \(registered.packages.compactMap(\.id).count - before.packages.compactMap(\.id).count) 题。"
+        }, reloadAfterSave: true)
+    }
+
+    private func previewUpdate(_ notebook: URL) {
+        notebookEdit = MarkdownEditorView.SourceEdit(apply: { $0 }, onError: { errorMessage = $0.localizedDescription }, afterSave: { _ in
+            let plan = try TeachingMarkdownLabStorage.lessonPlan()
+            let update = try TeachingMarkdownLabDocument.Update(
+                notebook: TeachingMarkdownLabStorage.readDocument(notebook),
+                plan: TeachingMarkdownLabStorage.readDocument(plan), notebookURL: notebook, planURL: plan
+            )
+            pendingUpdate = UpdatePresentation(update: update)
+        })
+    }
+
+    private func applyUpdate(_ update: TeachingMarkdownLabDocument.Update, selected: Set<Int>) {
+        notebookEdit = MarkdownEditorView.SourceEdit(apply: { $0 }, onError: { errorMessage = $0.localizedDescription }, afterSave: { _ in
+            let result = try update.applying(newItems: selected)
+            try TeachingMarkdownLabStorage.commitUpdate(update, notebook: result.notebook, plan: result.plan)
+            updateStatus = "已回写 \(result.updated) 题，新入库 \(result.inserted) 题。"
+        }, reloadAfterSave: true)
     }
 
     private func finishClass(_ notebook: URL) {
@@ -220,6 +269,45 @@ struct TeachingMarkdownLabView: View {
     }
 }
 
+private struct TeachingMarkdownLabUpdatePicker: View {
+    let items: [TeachingMarkdownLabDocument.Update.Item]
+    let onApply: (Set<Int>) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var selected = Set<Int>()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("更新教案").font(.headline)
+            if items.isEmpty {
+                ContentUnavailableView("没有待回写或入库的题", systemImage: "checkmark.circle")
+            } else {
+                List {
+                    Section("回写到原题") {
+                        ForEach(items.filter { !$0.isNew }) { Text($0.title) }
+                    }
+                    Section("新增到当前教案末尾") {
+                        ForEach(items.filter(\.isNew)) { item in
+                            Toggle(item.title, isOn: Binding(
+                                get: { selected.contains(item.id) },
+                                set: { if $0 { selected.insert(item.id) } else { selected.remove(item.id) } }
+                            ))
+                        }
+                    }
+                }
+            }
+            HStack {
+                Spacer()
+                Button("取消", role: .cancel) { dismiss() }
+                Button("执行更新") { onApply(selected) }
+                    .disabled(selected.isEmpty && !items.contains { !$0.isNew })
+            }
+        }
+        .onAppear { selected = Set(items.filter(\.isNew).map(\.id)) }
+        .padding()
+        .frame(minWidth: 350, minHeight: 300)
+    }
+}
+
 private struct TeachingMarkdownLabLessonPicker: View {
     let packages: [TeachingMarkdownLabDocument.Package]
     let completed: Set<UUID>
@@ -231,7 +319,7 @@ private struct TeachingMarkdownLabLessonPicker: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("教案完成清单").font(.headline)
             if packages.isEmpty {
-                ContentUnavailableView("教案没有三级标题", systemImage: "book.closed")
+                ContentUnavailableView("教案还没有已入库的题", systemImage: "book.closed")
             } else {
                 List(packages.compactMap { package in package.id.map { (id: $0, title: package.title) } }, id: \.id) { package in
                     Button {
@@ -265,6 +353,42 @@ private struct TeachingMarkdownLabLessonPicker: View {
 }
 
 enum TeachingMarkdownLabStorage {
+    static func readDocument(_ url: URL) throws -> TeachingMarkdownLabDocument {
+        try TeachingMarkdownLabDocument(source: String(contentsOf: url, encoding: .utf8))
+    }
+
+    static func commitUpdate(_ update: TeachingMarkdownLabDocument.Update, notebook: String, plan: String) throws {
+        let oldPlan = Data(update.plan.source.utf8)
+        let oldNotebook = Data(update.notebook.source.utf8)
+        let newPlan = Data(plan.utf8)
+        let newNotebook = Data(notebook.utf8)
+        var coordinationError: NSError?
+        var result: Result<Void, Error>?
+        NSFileCoordinator().coordinate(
+            writingItemAt: update.planURL, options: .forReplacing,
+            writingItemAt: update.notebookURL, options: .forReplacing, error: &coordinationError
+        ) { planURL, notebookURL in
+            result = Result {
+                guard try Data(contentsOf: planURL) == oldPlan else {
+                    throw TeachingCloudFileAccess.AccessError.changed(planURL.lastPathComponent)
+                }
+                guard try Data(contentsOf: notebookURL) == oldNotebook else {
+                    throw TeachingCloudFileAccess.AccessError.changed(notebookURL.lastPathComponent)
+                }
+                if newPlan != oldPlan { try newPlan.write(to: planURL, options: .atomic) }
+                do {
+                    if newNotebook != oldNotebook { try newNotebook.write(to: notebookURL, options: .atomic) }
+                } catch {
+                    if newPlan != oldPlan { try oldPlan.write(to: planURL, options: .atomic) }
+                    throw error
+                }
+            }
+        }
+        if let coordinationError { throw coordinationError }
+        guard let result else { throw TeachingCloudFileAccess.AccessError.coordination }
+        try result.get()
+    }
+
     nonisolated static func writeAssignedIDs(_ data: Data, replacing baseline: Data, in url: URL) throws {
         var coordinationError: NSError?
         var result: Result<Void, Error>?
@@ -299,7 +423,8 @@ enum TeachingMarkdownLabStorage {
 
             """
             do {
-                try Data(sample.utf8).write(to: url, options: .withoutOverwriting)
+                let registeredSample = try TeachingMarkdownLabDocument(source: sample).assigningMissingIDs()
+                try Data(registeredSample.utf8).write(to: url, options: .withoutOverwriting)
             } catch CocoaError.fileWriteFileExists {
                 // Another window has already created the sample.
             }

@@ -883,6 +883,7 @@ struct MarkdownEditorView: View {
         let apply: (String) throws -> String
         let onError: (Error) -> Void
         var afterSave: ((String) throws -> Void)? = nil
+        var reloadAfterSave = false
     }
 
     let fileURL: URL
@@ -1119,6 +1120,7 @@ struct MarkdownEditorView: View {
                     ])
                 }
                 try sourceEdit.afterSave?(markdownText)
+                if sourceEdit.reloadAfterSave { loadFile() }
             } catch {
                 sourceEdit.onError(error)
             }
@@ -1155,7 +1157,7 @@ struct MarkdownEditorView: View {
             syntaxHeadings = syntax.headings.map { MarkdownHeading(level: $0.level, title: $0.title, utf16Offset: $0.offset) }
         }
         .onChange(of: markdownSource) { previous, newSource in
-            if let lessonDocument, lessonDocument.packages.contains(where: { $0.source != nil }),
+            if let lessonDocument, lessonDocument.packages.contains(where: { $0.id != nil }),
                TeachingMarkdownLabDocument.possibleH3Count(in: newSource.text)
                 < TeachingMarkdownLabDocument.possibleH3Count(in: previous.text) {
                 do {
