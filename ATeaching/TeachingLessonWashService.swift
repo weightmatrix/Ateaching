@@ -236,23 +236,17 @@ nonisolated enum TeachingLessonWashService {
         })
         var writtenURLs: [(url: URL, digest: String)] = []
         do {
-            let digest = try NodeMarkdownFileManager.writeReturningDigest(document: sourceDocument, meta: sourcePayload.1, to: sourceURL)
-            writtenURLs.append((sourceURL, digest))
+            try NodeMarkdownFileManager.write(document: sourceDocument, meta: sourcePayload.1, to: sourceURL)
+            writtenURLs.append((sourceURL, TeachingCloudFileAccess.digest(Data(NodeMarkdownFileManager.serialize(document: sourceDocument, meta: sourcePayload.1).utf8))))
             for write in notebookWrites {
-                let digest = try NodeMarkdownFileManager.writeReturningDigest(document: write.document, meta: write.meta, to: write.url)
-                writtenURLs.append((write.url, digest))
+                try NodeMarkdownFileManager.write(document: write.document, meta: write.meta, to: write.url)
+                writtenURLs.append((write.url, TeachingCloudFileAccess.digest(Data(NodeMarkdownFileManager.serialize(document: write.document, meta: write.meta).utf8))))
             }
         } catch {
             var rollbackErrors: [String] = []
             for item in writtenURLs.reversed() {
                 if let original = originals[item.url.standardizedFileURL.path] {
-                    do {
-                        if NodeMarkdownFileManager.isMarkdownLabFile(item.url) {
-                            try NodeMarkdownLabFileCodec.write(original, to: item.url, expectedDigest: item.digest)
-                        } else {
-                            try TeachingCloudFileAccess.write(original, to: item.url, expectedDigest: item.digest)
-                        }
-                    }
+                    do { try TeachingCloudFileAccess.write(original, to: item.url, expectedDigest: item.digest) }
                     catch { rollbackErrors.append(error.localizedDescription) }
                 }
             }
@@ -1139,9 +1133,7 @@ nonisolated enum TeachingLessonWashService {
         )
         var result: [URL] = []
         while let url = enumerator?.nextObject() as? URL {
-            let matches = ArchiveStorage.markdownLabWorkspace == nil
-                ? url.pathExtension.lowercased() == "csv" : NodeMarkdownFileManager.isMarkdownLabFile(url)
-            if matches {
+            if url.pathExtension.lowercased() == "csv" {
                 result.append(url)
             }
         }

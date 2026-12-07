@@ -1749,9 +1749,7 @@ struct MarkdownEditorView: View {
             let removed = await Task.detached(priority: .utility) {
                 let previousPaths = NodeMarkdownImageResourceManager.imagePaths(in: previous, notebookFileURL: documentURL)
                     .union(deletedByEditor)
-                let root = NodeMarkdownFileManager.isInMarkdownLab(documentURL)
-                    ? NodeMarkdownFileManager.markdownLabRootURL : try? ArchiveStorage.ensureWorkspace()
-                guard !previousPaths.isEmpty, let workspace = root else { return Set<String>() }
+                guard !previousPaths.isEmpty, let workspace = try? ArchiveStorage.ensureWorkspace() else { return Set<String>() }
                 let currentPaths = NodeMarkdownImageResourceManager.imagePaths(in: current, notebookFileURL: documentURL)
                 return NodeMarkdownImageResourceManager.unreferencedMarkdownImages(
                     candidates: previousPaths.subtracting(currentPaths), workspace: workspace

@@ -409,25 +409,6 @@ nonisolated private struct TeachingCourseSyncConflictRecord: Codable {
 }
 
 nonisolated enum TeachingCourseWorkflowService {
-    private static var nodeExtension: String {
-        ArchiveStorage.markdownLabWorkspace == nil ? "csv" : "md"
-    }
-
-    private static var collectorFileName: String {
-        ArchiveStorage.markdownLabWorkspace == nil ? "上课收集.CSV" : "上课收集.md"
-    }
-
-    private static func workspace(for student: TeachingStudentItem) throws -> URL? {
-        guard TeachingMarkdownLabScope.contains(student) else { return nil }
-        return try TeachingMarkdownLabScope.workspace()
-    }
-
-    private static func withStudentWorkspace<T>(
-        _ student: TeachingStudentItem, work: () throws -> T
-    ) throws -> T {
-        try ArchiveStorage.$markdownLabWorkspace.withValue(workspace(for: student), operation: work)
-    }
-
     static func prepareForTeaching(student: TeachingStudentItem) async throws -> TeachingCoursePreparationSummary {
         try await runStudentFolderTransaction(student: student, operation: "prepareForTeaching") {
             try await prepareForSession(student: student, createClassInfo: true)
@@ -458,9 +439,7 @@ nonisolated enum TeachingCourseWorkflowService {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 do {
-                    let result = try withStudentWorkspace(student) {
-                        try performPreviewNotebookUpdate(student: student)
-                    }
+                    let result = try performPreviewNotebookUpdate(student: student)
                     continuation.resume(returning: result)
                 } catch {
                     continuation.resume(throwing: error)
@@ -502,17 +481,12 @@ nonisolated enum TeachingCourseWorkflowService {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 do {
-                    let workspace = try excludingNotebookURL.flatMap {
-                        TeachingMarkdownLabScope.contains($0) ? try TeachingMarkdownLabScope.workspace() : nil
-                    }
-                    let summary = try ArchiveStorage.$markdownLabWorkspace.withValue(workspace) {
-                        try performDeleteH3PackageEverywhere(
-                            sourceFile: sourceFile,
-                            sourceID: sourceID,
-                            excludingNotebookURL: excludingNotebookURL,
-                            progress: progress
-                        )
-                    }
+                    let summary = try performDeleteH3PackageEverywhere(
+                        sourceFile: sourceFile,
+                        sourceID: sourceID,
+                        excludingNotebookURL: excludingNotebookURL,
+                        progress: progress
+                    )
                     continuation.resume(returning: summary)
                 } catch {
                     continuation.resume(throwing: error)
@@ -542,7 +516,7 @@ nonisolated enum TeachingCourseWorkflowService {
         // 1. 删除所有随堂笔记中引用该母本H3的包。
         let workspace = try ArchiveStorage.ensureWorkspace()
         let notebookURLs = try collectRegularFilesRecursively(root: workspace).filter {
-            $0.pathExtension.caseInsensitiveCompare(nodeExtension) == .orderedSame
+            $0.pathExtension.caseInsensitiveCompare("csv") == .orderedSame
                 && $0.lastPathComponent.hasPrefix("随堂笔记_")
         }.sorted { $0.path < $1.path }
         let excludingPath = excludingNotebookURL?.standardizedFileURL.path
@@ -1000,7 +974,10 @@ nonisolated enum TeachingCourseWorkflowService {
                     userInfo: [NSLocalizedDescriptionKey: "撤销快照不是有效的UTF-8 NodeMarkdown文件。"]
                 )
             }
-            var snapshotPayload = try NodeMarkdownFileManager.read(rawText: snapshotText, fileURL: notebookURL)
+            var snapshotPayload = NodeMarkdownFileManager.read(
+                rawText: snapshotText,
+                fileTitleFallback: notebookURL.deletingPathExtension().lastPathComponent
+            )
             let currentMeta = try NodeMarkdownFileManager.read(fileURL: notebookURL).1
             snapshotPayload.1.diskDigest = currentMeta.diskDigest
             snapshotPayload.1.diskPath = currentMeta.diskPath
@@ -1718,10 +1695,6 @@ nonisolated enum TeachingCourseWorkflowService {
     }
 
     static func lessonCompletionChecklistFiles(student: TeachingStudentItem) throws -> [URL] {
-        try withStudentWorkspace(student) { try lessonCompletionChecklistFilesInWorkspace(student: student) }
-    }
-
-    private static func lessonCompletionChecklistFilesInWorkspace(student: TeachingStudentItem) throws -> [URL] {
         let effective = try resolveEffectiveSettings(student: student)
         let lessonFolderIDs = try selectedLessonPlanFolders(effectiveSettings: effective)
         let studentFolder = try studentFolderURL(for: student)
@@ -1732,10 +1705,6 @@ nonisolated enum TeachingCourseWorkflowService {
     }
 
     static func lessonPickingRows(student: TeachingStudentItem, checklistURL: URL) throws -> [ChecklistTemplateRow] {
-        try withStudentWorkspace(student) { try lessonPickingRowsInWorkspace(student: student, checklistURL: checklistURL) }
-    }
-
-    private static func lessonPickingRowsInWorkspace(student: TeachingStudentItem, checklistURL: URL) throws -> [ChecklistTemplateRow] {
         let lessonFolderIDs = try selectedLessonPlanFolders(effectiveSettings: resolveEffectiveSettings(student: student))
         let studentFolder = try studentFolderURL(for: student)
         guard let folderID = lessonFolderIDs.first(where: {
@@ -1801,14 +1770,6 @@ nonisolated enum TeachingCourseWorkflowService {
 
     static func moveLessonPackage(student: TeachingStudentItem, source: ChecklistTemplateRow,
                                   target: ChecklistTemplateRow, before: Bool) async throws {
-        try await ArchiveStorage.$markdownLabWorkspace.withValue(workspace(for: student)) {
-            try await moveLessonPackageInWorkspace(student: student, source: source, target: target, before: before)
-        }
-    }
-
-    private static func moveLessonPackageInWorkspace(
-        student: TeachingStudentItem, source: ChecklistTemplateRow, target: ChecklistTemplateRow, before: Bool
-    ) async throws {
         guard source.level == 3, target.level == 3,
               let sourceID = UUID(uuidString: source.sourceID),
               let targetID = UUID(uuidString: target.sourceID), sourceID != targetID,
@@ -1959,16 +1920,6 @@ nonisolated enum TeachingCourseWorkflowService {
         h3RootIDs: Set<UUID>,
         destinationLessonFileURL: URL
     ) throws -> Int {
-        let workspace = try TeachingMarkdownLabScope.contains(destinationLessonFileURL)
-            ? TeachingMarkdownLabScope.workspace() : nil
-        return try ArchiveStorage.$markdownLabWorkspace.withValue(workspace) {
-            try relinkNotebookPackagesInWorkspace(h3RootIDs: h3RootIDs, destinationLessonFileURL: destinationLessonFileURL)
-        }
-    }
-
-    private static func relinkNotebookPackagesInWorkspace(
-        h3RootIDs: Set<UUID>, destinationLessonFileURL: URL
-    ) throws -> Int {
         guard !h3RootIDs.isEmpty else { return 0 }
         let lessonRoot = try lessonPlanRootURL().standardizedFileURL
         let destination = destinationLessonFileURL.standardizedFileURL
@@ -1983,7 +1934,7 @@ nonisolated enum TeachingCourseWorkflowService {
         let newSourceFile = String(destination.path.dropFirst(prefix.count))
         let archiveRoot = try ArchiveStorage.ensureArchiveRoot()
         let notebookURLs = try collectRegularFilesRecursively(root: archiveRoot).filter {
-            $0.pathExtension.caseInsensitiveCompare(nodeExtension) == .orderedSame
+            $0.pathExtension.caseInsensitiveCompare("csv") == .orderedSame
                 && $0.lastPathComponent.lowercased().hasPrefix("随堂笔记_")
         }
 
@@ -2087,10 +2038,7 @@ nonisolated enum TeachingCourseWorkflowService {
         do {
             refreshResult = try refreshNotebookBySources(document: &notebookPayload.0)
             if notebookPayload.0 != notebookBeforePreparation {
-                notebookPayload.1.diskDigest = try NodeMarkdownFileManager.writeReturningDigest(
-                    document: notebookPayload.0, meta: notebookPayload.1, to: notebookURL
-                )
-                notebookPayload.1.diskPath = notebookURL.standardizedFileURL.path
+                try NodeMarkdownFileManager.write(document: notebookPayload.0, meta: notebookPayload.1, to: notebookURL)
             }
             await releaseWriteKeys(sourceKeys)
         } catch {
@@ -2194,7 +2142,6 @@ nonisolated enum TeachingCourseWorkflowService {
     }
 
     private static func ensureInitializationReadyForTeaching(student: TeachingStudentItem) throws {
-        if TeachingMarkdownLabScope.contains(student) { return }
         let profile = try TeachingStudentSettingsStore.loadStudentProfile(studentID: student.id)
         let syncPath = profile?.syncBaseFolderPath?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !syncPath.isEmpty else {
@@ -2673,10 +2620,7 @@ nonisolated enum TeachingCourseWorkflowService {
             options: [.skipsHiddenFiles]
         )
         .filter { url in
-            guard url.pathExtension.lowercased() == nodeExtension else { return false }
-            if ArchiveStorage.markdownLabWorkspace != nil {
-                return TeachingMarkdownLabScope.contains(url)
-            }
+            guard url.pathExtension.lowercased() == "csv" else { return false }
             let metaType = (ArchiveStorage.readMetaType(fileURL: url) ?? "").lowercased()
             return metaType == "lessonplan" || metaType == "nodemarkdown" || metaType == "nodesmarkdown"
         }
@@ -2820,9 +2764,9 @@ nonisolated enum TeachingCourseWorkflowService {
             templateID = classTemplateID
         } else {
             rows = [
-                SingleListDocumentRow(id: UUID().uuidString, keyName: "姓名", content: TeachingMarkdownLabScope.contains(student) ? student.name : ""),
+                SingleListDocumentRow(id: UUID().uuidString, keyName: "姓名", content: ""),
                 SingleListDocumentRow(id: UUID().uuidString, keyName: "内容", content: ""),
-                SingleListDocumentRow(id: UUID().uuidString, keyName: "时间", content: TeachingMarkdownLabScope.contains(student) ? date : "")
+                SingleListDocumentRow(id: UUID().uuidString, keyName: "时间", content: "")
             ]
         }
 
@@ -2950,13 +2894,6 @@ nonisolated enum TeachingCourseWorkflowService {
     }
 
     private static func resolveEffectiveSettings(student: TeachingStudentItem) throws -> TeachingStudentProfileSettings {
-        if let workspace = try workspace(for: student) {
-            return TeachingStudentProfileSettings(
-                lessonPlanFolderIDs: [TeachingMarkdownLabScope.lessonFolder],
-                syncBaseFolderPath: TeachingMarkdownLabScope.studentFolder(student, in: workspace)
-                    .appendingPathComponent("导出", isDirectory: true).path
-            )
-        }
         let defaults = try TeachingStudentSettingsStore.loadStudentSystemSettings()
         let override = try TeachingStudentSettingsStore.loadStudentProfile(studentID: student.id)
         return TeachingStudentProfileSettings(
@@ -3028,31 +2965,18 @@ nonisolated enum TeachingCourseWorkflowService {
     }
 
     private nonisolated static func studentFolderURL(for student: TeachingStudentItem) throws -> URL {
-        if let workspace = try workspace(for: student) {
-            let folder = TeachingMarkdownLabScope.studentFolder(student, in: workspace)
-            guard TeachingMarkdownLabScope.contains(folder) else { throw lessonPickingError("试验档案目录无效。") }
-            return folder
-        }
-        return try ArchiveStorage.ensureArchiveRoot()
+        try ArchiveStorage.ensureArchiveRoot()
             .appendingPathComponent("学生", isDirectory: true)
             .appendingPathComponent(student.name, isDirectory: true)
     }
 
     private nonisolated static func notebookURL(for student: TeachingStudentItem) throws -> URL {
-        let name = "随堂笔记_\(student.name).\(TeachingMarkdownLabScope.contains(student) ? "md" : "CSV")"
-        let url = try studentFolderURL(for: student).appendingPathComponent(name)
-        if TeachingMarkdownLabScope.contains(student), !TeachingMarkdownLabScope.contains(url) {
-            throw lessonPickingError("试验随堂笔记路径无效。")
-        }
-        return url
+        try studentFolderURL(for: student).appendingPathComponent("随堂笔记_\(student.name).CSV", isDirectory: false)
     }
 
     private nonisolated static func sourceURLFromRelative(_ relative: String) throws -> URL? {
         let trimmed = relative.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        if let workspace = ArchiveStorage.markdownLabWorkspace {
-            return TeachingMarkdownLabScope.sourceURL(trimmed, in: workspace)
-        }
         if trimmed.hasPrefix("档案/") {
             let suffix = String(trimmed.dropFirst("档案/".count))
             guard !suffix.isEmpty else { return nil }
@@ -3151,7 +3075,7 @@ nonisolated enum TeachingCourseWorkflowService {
     private nonisolated static func appendToCollector(packageNodes: [NodeMarkdownNode]) throws -> (sourceFile: String, sourceID: String) {
         let collectorFolder = try lessonPlanRootURL().appendingPathComponent("上课收集", isDirectory: true)
         try FileManager.default.createDirectory(at: collectorFolder, withIntermediateDirectories: true)
-        let collectorURL = collectorFolder.appendingPathComponent(collectorFileName, isDirectory: false)
+        let collectorURL = collectorFolder.appendingPathComponent("上课收集.CSV", isDirectory: false)
         let payload: (NodeMarkdownDocument, NodeMarkdownFileMeta)
         if FileManager.default.fileExists(atPath: collectorURL.path) {
             payload = try NodeMarkdownFileManager.read(fileURL: collectorURL)
@@ -3193,7 +3117,7 @@ nonisolated enum TeachingCourseWorkflowService {
         if document != payload.0 {
             try NodeMarkdownFileManager.write(document: document, meta: payload.1, to: collectorURL)
         }
-        return ("上课收集/\(collectorFileName)", sourceID)
+        return ("上课收集/上课收集.CSV", sourceID)
     }
 
     private nonisolated static func appendPackageToTargetOrCollector(
@@ -3228,7 +3152,7 @@ nonisolated enum TeachingCourseWorkflowService {
     private nonisolated static func existingSourceFile(containingPackageID packageID: UUID) throws -> String? {
         let rootURL = try lessonPlanRootURL().standardizedFileURL
         let csvFiles = try collectRegularFilesRecursively(root: rootURL)
-            .filter { $0.pathExtension.caseInsensitiveCompare(nodeExtension) == .orderedSame }
+            .filter { $0.pathExtension.caseInsensitiveCompare("csv") == .orderedSame }
             .sorted { $0.path < $1.path }
         var matches: [String] = []
 
@@ -3342,7 +3266,7 @@ nonisolated enum TeachingCourseWorkflowService {
                 includingPropertiesForKeys: nil,
                 options: [.skipsHiddenFiles]
             )
-            .filter { $0.pathExtension.lowercased() == nodeExtension }
+            .filter { $0.pathExtension.lowercased() == "csv" }
             .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
 
             for chapterURL in chapterURLs {
@@ -3537,16 +3461,6 @@ nonisolated enum TeachingCourseWorkflowService {
         operation: String,
         work: () async throws -> T
     ) async throws -> T {
-        try await ArchiveStorage.$markdownLabWorkspace.withValue(workspace(for: student)) {
-            try await runStudentTransactionInWorkspace(student: student, operation: operation, work: work)
-        }
-    }
-
-    private static func runStudentTransactionInWorkspace<T>(
-        student: TeachingStudentItem,
-        operation: String,
-        work: () async throws -> T
-    ) async throws -> T {
         let studentFolder = try studentFolderURL(for: student)
         let writeKey = studentFolder.standardizedFileURL.path
         await TeachingCourseWriteCoordinator.shared.acquire(key: writeKey)
@@ -3609,7 +3523,7 @@ nonisolated enum TeachingCourseWorkflowService {
         }
         let collectorURL = try lessonPlanRootURL()
             .appendingPathComponent("上课收集", isDirectory: true)
-            .appendingPathComponent(collectorFileName, isDirectory: false)
+            .appendingPathComponent("上课收集.CSV", isDirectory: false)
         keys.insert(collectorURL.standardizedFileURL.path)
         keys.insert(collectorURL.deletingLastPathComponent().standardizedFileURL.path)
         return keys.sorted()

@@ -192,9 +192,8 @@ nonisolated enum TeachingCoursePDFExporter {
             bytes: pdfData.count
         )
 
-        let workspace = try TeachingMarkdownLabScope.contains(sourceFileURL)
-            ? TeachingMarkdownLabScope.workspace() : ArchiveStorage.ensureWorkspace()
-        let systemFolder = workspace.appendingPathComponent(ArchiveStorage.systemFolderName, isDirectory: true)
+        let systemFolder = try ArchiveStorage.ensureWorkspace()
+            .appendingPathComponent(ArchiveStorage.systemFolderName, isDirectory: true)
         try FileManager.default.createDirectory(at: systemFolder, withIntermediateDirectories: true)
         let logURL = systemFolder.appendingPathComponent("course-export-signatures.log", isDirectory: false)
 
