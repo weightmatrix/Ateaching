@@ -77,6 +77,7 @@ import WebKit
                 try await checkMarkdownBlocks()
                 try await checkHeadingAndListStyles()
                 try await checkActiveListAlignment()
+                try await checkListFormulaAlignment()
                 try await checkEmptyListCaret()
                 try await checkHierarchyTabAndMarkerColor()
                 try await checkHTMLAndQuickInput()
@@ -230,6 +231,40 @@ import WebKit
             exit(11)
         }
         print("PASS: ordered and bullet lists keep the same wrapped text coordinates while editing")
+    }
+
+    private func checkListFormulaAlignment() async throws {
+        let result = try await view.callAsyncJavaScript("""
+        const cases = ['', '- ', '  - ', '12. '];
+        return cases.map(prefix => {
+          const source = '焦点\\n\\n' + prefix + '我们$F_积$继续';
+          window.immersive.open(source, 8, 0);
+          const line = [...document.querySelectorAll('.cm-line')].find(line => line.textContent.includes('我们'));
+          const widget = line?.querySelector('.formula');
+          const ink = widget?.querySelector('.katex-html .katex-base');
+          if (!ink) return false;
+          const rect = ink.getBoundingClientRect();
+          const widgetRect = widget.getBoundingClientRect();
+          const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+          let preceding;
+          while (walker.nextNode()) {
+            const offset = walker.currentNode.textContent.indexOf('我们');
+            if (offset < 0) continue;
+            const range = document.createRange();
+            range.setStart(walker.currentNode, offset);
+            range.setEnd(walker.currentNode, offset + 2);
+            preceding = range.getBoundingClientRect();
+            break;
+          }
+          return !!preceding && rect.left >= preceding.right - 1 &&
+            rect.left >= widgetRect.left - 1 && rect.right <= widgetRect.right + 1;
+        });
+        """, contentWorld: .page)
+        guard (result as? [Bool]) == [true, true, true, true] else {
+            print("List formula alignment:", result ?? "nil")
+            exit(15)
+        }
+        print("PASS: inline formula stays inside its widget after paragraph and list text")
     }
 
     private func checkEmptyListCaret() async throws {

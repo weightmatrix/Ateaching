@@ -74,7 +74,7 @@ body { background: var(--paper); color: var(--ink); }
 .md-table-cell .formula { overflow-x: auto; vertical-align: middle; }
 .md-table-header .md-table-cell span:not(.md-link, .md-underline) { text-decoration: none; }
 .cm-editor .md-formula-closed { font-size: 1px; line-height: 1px; }
-.formula { display: inline-block; padding-inline: .15em; }
+.formula { display: inline-block; padding-inline: .15em; text-indent: 0; }
 .formula .katex-display { margin: .25em 0; }
 .native-search { background: #ffd65a88; }
 
