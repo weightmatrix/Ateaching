@@ -539,12 +539,13 @@ nonisolated enum ArchiveStorage {
     @MainActor
     static func renameItem(at itemURL: URL, to newName: String, fileManager: FileManager = .default) throws {
         let validatedName = try validateName(newName)
+        let targetURL = itemURL.deletingLastPathComponent().appendingPathComponent(validatedName, isDirectory: false)
+        guard itemURL.standardizedFileURL.path != targetURL.standardizedFileURL.path else { return }
         if TeachingLessonRenameService.handles(itemURL: itemURL, fileManager: fileManager) {
             try TeachingLessonRenameService.rename(itemURL: itemURL, to: validatedName, fileManager: fileManager)
-            return
+        } else {
+            try fileManager.moveItem(at: itemURL, to: targetURL)
         }
-        let targetURL = itemURL.deletingLastPathComponent().appendingPathComponent(validatedName, isDirectory: false)
-        try fileManager.moveItem(at: itemURL, to: targetURL)
         FrequentDocumentUsage.fileDidMove(from: itemURL, to: targetURL)
     }
 

@@ -378,6 +378,11 @@ struct FrequentDocumentsView: View {
     @State private var hasLoadedSnapshot = false
     @State private var showLoadingIndicator = false
     @State private var destination: FrequentDocumentSnapshotItem?
+    @State private var renameTarget: FrequentDocumentSnapshotItem?
+    @State private var renameName = ""
+    @State private var showRenameAlert = false
+    @State private var renameError: String?
+    @State private var showRenameError = false
 
     private var appDidBecomeActive: Notification.Name {
         #if os(macOS)
@@ -470,6 +475,19 @@ struct FrequentDocumentsView: View {
         .navigationDestination(item: $destination) { item in
             FrequentDocumentDestination(item: item)
         }
+        .alert("改名", isPresented: $showRenameAlert) {
+            TextField("新名称", text: $renameName)
+            Button("取消", role: .cancel) { renameTarget = nil }
+            Button("保存") { renameDocument() }
+                .disabled(renameName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        } message: {
+            Text("文件后缀会自动保留。")
+        }
+        .alert("改名失败", isPresented: $showRenameError) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(renameError ?? "")
+        }
     }
 
     @ViewBuilder
@@ -505,12 +523,37 @@ struct FrequentDocumentsView: View {
             .listRowBackground(isFloatingLight ? Color.clear : nil)
             .listRowSeparator(isFloatingLight ? .hidden : .automatic)
             .contextMenu {
+                Button("改名", systemImage: "pencil") {
+                    renameTarget = item
+                    renameName = url.deletingPathExtension().lastPathComponent
+                    showRenameAlert = true
+                }
                 if isPinned {
                     Button("取消置顶", systemImage: "pin.slash") { unpin(item.relativePath) }
                 } else {
                     Button("置顶", systemImage: "pin") { pin(item.relativePath) }
                 }
             }
+    }
+
+    private func renameDocument() {
+        guard let renameTarget else { return }
+        self.renameTarget = nil
+
+        do {
+            guard let item = FrequentDocumentUsage.resolve(renameTarget) else {
+                snapshotRevision += 1
+                throw CocoaError(.fileNoSuchFile)
+            }
+
+            let url = item.url
+            let name = renameName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard name != url.deletingPathExtension().lastPathComponent else { return }
+            try ArchiveStorage.renameItem(at: url, to: name + "." + url.pathExtension)
+        } catch {
+            renameError = error.localizedDescription
+            showRenameError = true
+        }
     }
 
     private func pin(_ path: String) {
