@@ -550,12 +550,41 @@ nonisolated struct NodeMarkdownFileManager {
     static let header = ["UUID", "Prefix", "Content", "SourceID", "SourceFile", "Cach"]
 
     nonisolated static func read(fileURL: URL) throws -> (NodeMarkdownDocument, NodeMarkdownFileMeta) {
+        let usesMarkdown = try usesMarkdownLabFormat(fileURL)
         let data = try TeachingCloudFileAccess.read(fileURL)
         guard let text = String(data: data, encoding: .utf8) else { throw CocoaError(.fileReadInapplicableStringEncoding) }
-        var payload = read(rawText: text, fileTitleFallback: fileURL.deletingPathExtension().lastPathComponent)
+        var payload = try read(rawText: text, fileURL: fileURL, usesMarkdown: usesMarkdown)
         payload.1.diskDigest = TeachingCloudFileAccess.digest(data)
         payload.1.diskPath = fileURL.standardizedFileURL.path
         return payload
+    }
+
+    nonisolated static func isMarkdownLabFile(_ fileURL: URL) -> Bool {
+        NodeMarkdownLabFileCodec.owns(fileURL)
+    }
+
+    nonisolated static var markdownLabRootURL: URL? { NodeMarkdownLabFileCodec.rootURL }
+
+    nonisolated static func isInMarkdownLab(_ fileURL: URL) -> Bool {
+        NodeMarkdownLabFileCodec.contains(fileURL)
+    }
+
+    private nonisolated static func usesMarkdownLabFormat(_ fileURL: URL) throws -> Bool {
+        guard fileURL.pathExtension.lowercased() == "md", NodeMarkdownLabFileCodec.claims(fileURL) else { return false }
+        guard isMarkdownLabFile(fileURL) else { throw NodeMarkdownLabFileCodec.CodecError.unsafePath }
+        return true
+    }
+
+    nonisolated static func read(rawText: String, fileURL: URL) throws -> (NodeMarkdownDocument, NodeMarkdownFileMeta) {
+        try read(rawText: rawText, fileURL: fileURL, usesMarkdown: usesMarkdownLabFormat(fileURL))
+    }
+
+    private nonisolated static func read(
+        rawText: String, fileURL: URL, usesMarkdown: Bool
+    ) throws -> (NodeMarkdownDocument, NodeMarkdownFileMeta) {
+        try usesMarkdown
+            ? NodeMarkdownLabFileCodec.read(rawText, fileURL: fileURL)
+            : read(rawText: rawText, fileTitleFallback: fileURL.deletingPathExtension().lastPathComponent)
     }
 
     nonisolated static func read(rawText: String, fileTitleFallback: String = "") -> (NodeMarkdownDocument, NodeMarkdownFileMeta) {
@@ -657,10 +686,14 @@ nonisolated struct NodeMarkdownFileManager {
 
     /// 已通过身份校验后的纯序列化+落盘，避免重复校验。
     private nonisolated static func serializeAndWrite(document: NodeMarkdownDocument, meta: NodeMarkdownFileMeta, to fileURL: URL) throws -> Data {
-        let data = Data(serialize(document: document, meta: meta).utf8)
+        let data = Data(try serializeForFile(document: document, meta: meta, to: fileURL).utf8)
         TeachingDebugLogStore.append("file=\(fileURL.lastPathComponent) nodes=\(document.nodes.count) outputBytes=\(data.count) expectedDigestPresent=\(meta.diskDigest != nil)", category: "NodeMarkdown.WriteIntent", force: true)
         let expected = meta.diskPath == fileURL.standardizedFileURL.path ? meta.diskDigest : nil
-        try TeachingCloudFileAccess.write(data, to: fileURL, expectedDigest: expected)
+        if try usesMarkdownLabFormat(fileURL) {
+            try NodeMarkdownLabFileCodec.write(data, to: fileURL, expectedDigest: expected)
+        } else {
+            try TeachingCloudFileAccess.write(data, to: fileURL, expectedDigest: expected)
+        }
         return data
     }
 
@@ -701,37 +734,48 @@ nonisolated struct NodeMarkdownFileManager {
         to fileURL: URL
     ) async -> Result<NodeMarkdownPersistResult, Error> {
         let writeKey = TeachingCourseWriteCoordinator.key(forNotebookURL: fileURL)
+        let workspace = ArchiveStorage.markdownLabWorkspace ?? (isMarkdownLabFile(fileURL) ? markdownLabRootURL : nil)
         await TeachingCourseWriteCoordinator.shared.acquire(key: writeKey)
         let result = await Task.detached(priority: .utility) { () -> Result<NodeMarkdownPersistResult, Error> in
-            do {
-                _ = NodeMarkdownImageResourceManager.restoreReferencedStashedImages(
-                    currentDocument: document,
-                    notebookFileURL: fileURL
-                )
-                let diskDocument: NodeMarkdownDocument?
-                if FileManager.default.fileExists(atPath: fileURL.path) {
-                    diskDocument = try read(fileURL: fileURL).0
-                } else { diskDocument = nil }
-                let persist = try prepareAndWrite(
-                    document: document,
-                    meta: meta,
-                    to: fileURL,
-                    comparedToDisk: diskDocument,
-                    restoreH3SourceLinksFromDisk: true
-                )
-                return .success(persist)
-            } catch {
+            ArchiveStorage.$markdownLabWorkspace.withValue(workspace) {
                 do {
-                    try TeachingCloudFileAccess.preserve(Data(serialize(document: document, meta: meta).utf8), original: fileURL, kind: "pending")
-                    return .failure(error)
-                } catch let recoveryError {
-                    return .failure(NSError(domain: "TeachingCloud", code: 3, userInfo: [NSLocalizedDescriptionKey:
-                        "保存失败：\(error.localizedDescription)；恢复副本失败：\(recoveryError.localizedDescription)。请勿关闭页面。"]))
+                    _ = try usesMarkdownLabFormat(fileURL)
+                    _ = NodeMarkdownImageResourceManager.restoreReferencedStashedImages(
+                        currentDocument: document,
+                        notebookFileURL: fileURL
+                    )
+                    let diskDocument: NodeMarkdownDocument?
+                    if FileManager.default.fileExists(atPath: fileURL.path) {
+                        diskDocument = try read(fileURL: fileURL).0
+                    } else { diskDocument = nil }
+                    let persist = try prepareAndWrite(
+                        document: document,
+                        meta: meta,
+                        to: fileURL,
+                        comparedToDisk: diskDocument,
+                        restoreH3SourceLinksFromDisk: true
+                    )
+                    return .success(persist)
+                } catch {
+                    do {
+                        let recovery = try serializeForFile(document: document, meta: meta, to: fileURL)
+                        try TeachingCloudFileAccess.preserve(Data(recovery.utf8), original: fileURL, kind: "pending")
+                        return .failure(error)
+                    } catch let recoveryError {
+                        return .failure(NSError(domain: "TeachingCloud", code: 3, userInfo: [NSLocalizedDescriptionKey:
+                            "保存失败：\(error.localizedDescription)；恢复副本失败：\(recoveryError.localizedDescription)。请勿关闭页面。"]))
+                    }
                 }
             }
         }.value
         await TeachingCourseWriteCoordinator.shared.release(key: writeKey)
         return result
+    }
+
+    nonisolated static func serializeForFile(document: NodeMarkdownDocument, meta: NodeMarkdownFileMeta, to fileURL: URL) throws -> String {
+        try usesMarkdownLabFormat(fileURL)
+            ? NodeMarkdownLabFileCodec.serialize(document: document, meta: meta)
+            : serialize(document: document, meta: meta)
     }
 
     nonisolated static func serialize(document: NodeMarkdownDocument, meta: NodeMarkdownFileMeta) -> String {

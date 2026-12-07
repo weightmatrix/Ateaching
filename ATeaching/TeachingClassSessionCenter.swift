@@ -7,6 +7,7 @@ extension Notification.Name {
 @MainActor
 final class TeachingClassSessionCenter {
     static let shared = TeachingClassSessionCenter()
+    static let markdownLab = TeachingClassSessionCenter()
 
     enum SessionKind {
         case teaching

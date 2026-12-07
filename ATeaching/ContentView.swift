@@ -330,7 +330,7 @@ struct ContentView: View {
         case .settings:
             AppSettingsView()
         case .markdownLab:
-            TeachingMarkdownLabView(classroom: $markdownLabClassroom)
+            TeachingMarkdownLabWorkspaceView(baselineClassroom: $markdownLabClassroom)
         }
     }
 }

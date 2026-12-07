@@ -74,7 +74,7 @@ nonisolated enum NodeMarkdownImageResourceManager {
     }
 
     static func formalScopeForCurrentLessonChapter(fileURL: URL) -> NodeMarkdownImageScope? {
-        guard let workspaceRoot = try? ArchiveStorage.ensureWorkspace() else { return nil }
+        guard let workspaceRoot = workspaceRoot(for: fileURL) else { return nil }
         let teachingPlanRoot = workspaceRoot
             .appendingPathComponent(ArchiveStorage.systemFolderName, isDirectory: true)
             .appendingPathComponent(ArchiveStorage.teachingPlanFolderName, isDirectory: true)
@@ -128,6 +128,9 @@ nonisolated enum NodeMarkdownImageResourceManager {
     static func resolveSourceFileURL(_ rawSourceFile: String, notebookFileURL: URL) -> URL? {
         let trimmed = rawSourceFile.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
+        if TeachingMarkdownLabScope.contains(notebookFileURL), let workspace = try? TeachingMarkdownLabScope.workspace() {
+            return TeachingMarkdownLabScope.sourceURL(trimmed, in: workspace)
+        }
         let asPath = NSString(string: trimmed)
         if asPath.isAbsolutePath {
             return URL(fileURLWithPath: trimmed)
@@ -416,7 +419,7 @@ nonisolated enum NodeMarkdownImageResourceManager {
         guard managedImageExtensions.contains(standardizedURL.pathExtension.lowercased()) else { return false }
         let notebookDirectory = notebookFileURL.deletingLastPathComponent().standardizedFileURL
         let temporaryRoot = temporaryRootURL(notebookFileURL: notebookFileURL).standardizedFileURL
-        let lessonRoot = lessonPlanRootURL()?.standardizedFileURL
+        let lessonRoot = lessonPlanRootURL(for: notebookFileURL)?.standardizedFileURL
         let isInManagedRoot = isDescendant(standardizedURL, of: notebookDirectory)
             || isDescendant(standardizedURL, of: temporaryRoot)
             || lessonRoot.map { isDescendant(standardizedURL, of: $0) } == true
@@ -503,7 +506,7 @@ nonisolated enum NodeMarkdownImageResourceManager {
     }
 
     private static func temporaryRootURL(notebookFileURL: URL) -> URL {
-        let baseURL = (try? ArchiveStorage.ensureWorkspace()) ?? notebookFileURL.deletingLastPathComponent()
+        let baseURL = workspaceRoot(for: notebookFileURL) ?? notebookFileURL.deletingLastPathComponent()
         return temporaryRootComponents.reduce(baseURL) { partialURL, component in
             partialURL.appendingPathComponent(component, isDirectory: true)
         }
@@ -595,7 +598,7 @@ nonisolated enum NodeMarkdownImageResourceManager {
         imageFileName: String,
         notebookFileURL: URL
     ) -> String? {
-        guard let lessonPlanRoot = lessonPlanRootURL(),
+        guard let lessonPlanRoot = lessonPlanRootURL(for: notebookFileURL),
               isDescendant(notebookFileURL.standardizedFileURL, of: lessonPlanRoot.standardizedFileURL) else {
             return nil
         }
@@ -624,8 +627,14 @@ nonisolated enum NodeMarkdownImageResourceManager {
         ].joined(separator: "/")
     }
 
-    private static func lessonPlanRootURL() -> URL? {
-        guard let workspaceRoot = try? ArchiveStorage.ensureWorkspace() else { return nil }
+    private static func workspaceRoot(for fileURL: URL) -> URL? {
+        if TeachingMarkdownLabScope.contains(fileURL) { return try? TeachingMarkdownLabScope.workspace() }
+        if NodeMarkdownFileManager.isInMarkdownLab(fileURL) { return NodeMarkdownFileManager.markdownLabRootURL }
+        return try? ArchiveStorage.ensureWorkspace()
+    }
+
+    private static func lessonPlanRootURL(for fileURL: URL) -> URL? {
+        guard let workspaceRoot = workspaceRoot(for: fileURL) else { return nil }
         return workspaceRoot
             .appendingPathComponent(ArchiveStorage.systemFolderName, isDirectory: true)
             .appendingPathComponent(ArchiveStorage.teachingPlanFolderName, isDirectory: true)
@@ -932,7 +941,9 @@ enum NodeMarkdownImageAssetService {
         selectedURL: URL,
         markdownDirectoryURL: URL
     ) -> NodeMarkdownImageInsertResult? {
-        guard let workspaceRoot = try? ArchiveStorage.ensureWorkspace() else { return nil }
+        let workspace = NodeMarkdownFileManager.isInMarkdownLab(markdownDirectoryURL)
+            ? NodeMarkdownFileManager.markdownLabRootURL : try? ArchiveStorage.ensureWorkspace()
+        guard let workspaceRoot = workspace else { return nil }
         let imageDirectoryURL = workspaceRoot
             .appendingPathComponent(ArchiveStorage.systemFolderName, isDirectory: true)
             .appendingPathComponent("Markdown图片", isDirectory: true)

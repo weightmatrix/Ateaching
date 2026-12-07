@@ -1356,7 +1356,7 @@ private struct TeachingSoftGoldCardBackground: View {
     }
 }
 
-private struct TeachingReflectionBrushMark: View {
+struct TeachingReflectionBrushMark: View {
     let isComplete: Bool
     var isSubtle = false
 
@@ -1403,17 +1403,22 @@ struct TeachingReflectionTask: Codable, Equatable {
 @MainActor
 enum TeachingReflectionTrackingStore {
     static let tasksKey = "teaching.reflectionTasks"
+    static let markdownLabTasksKey = "teaching.markdownLab.reflectionTasks"
+
+    private static func tasksKey(for studentID: UUID) -> String {
+        TeachingMarkdownLabScope.students.contains { $0.id == studentID } ? markdownLabTasksKey : tasksKey
+    }
 
     static func decode(_ data: Data) -> [UUID: TeachingReflectionTask] {
         (try? JSONDecoder().decode([UUID: TeachingReflectionTask].self, from: data)) ?? [:]
     }
 
     static func start(_ studentID: UUID) {
-        update { $0[studentID] = TeachingReflectionTask() }
+        update(key: tasksKey(for: studentID)) { $0[studentID] = TeachingReflectionTask() }
     }
 
     static func reopen(_ studentID: UUID) {
-        update { tasks in
+        update(key: tasksKey(for: studentID)) { tasks in
             var task = tasks[studentID] ?? TeachingReflectionTask()
             task.id = UUID()
             task.isComplete = false
@@ -1422,21 +1427,23 @@ enum TeachingReflectionTrackingStore {
     }
 
     static func completeStudent(_ studentID: UUID) {
-        update { $0[studentID]?.isComplete = true }
+        update(key: tasksKey(for: studentID)) { $0[studentID]?.isComplete = true }
     }
 
     static func complete(_ taskID: UUID) {
-        update { tasks in
+        update(key: tasksKey) { tasks in
             guard let studentID = tasks.first(where: { $0.value.id == taskID })?.key else { return }
             tasks[studentID]?.isComplete = true
         }
     }
 
     static func completeExport(of url: URL, requestedAt: Date) {
-        guard UserDefaults.standard.bool(forKey: TeachingReflectionTrackingPreference.key),
-              let students = try? TeachingStudentSettingsStore.loadStudents(),
+        guard UserDefaults.standard.bool(forKey: TeachingReflectionTrackingPreference.key) else { return }
+        let students = TeachingMarkdownLabScope.contains(url)
+            ? TeachingMarkdownLabScope.students : try? TeachingStudentSettingsStore.loadStudents()
+        guard let students,
               let student = students.first(where: { $0.name == url.deletingLastPathComponent().lastPathComponent }) else { return }
-        update { tasks in
+        update(key: tasksKey(for: student.id)) { tasks in
             guard let task = tasks[student.id], !task.isComplete, task.startedAt <= requestedAt,
                   let expected = try? TeachingCourseWorkflowService.expectedClassInfoFileURL(student: student, on: task.startedAt),
                   expected.resolvingSymlinksInPath() == url.resolvingSymlinksInPath() else { return }
@@ -1444,14 +1451,14 @@ enum TeachingReflectionTrackingStore {
         }
     }
 
-    private static func update(_ change: (inout [UUID: TeachingReflectionTask]) -> Void) {
+    private static func update(key: String, _ change: (inout [UUID: TeachingReflectionTask]) -> Void) {
         let defaults = UserDefaults.standard
         guard defaults.bool(forKey: TeachingReflectionTrackingPreference.key) else { return }
-        var tasks = decode(defaults.data(forKey: tasksKey) ?? Data())
+        var tasks = decode(defaults.data(forKey: key) ?? Data())
         let before = tasks
         change(&tasks)
         if tasks != before, let data = try? JSONEncoder().encode(tasks) {
-            defaults.set(data, forKey: tasksKey)
+            defaults.set(data, forKey: key)
         }
     }
 }

@@ -28,6 +28,7 @@ private final class NodeMarkdownPackageCutClipboard {
     }
 
     static let shared = NodeMarkdownPackageCutClipboard()
+    static let markdownLab = NodeMarkdownPackageCutClipboard()
     private(set) var payload: Payload?
 
     func store(_ payload: Payload) {
@@ -355,7 +356,7 @@ struct NodeMarkdownEditorView: View {
                 return
             }
             if !isReadOnlyRendered,
-               TeachingClassSessionCenter.shared.shouldAutoFinishOnDisappear(for: fileURL.path) {
+               classSessionCenter.shouldAutoFinishOnDisappear(for: fileURL.path) {
                 saveAndSyncClassSessionForWindowClose(finishClass: true)
             } else if isClassSessionEditor {
                 saveAndSyncClassSessionForWindowClose(finishClass: false)
@@ -784,7 +785,7 @@ struct NodeMarkdownEditorView: View {
             },
             canPasteNodePackage: {
                 !pendingCutPackageNodes.isEmpty
-                    || (isLessonPlanEditor && NodeMarkdownPackageCutClipboard.shared.payload != nil)
+                    || (isLessonPlanEditor && packageCutClipboard.payload != nil)
             },
             onRequestDeleteProtectedH3AtRow: { rowIndex in
                 deleteProtectedH3PackageAtRow(rowIndex)
@@ -858,7 +859,7 @@ struct NodeMarkdownEditorView: View {
             },
             canPasteNodePackage: {
                 !pendingCutPackageNodes.isEmpty
-                    || (isLessonPlanEditor && NodeMarkdownPackageCutClipboard.shared.payload != nil)
+                    || (isLessonPlanEditor && packageCutClipboard.payload != nil)
             },
             onRequestDeleteProtectedH3AtRow: { rowIndex in
                 deleteProtectedH3PackageAtRow(rowIndex)
@@ -1326,7 +1327,7 @@ struct NodeMarkdownEditorView: View {
     private func saveAndSyncClassSessionForWindowClose(finishClass: Bool) {
         guard pendingCutPackageNodes.isEmpty else { return }
         guard let student = resolveStudentForNotebook() else { return }
-        let session = TeachingClassSessionCenter.shared.session
+        let session = classSessionCenter.session
         Task(priority: .userInitiated) {
             do {
                 try await persistCurrentDocumentToDiskForSync(cleanForFinalization: true)
@@ -1336,7 +1337,7 @@ struct NodeMarkdownEditorView: View {
                 } else {
                     session?.onExitSession()
                 }
-                TeachingClassSessionCenter.shared.end()
+                classSessionCenter.end()
             } catch {
                 await MainActor.run {
                     statusMessage = "关闭前同步失败：\(error.localizedDescription)"
@@ -1916,7 +1917,8 @@ struct NodeMarkdownEditorView: View {
 
     private var isTeachingNotebookFile: Bool {
         let name = fileURL.lastPathComponent.lowercased()
-        return name.hasPrefix("随堂笔记_") && name.hasSuffix(".csv")
+        return name.hasPrefix("随堂笔记_")
+            && (name.hasSuffix(".csv") || TeachingMarkdownLabScope.contains(fileURL))
     }
 
     private func postNotebookPersistedChangeIfNeeded() {
@@ -2008,6 +2010,7 @@ struct NodeMarkdownEditorView: View {
     private var isLessonPlanEditor: Bool {
         let type = fileMeta.type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if type == "lessonplan" { return true }
+        if TeachingMarkdownLabScope.contains(fileURL) { return false }
         guard let workspace = try? ArchiveStorage.ensureWorkspace() else { return false }
         let lessonRoot = workspace
             .appendingPathComponent(ArchiveStorage.systemFolderName, isDirectory: true)
@@ -2016,9 +2019,17 @@ struct NodeMarkdownEditorView: View {
         return fileURL.standardizedFileURL.path.hasPrefix(lessonRoot + "/")
     }
 
+    private var packageCutClipboard: NodeMarkdownPackageCutClipboard {
+        TeachingMarkdownLabScope.contains(fileURL) ? .markdownLab : .shared
+    }
+
+    private var classSessionCenter: TeachingClassSessionCenter {
+        TeachingMarkdownLabScope.contains(fileURL) ? .markdownLab : .shared
+    }
+
     private var activeClassSession: TeachingClassSessionCenter.Session? {
         _ = classSessionRefreshToken
-        guard let session = TeachingClassSessionCenter.shared.session else { return nil }
+        guard let session = classSessionCenter.session else { return nil }
         let currentPath = fileURL.standardizedFileURL.path
         guard session.notebookPath == currentPath else { return nil }
         return session
@@ -2047,7 +2058,7 @@ struct NodeMarkdownEditorView: View {
             return
         }
         isClosingClassSessionWithSync = true
-        TeachingClassSessionCenter.shared.markToolbarFinishing()
+        classSessionCenter.markToolbarFinishing()
         statusMessage = finishClass ? "正在保存并同步后下课..." : "正在保存并同步后退出..."
         let session = activeClassSession
         Task(priority: .userInitiated) {
@@ -2060,7 +2071,7 @@ struct NodeMarkdownEditorView: View {
                         session?.onExitSession()
                     }
                     finalizeImageUndoStashAfterSuccessfulClose()
-                    TeachingClassSessionCenter.shared.end()
+                    classSessionCenter.end()
                     dismiss()
                 }
             } catch {
@@ -2519,6 +2530,11 @@ struct NodeMarkdownEditorView: View {
 
     private func resolveStudentForNotebook() -> TeachingStudentItem? {
         guard fileURL.lastPathComponent.hasPrefix("随堂笔记_") else { return nil }
+        if TeachingMarkdownLabScope.contains(fileURL), let workspace = try? TeachingMarkdownLabScope.workspace() {
+            return TeachingMarkdownLabScope.students.first {
+                TeachingMarkdownLabScope.notebook(for: $0, in: workspace).standardizedFileURL == fileURL.standardizedFileURL
+            }
+        }
         guard let students = try? TeachingStudentSettingsStore.loadStudents() else { return nil }
         let folderName = fileURL.deletingLastPathComponent().lastPathComponent
         return students.first(where: { $0.name == folderName })
@@ -3212,7 +3228,7 @@ struct NodeMarkdownEditorView: View {
             return
         }
         if isLessonPlanEditor,
-           let existing = NodeMarkdownPackageCutClipboard.shared.payload,
+           let existing = packageCutClipboard.payload,
            existing.sourceEditorID != editorInstanceID {
             statusMessage = "另一个教案还有未粘贴的剪切包，请先处理。"
             return
@@ -3234,10 +3250,9 @@ struct NodeMarkdownEditorView: View {
                     presentPendingCutGuard(message: "文档尚未成功读取，禁止覆盖原文件。")
                     return
                 }
-                try NodeMarkdownFileManager.write(document: document, meta: fileMeta, to: fileURL)
-                fileMeta.diskDigest = TeachingCloudFileAccess.digest(Data(NodeMarkdownFileManager.serialize(document: document, meta: fileMeta).utf8))
+                fileMeta.diskDigest = try NodeMarkdownFileManager.writeReturningDigest(document: document, meta: fileMeta, to: fileURL)
                 fileMeta.diskPath = fileURL.standardizedFileURL.path
-                NodeMarkdownPackageCutClipboard.shared.store(
+                packageCutClipboard.store(
                     .init(
                         sourceFileURL: fileURL.standardizedFileURL,
                         sourceEditorID: editorInstanceID,
@@ -3279,7 +3294,7 @@ struct NodeMarkdownEditorView: View {
     }
 
     private func pasteNodePackageAfterRow(_ rowIndex: Int) {
-        let sharedPayload = isLessonPlanEditor ? NodeMarkdownPackageCutClipboard.shared.payload : nil
+        let sharedPayload = isLessonPlanEditor ? packageCutClipboard.payload : nil
         let nodesToPaste = sharedPayload?.nodes ?? pendingCutPackageNodes
         guard !nodesToPaste.isEmpty else {
             statusMessage = "没有可粘贴的节点包"
@@ -3314,8 +3329,7 @@ struct NodeMarkdownEditorView: View {
                     presentPendingCutGuard(message: "文档尚未成功读取，禁止覆盖原文件。")
                     return
                 }
-                try NodeMarkdownFileManager.write(document: document, meta: fileMeta, to: fileURL)
-                fileMeta.diskDigest = TeachingCloudFileAccess.digest(Data(NodeMarkdownFileManager.serialize(document: document, meta: fileMeta).utf8))
+                fileMeta.diskDigest = try NodeMarkdownFileManager.writeReturningDigest(document: document, meta: fileMeta, to: fileURL)
                 fileMeta.diskPath = fileURL.standardizedFileURL.path
                 if sharedPayload.sourceFileURL.standardizedFileURL.path != fileURL.standardizedFileURL.path {
                     let movedH3IDs = Set(nodesToPaste.lazy.filter { $0.level == 3 }.map(\.id))
@@ -3333,7 +3347,7 @@ struct NodeMarkdownEditorView: View {
                 return
             }
 
-            NodeMarkdownPackageCutClipboard.shared.clear()
+            packageCutClipboard.clear()
             NotificationCenter.default.post(
                 name: .nodeMarkdownCutPackageConsumed,
                 object: nil,
@@ -3463,7 +3477,9 @@ struct NodeMarkdownEditorView: View {
             return
         }
         var sourceFile = node.sourceFile.trimmingCharacters(in: .whitespacesAndNewlines)
-        if isLessonPlanEditor, let workspace = try? ArchiveStorage.ensureWorkspace() {
+        let lessonWorkspace = TeachingMarkdownLabScope.contains(fileURL)
+            ? try? TeachingMarkdownLabScope.workspace() : try? ArchiveStorage.ensureWorkspace()
+        if isLessonPlanEditor, let workspace = lessonWorkspace {
             let root = workspace.appendingPathComponent(ArchiveStorage.systemFolderName)
                 .appendingPathComponent(ArchiveStorage.teachingPlanFolderName).standardizedFileURL.path + "/"
             if fileURL.standardizedFileURL.path.hasPrefix(root) {
@@ -3582,6 +3598,9 @@ struct NodeMarkdownEditorView: View {
     private func resolveSourceFileURL(_ rawSourceFile: String) -> URL? {
         let trimmed = rawSourceFile.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
+        if TeachingMarkdownLabScope.contains(fileURL), let workspace = try? TeachingMarkdownLabScope.workspace() {
+            return TeachingMarkdownLabScope.sourceURL(trimmed, in: workspace)
+        }
         let asPath = NSString(string: trimmed)
         if asPath.isAbsolutePath {
             return URL(fileURLWithPath: trimmed)
@@ -3881,8 +3900,8 @@ struct NodeMarkdownEditorView: View {
         document.nodes.insert(contentsOf: pendingCutPackageNodes, at: insertIndex)
         pendingCutPackageNodes = []
         pendingCutPackageOriginalIndex = nil
-        if NodeMarkdownPackageCutClipboard.shared.payload?.sourceEditorID == editorInstanceID {
-            NodeMarkdownPackageCutClipboard.shared.clear()
+        if packageCutClipboard.payload?.sourceEditorID == editorInstanceID {
+            packageCutClipboard.clear()
         }
         _ = document.ensureTrailingBlankLine(defaultLevel: min(12, max(1, document.nodes.last?.level ?? 1)))
         documentIndex.rebuild(from: document.nodes)
@@ -3894,8 +3913,7 @@ struct NodeMarkdownEditorView: View {
                     presentPendingCutGuard(message: "文档尚未成功读取，禁止覆盖原文件。")
                     return
                 }
-                try NodeMarkdownFileManager.write(document: document, meta: fileMeta, to: fileURL)
-                fileMeta.diskDigest = TeachingCloudFileAccess.digest(Data(NodeMarkdownFileManager.serialize(document: document, meta: fileMeta).utf8))
+                fileMeta.diskDigest = try NodeMarkdownFileManager.writeReturningDigest(document: document, meta: fileMeta, to: fileURL)
                 fileMeta.diskPath = fileURL.standardizedFileURL.path
                 lessonRollbackPersisted = true
             } catch {
@@ -3974,7 +3992,7 @@ struct NodeMarkdownEditorView: View {
         switch format {
         case .markdown:
             let meta = normalizedFileMetaForExport()
-            return Data(NodeMarkdownFileManager.serialize(document: document, meta: meta).utf8)
+            return try Data(NodeMarkdownFileManager.serializeForFile(document: document, meta: meta, to: fileURL).utf8)
         case .html:
             return try NodeMarkdownHTMLExporter.renderData(
                 sourceFileURL: fileURL,

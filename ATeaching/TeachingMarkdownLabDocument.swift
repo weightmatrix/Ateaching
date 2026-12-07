@@ -13,8 +13,8 @@ nonisolated struct TeachingMarkdownLabDocument {
         let title: String
         let source: Source?
         let range: NSRange
-        fileprivate let headingLine: NSRange
-        fileprivate let metadataLine: NSRange?
+        let headingLine: NSRange
+        let metadataLine: NSRange?
     }
 
     enum DocumentError: LocalizedError {
@@ -309,7 +309,7 @@ nonisolated struct TeachingMarkdownLabDocument {
         return result
     }
 
-    private static func comment(id: UUID, source: Source?) -> String {
+    static func comment(id: UUID, source: Source?) -> String {
         if let source {
             let encodedPath = Data(source.path.utf8).base64EncodedString()
             return "<!-- \(marker) \(id.uuidString) \(encodedPath) \(source.id.uuidString) -->"
@@ -317,7 +317,7 @@ nonisolated struct TeachingMarkdownLabDocument {
         return "<!-- \(marker) \(id.uuidString) -->"
     }
 
-    private static func isRelativeSourcePath(_ path: String) -> Bool {
+    static func isRelativeSourcePath(_ path: String) -> Bool {
         guard !path.contains("\\"), !path.contains(":"),
               !path.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { return false }
         let components = path.split(separator: "/", omittingEmptySubsequences: false)

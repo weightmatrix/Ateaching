@@ -268,6 +268,7 @@ struct TemplateMeta: Hashable {
 
 // MARK: - 档案存储服务 - v6 - 统一管理档案目录与模板CSV文件读写
 nonisolated enum ArchiveStorage {
+    @TaskLocal static var markdownLabWorkspace: URL?
     nonisolated static let iCloudContainerIdentifier = "iCloud.Han.ATeaching"
     nonisolated static let archiveFolderName = "档案"
     nonisolated static let settingsFolderName = "设置"
@@ -351,11 +352,15 @@ nonisolated enum ArchiveStorage {
     }
 
     nonisolated static func ensureWorkspace(fileManager: FileManager = .default) throws -> URL {
-        guard let iCloudContainer = fileManager.url(forUbiquityContainerIdentifier: iCloudContainerIdentifier) else {
-            throw StorageError.iCloudUnavailable
+        let documentsRootURL: URL
+        if let markdownLabWorkspace {
+            documentsRootURL = markdownLabWorkspace
+        } else {
+            guard let iCloudContainer = fileManager.url(forUbiquityContainerIdentifier: iCloudContainerIdentifier) else {
+                throw StorageError.iCloudUnavailable
+            }
+            documentsRootURL = iCloudContainer.appendingPathComponent("Documents", isDirectory: true)
         }
-
-        let documentsRootURL = iCloudContainer.appendingPathComponent("Documents", isDirectory: true)
 
         try fileManager.createDirectory(at: documentsRootURL, withIntermediateDirectories: true)
         try fileManager.createDirectory(at: documentsRootURL.appendingPathComponent(archiveFolderName, isDirectory: true), withIntermediateDirectories: true)
