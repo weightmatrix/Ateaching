@@ -13,6 +13,8 @@ struct TeachingMarkdownLabView: View {
     @State private var lessonSelection: LessonSelection?
     @State private var notebookEdit: MarkdownEditorView.SourceEdit?
     @State private var isLoadingLessonPackages = false
+    @State private var isFinishing = false
+    @State private var exportedPDF: URL?
 
     private struct LessonSelection: Identifiable {
         let id = UUID()
@@ -20,6 +22,7 @@ struct TeachingMarkdownLabView: View {
         let notebook: URL
         let document: TeachingMarkdownLabDocument
         let sourcePath: String
+        let completed: Set<UUID>
     }
 
     var body: some View {
@@ -30,14 +33,12 @@ struct TeachingMarkdownLabView: View {
                 Button("教案", systemImage: "book.closed", action: openLessonPlan)
                     .tint(showingLessonPlan ? .accentColor : .secondary)
                 Spacer()
-                if classroom.notebook != nil {
-                    Button("下课", systemImage: "stop.fill") {
-                        classroom.notebook = nil
-                        showingLessonPlan = false
-                        notebookEdit = nil
-                    }
+                if let notebook = classroom.notebook, !showingLessonPlan {
+                    Button(isFinishing ? "正在导出…" : "下课", systemImage: "stop.fill") { finishClass(notebook) }
+                        .disabled(isFinishing)
                 }
             }
+            .disabled(isFinishing)
             .padding(.horizontal)
             .padding(.top, 8)
 
@@ -49,6 +50,7 @@ struct TeachingMarkdownLabView: View {
                 List(1...4, id: \.self) { student in
                     Button {
                         classroom.student = student
+                        exportedPDF = nil
                     } label: {
                         Label("学生\(student)", systemImage: "person.crop.circle")
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -62,7 +64,10 @@ struct TeachingMarkdownLabView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .preference(key: MainWindowSubpages.self, value: [pageTitle])
         .sheet(item: $lessonSelection) { selection in
-            TeachingMarkdownLabLessonPicker(packages: selection.document.packages) { ids in
+            TeachingMarkdownLabLessonPicker(
+                packages: selection.document.packages,
+                completed: selection.completed
+            ) { ids in
                 lessonSelection = nil
                 requestInsertion(ids, selection: selection)
             }
@@ -102,17 +107,23 @@ struct TeachingMarkdownLabView: View {
             .padding(.horizontal)
 
             if let notebook = classroom.notebook {
-                MarkdownEditorView(fileURL: notebook, isEmbedded: true, sourceEdit: notebookEdit)
+                MarkdownEditorView(fileURL: notebook, isEmbedded: true, sourceEdit: notebookEdit, isLessonLab: true)
                     .id(notebook)
             } else {
                 Button("开课", systemImage: "play.fill") { startClass(for: student) }
                     .padding(.horizontal)
+                if let exportedPDF {
+                    ShareLink(item: exportedPDF) {
+                        Label("分享随堂笔记 PDF", systemImage: "square.and.arrow.up")
+                    }
+                    .padding(.horizontal)
+                }
             }
         }
     }
 
     private func editor(for url: URL) -> some View {
-        MarkdownEditorView(fileURL: url, isEmbedded: true)
+        MarkdownEditorView(fileURL: url, isEmbedded: true, isLessonLab: true)
             .id(url)
     }
 
@@ -128,6 +139,7 @@ struct TeachingMarkdownLabView: View {
     private func startClass(for student: Int) {
         do {
             notebookEdit = nil
+            exportedPDF = nil
             classroom.notebook = try TeachingMarkdownLabStorage.newNotebook(for: student)
         } catch {
             errorMessage = error.localizedDescription
@@ -140,27 +152,53 @@ struct TeachingMarkdownLabView: View {
         defer { isLoadingLessonPackages = false }
         do {
             let plan = try TeachingMarkdownLabStorage.lessonPlan()
-            let document = try await Task.detached(priority: .userInitiated) {
+            let sourcePath = "教案/\(plan.lastPathComponent)"
+            let (document, completed) = try await Task.detached(priority: .userInitiated) {
                 let data = try TeachingCloudFileAccess.read(plan)
                 guard let source = String(data: data, encoding: .utf8) else {
                     throw CocoaError(.fileReadInapplicableStringEncoding)
                 }
                 let document = try TeachingMarkdownLabDocument(source: source)
                 let ready = try document.assigningMissingIDs()
-                guard ready != source else { return document }
-                try TeachingMarkdownLabStorage.writeAssignedIDs(Data(ready.utf8), replacing: data, in: plan)
-                return try TeachingMarkdownLabDocument(source: ready)
+                if ready != source {
+                    try TeachingMarkdownLabStorage.writeAssignedIDs(Data(ready.utf8), replacing: data, in: plan)
+                }
+                let saved = try TeachingMarkdownLabDocument(source: String(contentsOf: notebook, encoding: .utf8))
+                let completed = Set(saved.packages.compactMap { $0.source?.path == sourcePath ? $0.source?.id : nil })
+                return (try TeachingMarkdownLabDocument(source: ready), completed)
             }.value
             guard classroom.notebook == notebook, !showingLessonPlan else { return }
             lessonSelection = LessonSelection(
                 plan: plan,
                 notebook: notebook,
                 document: document,
-                sourcePath: "教案/\(plan.lastPathComponent)"
+                sourcePath: sourcePath,
+                completed: completed
             )
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    private func finishClass(_ notebook: URL) {
+        isFinishing = true
+        notebookEdit = MarkdownEditorView.SourceEdit(apply: { $0 }, onError: { error in
+            isFinishing = false
+            errorMessage = error.localizedDescription
+        }, afterSave: { text in
+            var style = MarkdownEditorSettingsCenter.shared.documentStyle
+            style.showsLessonHeadingBands = true
+            let data = try MarkdownExportRenderer.renderLessonPDF(
+                source: text, style: style, baseURL: notebook.deletingLastPathComponent()
+            )
+            guard data.starts(with: Data("%PDF-".utf8)) else { throw CocoaError(.fileWriteUnknown) }
+            let destination = notebook.deletingPathExtension().appendingPathExtension("pdf")
+            try data.write(to: destination, options: .atomic)
+            exportedPDF = destination
+            classroom.notebook = nil
+            isFinishing = false
+            notebookEdit = nil
+        })
     }
 
     private func requestInsertion(_ ids: [UUID], selection: LessonSelection) {
@@ -184,13 +222,14 @@ struct TeachingMarkdownLabView: View {
 
 private struct TeachingMarkdownLabLessonPicker: View {
     let packages: [TeachingMarkdownLabDocument.Package]
+    let completed: Set<UUID>
     let onInsert: ([UUID]) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var selected: [UUID] = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("随堂").font(.headline)
+            Text("教案完成清单").font(.headline)
             if packages.isEmpty {
                 ContentUnavailableView("教案没有三级标题", systemImage: "book.closed")
             } else {
@@ -202,9 +241,15 @@ private struct TeachingMarkdownLabLessonPicker: View {
                             selected.append(package.id)
                         }
                     } label: {
-                        Label(package.title, systemImage: selected.contains(package.id) ? "checkmark.circle.fill" : "circle")
+                        Label(
+                            completed.contains(package.id) ? "\(package.title) · 已插入" : package.title,
+                            systemImage: completed.contains(package.id) || selected.contains(package.id) ? "checkmark.circle.fill" : "circle"
+                        )
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .disabled(completed.contains(package.id))
                 }
             }
             HStack {

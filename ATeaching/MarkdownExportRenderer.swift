@@ -1,7 +1,7 @@
 import Foundation
 import SwiftUI
 
-#if os(macOS)
+#if os(macOS) || os(iOS)
 import WebKit
 #endif
 
@@ -54,6 +54,11 @@ enum MarkdownExportRenderer {
         #else
         throw CocoaError(.featureUnsupported)
         #endif
+    }
+
+    @MainActor
+    static func renderLessonPDF(source: String, style: MarkdownDocumentStyle, baseURL: URL) throws -> Data {
+        try renderPDFData(source: source, style: style, preferredScheme: .light, baseURL: baseURL)
     }
 
     static func renderedHTML(
@@ -136,6 +141,7 @@ enum MarkdownExportRenderer {
         }
         return "<!doctype html>\n" + outerHTML
     }
+    #endif
 
     @MainActor
     private static func renderPDFData(
@@ -185,7 +191,9 @@ enum MarkdownExportRenderer {
         configuration.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
         configuration.setValue(true, forKey: "allowUniversalAccessFromFileURLs")
         let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 960, height: 1400), configuration: configuration)
+        #if os(macOS)
         webView.setValue(false, forKey: "drawsBackground")
+        #endif
         let loader = MarkdownExportWebViewLoader()
         webView.navigationDelegate = loader
         webView.loadHTMLString(html, baseURL: baseURL ?? Bundle.main.resourceURL)
@@ -215,10 +223,8 @@ enum MarkdownExportRenderer {
         )
         return webView
     }
-    #endif
 }
 
-#if os(macOS)
 private final class MarkdownExportWebViewLoader: NSObject, WKNavigationDelegate {
     private var settled = false
     private var finished = false
@@ -305,5 +311,4 @@ private extension WKWebView {
         return outputData ?? Data()
     }
 }
-#endif
 #endif

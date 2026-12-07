@@ -24,6 +24,7 @@ nonisolated struct TeachingMarkdownLabDocument {
         case linkedSourcePackage(UUID)
         case invalidSourcePath(String)
         case invalidInsertion
+        case protectedHeading(String)
 
         var errorDescription: String? {
             switch self {
@@ -39,8 +40,86 @@ nonisolated struct TeachingMarkdownLabDocument {
                 "教案来源须使用相对路径：\(path)。"
             case .invalidInsertion:
                 "当前随堂笔记末尾无法容纳新的独立 H3 题目，请检查未结束的代码块等结构。"
+            case .protectedHeading(let title):
+                "「\(title)」关联着母本。请保留它的三级标题，再保存随堂笔记。"
             }
         }
+    }
+
+    var editorText: String {
+        let visible = NSMutableString(string: source)
+        for package in packages.reversed() {
+            if let line = package.metadataLine { visible.deleteCharacters(in: line) }
+        }
+        return visible as String
+    }
+
+    /// Reattach identities only when the heading or package can be matched unambiguously.
+    func storingEditorText(_ text: String) throws -> Self {
+        if text == editorText { return self }
+        let draft = try Self(source: text)
+        let prior = packages.filter { $0.id != nil }
+        var remaining = Set(draft.packages.indices.filter { draft.packages[$0].id == nil })
+        var identities: [Int: Package] = [:]
+        var unmatched: [Package] = []
+        let priorCounts = Dictionary(grouping: prior, by: \.title)
+        let titles = Dictionary(grouping: draft.packages.indices, by: { draft.packages[$0].title })
+        for old in prior {
+            if priorCounts[old.title]?.count == 1, let matches = titles[old.title],
+               matches.count == 1, let index = matches.first, remaining.remove(index) != nil {
+                identities[index] = old
+            } else {
+                unmatched.append(old)
+            }
+        }
+        func body(_ package: Package, in source: String) -> String {
+            let start = NSMaxRange(package.metadataLine ?? package.headingLine)
+            return (source as NSString).substring(with: NSRange(location: start, length: NSMaxRange(package.range) - start))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let oldBodies = Dictionary(grouping: unmatched, by: { body($0, in: source) })
+        let newBodies = Dictionary(grouping: remaining, by: { body(draft.packages[$0], in: text) })
+        unmatched.removeAll { old in
+            let key = body(old, in: source)
+            guard !key.isEmpty, oldBodies[key]?.count == 1, let matches = newBodies[key],
+                  matches.count == 1, let index = matches.first, remaining.remove(index) != nil else { return false }
+            identities[index] = old
+            return true
+        }
+        let oldTitles = Dictionary(grouping: unmatched, by: \.title)
+        let newTitles = Dictionary(grouping: remaining.sorted(), by: { draft.packages[$0].title })
+        for (title, originals) in oldTitles {
+            guard let positions = newTitles[title], positions.count == originals.count else { continue }
+            for (original, position) in zip(originals, positions) {
+                identities[position] = original
+                remaining.remove(position)
+            }
+        }
+        let assignedIDs = Set(identities.values.compactMap(\.id))
+        unmatched.removeAll { $0.id.map(assignedIDs.contains) == true }
+        if packages.count == draft.packages.count, unmatched.count == 1, remaining.count == 1,
+           let old = unmatched.first, let index = remaining.first,
+           let formerIndex = packages.firstIndex(where: { $0.id == old.id }) {
+            let projected = try Self(source: editorText)
+            if projected.packages[formerIndex].headingLine.location == draft.packages[index].headingLine.location {
+                identities[index] = old
+                unmatched.removeAll()
+            }
+        }
+        if let protected = unmatched.first(where: { $0.source != nil }) {
+            throw DocumentError.protectedHeading(protected.title)
+        }
+
+        let output = NSMutableString(string: text)
+        let fallback = Self.preferredLineEnding(in: output)
+        for index in draft.packages.indices.reversed() where draft.packages[index].id == nil {
+            let heading = draft.packages[index].headingLine
+            let ending = Self.trailingLineEnding(in: output.substring(with: heading))
+            let identity = identities[index]
+            let comment = Self.comment(id: identity?.id ?? UUID(), source: identity?.source)
+            output.insert(ending.map { comment + $0 } ?? fallback + comment, at: NSMaxRange(heading))
+        }
+        return try Self(source: output as String)
     }
 
     private struct Metadata {
@@ -53,6 +132,12 @@ nonisolated struct TeachingMarkdownLabDocument {
     private static let commentPattern = try! NSRegularExpression(
         pattern: #"(?m)^ {0,3}<!--[\t ]*ateaching-h3\b[^\r\n]*"#
     )
+
+    private static let headingPattern = try! NSRegularExpression(pattern: #"(?m)^ {0,3}###(?=[\t ]|$)"#)
+
+    static func possibleH3Count(in text: String) -> Int {
+        headingPattern.numberOfMatches(in: text, range: NSRange(location: 0, length: text.utf16.count))
+    }
 
     let source: String
     let packages: [Package]

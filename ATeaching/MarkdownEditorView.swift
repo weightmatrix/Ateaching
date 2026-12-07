@@ -362,6 +362,7 @@ struct MarkdownLevelLayout: Codable, Hashable {
 }
 
 struct MarkdownDocumentStyle: Hashable {
+    var showsLessonHeadingBands = false
     var progressivelyIndentHeadings = false
     var progressiveIndentStep: Double = 24
     var immersiveShowsLineNumbers = true
@@ -881,12 +882,15 @@ struct MarkdownEditorView: View {
         let id = UUID()
         let apply: (String) throws -> String
         let onError: (Error) -> Void
+        var afterSave: ((String) throws -> Void)? = nil
     }
 
     let fileURL: URL
     private let isDocumentWindow: Bool
     private let isEmbedded: Bool
+    private let isLessonLab: Bool
     private let sourceEdit: SourceEdit?
+    @State private var lessonDocument: TeachingMarkdownLabDocument?
     private static let renderModeDefaultsKey = "MarkdownEditor.lastRenderMode"
 
     @Environment(\.dismiss) private var dismiss
@@ -948,12 +952,14 @@ struct MarkdownEditorView: View {
         openRequestedAt: TimeInterval? = nil,
         isDocumentWindow: Bool = false,
         isEmbedded: Bool = false,
-        sourceEdit: SourceEdit? = nil
+        sourceEdit: SourceEdit? = nil,
+        isLessonLab: Bool = false
     ) {
         self.fileURL = fileURL
         self.isDocumentWindow = isDocumentWindow
         self.isEmbedded = isEmbedded
         self.sourceEdit = sourceEdit
+        self.isLessonLab = isLessonLab
         _textKit2CommitBridge = StateObject(wrappedValue: Self.makeCommitBridge(requestedAt: openRequestedAt))
         let mode = Self.restoredRenderMode()
         _renderMode = State(initialValue: mode)
@@ -1094,12 +1100,25 @@ struct MarkdownEditorView: View {
         .onChange(of: sourceEdit?.id) { _, _ in
             guard let sourceEdit else { return }
             do {
-                guard markdownDiskDigest != nil else {
+                guard markdownDiskDigest != nil, !isLessonLab || lessonDocument != nil else {
                     throw CocoaError(.fileReadUnknown)
                 }
                 textKit2CommitBridge.commitPendingText()
-                markdownSource.text = try sourceEdit.apply(markdownText)
+                if let lessonDocument {
+                    let prepared = try lessonDocument.storingEditorText(markdownText)
+                    let updated = try TeachingMarkdownLabDocument(source: sourceEdit.apply(prepared.source))
+                    self.lessonDocument = updated
+                    markdownSource.text = updated.editorText
+                } else {
+                    markdownSource.text = try sourceEdit.apply(markdownText)
+                }
                 saveFile()
+                guard saveState == .clean else {
+                    throw NSError(domain: "MarkdownEditor", code: 1, userInfo: [
+                        NSLocalizedDescriptionKey: cloudFileError.isEmpty ? "随堂笔记尚未保存。" : cloudFileError
+                    ])
+                }
+                try sourceEdit.afterSave?(markdownText)
             } catch {
                 sourceEdit.onError(error)
             }
@@ -1135,7 +1154,22 @@ struct MarkdownEditorView: View {
             guard !Task.isCancelled, markdownSource == snapshot else { return }
             syntaxHeadings = syntax.headings.map { MarkdownHeading(level: $0.level, title: $0.title, utf16Offset: $0.offset) }
         }
-        .onChange(of: markdownSource) { _, newSource in
+        .onChange(of: markdownSource) { previous, newSource in
+            if let lessonDocument, lessonDocument.packages.contains(where: { $0.source != nil }),
+               TeachingMarkdownLabDocument.possibleH3Count(in: newSource.text)
+                < TeachingMarkdownLabDocument.possibleH3Count(in: previous.text) {
+                do {
+                    _ = try lessonDocument.storingEditorText(newSource.text)
+                } catch let error as TeachingMarkdownLabDocument.DocumentError {
+                    if case .protectedHeading = error {
+                        markdownSource = previous
+                        cloudFileError = error.localizedDescription
+                        return
+                    }
+                } catch {
+                    cloudFileError = error.localizedDescription
+                }
+            }
             textKit2CommitBridge.notePublishedSource()
             let profileStart = MarkdownEditorPerformanceProbe.start()
             if newSource != lastSavedSource {
@@ -1252,7 +1286,8 @@ struct MarkdownEditorView: View {
     }
 
     private var documentTitle: String {
-        fileURL.deletingPathExtension().lastPathComponent
+        let name = fileURL.deletingPathExtension().lastPathComponent
+        return isLessonLab && name.hasPrefix("随堂笔记-") ? "随堂笔记" : name
     }
 
     private var editorBackdrop: some View {
@@ -1430,7 +1465,9 @@ struct MarkdownEditorView: View {
     }
 
     private var documentStyle: MarkdownDocumentStyle {
-        settingsCenter.documentStyle
+        var style = settingsCenter.documentStyle
+        style.showsLessonHeadingBands = isLessonLab
+        return style
     }
 
     private var quickInputSettings: MarkdownQuickInputSettings {
@@ -1629,11 +1666,19 @@ struct MarkdownEditorView: View {
         let traceStart = MarkdownInteractionTrace.now
         let profileStart = MarkdownEditorPerformanceProbe.start()
         do {
-            let text = try withFileAccess {
+            let rawText = try withFileAccess {
                 let data = try TeachingCloudFileAccess.read(fileURL)
                 guard let text = String(data: data, encoding: .utf8) else { throw CocoaError(.fileReadInapplicableStringEncoding) }
                 markdownDiskDigest = TeachingCloudFileAccess.digest(data)
                 return text
+            }
+            let text: String
+            if isLessonLab {
+                let document = try TeachingMarkdownLabDocument(source: rawText)
+                lessonDocument = document
+                text = document.editorText
+            } else {
+                text = rawText
             }
             textKit2CommitBridge.interactionTrace?.loaded(length: (text as NSString).length, since: traceStart)
             cloudFileError = ""
@@ -1697,6 +1742,19 @@ struct MarkdownEditorView: View {
         try withFileAccess {
             let expected = allowExternalOverwrite
                 ? TeachingCloudFileAccess.digest(try TeachingCloudFileAccess.read(fileURL)) : markdownDiskDigest
+            if isLessonLab {
+                guard let lessonDocument else { throw CocoaError(.fileReadUnknown) }
+                let updated = try lessonDocument.storingEditorText(markdownText)
+                let data = Data(updated.source.utf8)
+                let current = try TeachingCloudFileAccess.read(fileURL)
+                guard TeachingCloudFileAccess.digest(current) == expected else {
+                    throw TeachingCloudFileAccess.AccessError.changed(fileURL.lastPathComponent)
+                }
+                try TeachingMarkdownLabStorage.writeAssignedIDs(data, replacing: current, in: fileURL)
+                self.lessonDocument = updated
+                markdownDiskDigest = TeachingCloudFileAccess.digest(data)
+                return
+            }
             let data = Data(markdownText.utf8)
             try TeachingCloudFileAccess.write(data, to: fileURL, expectedDigest: expected, requiresExistingFile: true)
             markdownDiskDigest = TeachingCloudFileAccess.digest(data)
@@ -4117,6 +4175,9 @@ private func markdownIOSStyledAttributedString(from source: String, style: Markd
             ),
             range: lineRange
         )
+        if style.showsLessonHeadingBands, let level = headings[lineRange.location], level <= 3 {
+            attributed.addAttribute(.backgroundColor, value: UIColor(roleStyle.renderedColor).withAlphaComponent(0.16), range: lineRange)
+        }
         let next = NSMaxRange(lineRange)
         if next <= cursor { break }
         cursor = next
@@ -4612,6 +4673,7 @@ func markdownWebBootstrapHTML(style: MarkdownDocumentStyle, preferredScheme: Col
       #md-root h4 { font-family: \(markdownWebCSSFontFamily(style.h4.fontName)); font-size: \(style.h4.fontSize)px; color: \(h4Color); margin-left: \(headingIndent(4))px; }
       #md-root h5 { font-family: \(markdownWebCSSFontFamily(style.h5.fontName)); font-size: \(style.h5.fontSize)px; color: \(h5Color); margin-left: \(headingIndent(5))px; }
       #md-root h6 { font-family: \(markdownWebCSSFontFamily(style.h6.fontName)); font-size: \(style.h6.fontSize)px; color: \(h6Color); margin-left: \(headingIndent(6))px; }
+      \(style.showsLessonHeadingBands ? "#md-root :is(h1,h2,h3) { background: color-mix(in srgb, currentColor 16%, transparent); border-radius: 5px; padding: 4px 9px; }" : "")
       #md-root blockquote {
         margin: 8px 0;
         padding-left: 10px;
@@ -4688,6 +4750,7 @@ func markdownWebBootstrapHTML(style: MarkdownDocumentStyle, preferredScheme: Col
 func markdownWebStyleSignature(_ style: MarkdownDocumentStyle) -> String {
     [
         "progressivelyIndentHeadings=\(style.progressivelyIndentHeadings)",
+        "lessonHeadingBands=\(style.showsLessonHeadingBands)",
         "progressiveIndentStep=\(style.progressiveIndentStep)",
         style.h1.fontName, "\(style.h1.fontSize)", markdownWebRoleColorSignature(style.h1),
         style.h2.fontName, "\(style.h2.fontSize)", markdownWebRoleColorSignature(style.h2),
@@ -6079,6 +6142,30 @@ final class MarkdownTextKit2PlainTextView: NSTextView {
                 "draw=\(String(format: "%.1f", drawDuration))ms dirty=\(NSStringFromRect(dirtyRect)) "
                     + "visible=\(NSStringFromRect(visibleRect)) bounds=\(NSStringFromRect(bounds))"
             )
+        }
+    }
+
+    override func drawBackground(in rect: NSRect) {
+        super.drawBackground(in: rect)
+        guard let style = currentDocumentStyle, style.showsLessonHeadingBands,
+              let manager = textLayoutManager, let content = manager.textContentManager,
+              let viewport = manager.textViewportLayoutController.viewportRange,
+              let storage = textStorage else { return }
+        let origin = textContainerOrigin
+        manager.enumerateTextLayoutFragments(from: viewport.location, options: []) { fragment in
+            let frame = fragment.layoutFragmentFrame.offsetBy(dx: origin.x, dy: origin.y)
+            if frame.minY > rect.maxY { return false }
+            guard frame.intersects(rect) else { return true }
+            let offset = content.offset(from: content.documentRange.location, to: fragment.rangeInElement.location)
+            guard (0..<storage.length).contains(offset), !isSemanticLiteral(at: offset) else { return true }
+            let line = storage.mutableString.lineRange(for: NSRange(location: offset, length: 0))
+            let rawLine = storage.mutableString.substring(with: line)
+            guard let level = semanticSnapshot?.headingLevel(at: line.location) ?? parseHeadingLevelForStyling(in: rawLine),
+                  level <= 3 else { return true }
+            let band = NSRect(x: origin.x, y: frame.minY, width: max(0, bounds.width - 2 * origin.x), height: frame.height)
+            NSColor(style.headingStyle(level: level).renderedColor).withAlphaComponent(0.16).setFill()
+            NSBezierPath(roundedRect: band, xRadius: 5, yRadius: 5).fill()
+            return true
         }
     }
 
