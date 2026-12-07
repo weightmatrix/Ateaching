@@ -1,0 +1,357 @@
+import Foundation
+import Markdown
+
+/// An ordinary Markdown document with optional identity comments on its top-level H3 sections.
+nonisolated struct TeachingMarkdownLabDocument {
+    struct Source: Equatable {
+        let path: String
+        let id: UUID
+    }
+
+    struct Package: Identifiable {
+        let id: UUID?
+        let title: String
+        let source: Source?
+        let range: NSRange
+        fileprivate let headingLine: NSRange
+        fileprivate let metadataLine: NSRange?
+    }
+
+    enum DocumentError: LocalizedError {
+        case invalidMetadata(line: Int)
+        case duplicateID(UUID)
+        case missingPackage(UUID)
+        case linkedSourcePackage(UUID)
+        case invalidSourcePath(String)
+        case invalidInsertion
+
+        var errorDescription: String? {
+            switch self {
+            case .invalidMetadata(let line):
+                "第 \(line) 行的 H3 标记无效。标记应紧跟题目标题。"
+            case .duplicateID(let id):
+                "题目 UUID 已重复或被其他题目使用：\(id.uuidString)。"
+            case .missingPackage(let id):
+                "教案中找不到题目：\(id.uuidString)。"
+            case .linkedSourcePackage(let id):
+                "所选题目已经引用其他教案：\(id.uuidString)。"
+            case .invalidSourcePath(let path):
+                "教案来源须使用相对路径：\(path)。"
+            case .invalidInsertion:
+                "当前随堂笔记末尾无法容纳新的独立 H3 题目，请检查未结束的代码块等结构。"
+            }
+        }
+    }
+
+    private struct Metadata {
+        let id: UUID
+        let source: Source?
+        let line: NSRange
+    }
+
+    private static let marker = "ateaching-h3:"
+    private static let commentPattern = try! NSRegularExpression(
+        pattern: #"(?m)^ {0,3}<!--[\t ]*ateaching-h3\b[^\r\n]*"#
+    )
+
+    let source: String
+    let packages: [Package]
+
+    init(source: String) throws {
+        self.source = source
+        let text = source as NSString
+        let syntax = NormalMarkdownSyntax.parse(Self.parsingInput(for: source))
+        let topLevelOffsets = Set(syntax.units.lazy.filter { $0.kind == .heading }.map { $0.range.location })
+        let headings = syntax.headings.filter { $0.level <= 3 && topLevelOffsets.contains($0.offset) }
+        let records = try Self.metadata(in: text, syntax: syntax)
+        var unmatched = records
+        var seenIDs = Set<UUID>()
+        var packages: [Package] = []
+
+        for (index, heading) in headings.enumerated() where heading.level == 3 {
+            let headingLine = text.lineRange(for: NSRange(location: heading.offset, length: 0))
+            let nextHeading = headings.dropFirst(index + 1).first.map {
+                text.lineRange(for: NSRange(location: $0.offset, length: 0)).location
+            } ?? text.length
+            let record = unmatched.removeValue(forKey: NSMaxRange(headingLine))
+            if let record, !seenIDs.insert(record.id).inserted {
+                throw DocumentError.duplicateID(record.id)
+            }
+            packages.append(Package(
+                id: record?.id,
+                title: heading.title,
+                source: record?.source,
+                range: NSRange(location: headingLine.location, length: nextHeading - headingLine.location),
+                headingLine: headingLine,
+                metadataLine: record?.line
+            ))
+        }
+
+        if let orphan = unmatched.keys.min() {
+            throw DocumentError.invalidMetadata(line: syntax.lineIndex(at: orphan) + 1)
+        }
+        self.packages = packages
+    }
+
+    /// Leaves existing text unchanged except for insertion of missing H3 identity comments.
+    func assigningMissingIDs() throws -> String {
+        guard packages.contains(where: { $0.id == nil }) else { return source }
+        let text = NSMutableString(string: source)
+        let fallbackEnding = Self.preferredLineEnding(in: text)
+        for package in packages.reversed() where package.id == nil {
+            let offset = NSMaxRange(package.headingLine)
+            let ending = Self.trailingLineEnding(in: text.substring(with: package.headingLine))
+            let comment = Self.comment(id: UUID(), source: nil)
+            text.insert(ending.map { comment + $0 } ?? fallbackEnding + comment, at: offset)
+        }
+        let assigned = text as String
+        _ = try Self(source: assigned)
+        return assigned
+    }
+
+    /// Adds source packages in selection order. An existing exact source link is a no-op.
+    func inserting(
+        packageIDs: [UUID],
+        from plan: Self,
+        sourcePath: String,
+        rebase: (String) throws -> String = { $0 }
+    ) throws -> String {
+        guard Self.isRelativeSourcePath(sourcePath) else { throw DocumentError.invalidSourcePath(sourcePath) }
+        let sourcePackages = Self.indexedPackages(plan.packages)
+        let notebookPackages = Self.indexedPackages(packages)
+        var selected = Set<UUID>()
+        var inserted: [Source] = []
+        var segments: [String] = []
+        let planText = plan.source as NSString
+
+        for packageID in packageIDs where selected.insert(packageID).inserted {
+            guard let package = sourcePackages[packageID],
+                  let metadataLine = package.metadataLine else { throw DocumentError.missingPackage(packageID) }
+            guard package.source == nil else { throw DocumentError.linkedSourcePackage(packageID) }
+
+            let link = Source(path: sourcePath, id: packageID)
+            if let existing = notebookPackages[packageID] {
+                guard existing.source == link else { throw DocumentError.duplicateID(packageID) }
+                continue
+            }
+
+            let raw = planText.substring(with: package.range)
+            let copy = NSMutableString(string: raw)
+            let localMarker = NSRange(location: metadataLine.location - package.range.location, length: metadataLine.length)
+            let markerEnding = Self.trailingLineEnding(in: copy.substring(with: localMarker)) ?? ""
+            copy.replaceCharacters(in: localMarker, with: Self.comment(id: packageID, source: link) + markerEnding)
+            if let previous = segments.last {
+                segments.append(Self.appendSeparator(for: previous))
+            }
+            segments.append(copy as String)
+            inserted.append(link)
+        }
+
+        guard !inserted.isEmpty else { return source }
+        let result = source + Self.appendSeparator(for: source) + (try rebase(segments.joined()))
+        let verified = try Self(source: result)
+        guard verified.packages.suffix(inserted.count).map(\.source) == inserted.map(Optional.some) else {
+            throw DocumentError.invalidInsertion
+        }
+        return result
+    }
+
+    private static func indexedPackages(_ packages: [Package]) -> [UUID: Package] {
+        Dictionary(uniqueKeysWithValues: packages.compactMap { package in package.id.map { ($0, package) } })
+    }
+
+    /// Rewrites relative, inline Markdown links and images while leaving their labels and titles intact.
+    static func rebasingInlineLinks(in source: String, from sourceFile: URL, to targetFile: URL) -> String {
+        let origin = sourceFile.deletingLastPathComponent()
+        let target = targetFile.deletingLastPathComponent()
+        guard origin.standardizedFileURL != target.standardizedFileURL,
+              source.contains("](") else { return source }
+
+        let parserInput = parsingInput(for: source)
+        let lines = parserInput.components(separatedBy: "\n")
+        var currentStart = 0
+        let starts = lines.map { line in
+            defer { currentStart += line.utf16.count + 1 }
+            return currentStart
+        }
+        func offset(_ location: SourceLocation) -> Int? {
+            let row = location.line - 1
+            let column = location.column - 1
+            guard lines.indices.contains(row), column >= 0, column <= lines[row].utf8.count,
+                  let index = String.Index(lines[row].utf8.index(lines[row].utf8.startIndex, offsetBy: column), within: lines[row]) else {
+                return nil
+            }
+            return starts[row] + index.utf16Offset(in: lines[row])
+        }
+
+        let original = source as NSString
+        var replacements: [(range: NSRange, text: String)] = []
+        func visit(_ node: any Markup) {
+            let destination = (node as? Image)?.source ?? (node as? Link)?.destination
+            if let destination, let nodeRange = node.range,
+               let start = offset(nodeRange.lowerBound), let end = offset(nodeRange.upperBound),
+               start < end, end <= original.length,
+               let rebased = rebasedDestination(destination, origin: origin, target: target) {
+                let raw = original.substring(with: NSRange(location: start, length: end - start))
+                let lastChild = node.childCount > 0 ? node.child(at: node.childCount - 1) : nil
+                let lastChildEnd = lastChild?.range.flatMap { offset($0.upperBound) }
+                if let range = inlineDestinationRange(raw, labelEnd: lastChildEnd.map { $0 - start }) {
+                    replacements.append((NSRange(location: start + range.location, length: range.length), rebased))
+                }
+            }
+            for child in node.children { visit(child) }
+        }
+        visit(Document(parsing: parserInput))
+        guard !replacements.isEmpty else { return source }
+
+        let result = NSMutableString(string: source)
+        for replacement in replacements.sorted(by: { $0.range.location > $1.range.location }) {
+            result.replaceCharacters(in: replacement.range, with: replacement.text)
+        }
+        return result as String
+    }
+
+    private static func rebasedDestination(_ value: String, origin: URL, target: URL) -> String? {
+        guard let components = URLComponents(string: value), components.scheme == nil, components.host == nil,
+              !components.path.isEmpty, !components.path.hasPrefix("/") else { return nil }
+
+        let resolved = URL(fileURLWithPath: components.path, relativeTo: origin)
+        let destinationParts = resolved.standardizedFileURL.pathComponents
+        let targetParts = target.standardizedFileURL.pathComponents
+        let commonLength = zip(destinationParts, targetParts).prefix { $0 == $1 }.count
+        let path = Array(repeating: "..", count: targetParts.count - commonLength)
+            + Array(destinationParts.dropFirst(commonLength))
+        let safePath = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~/")
+        var result = path.joined(separator: "/").addingPercentEncoding(withAllowedCharacters: safePath) ?? ""
+        if result.isEmpty { result = "." }
+        if components.path.hasSuffix("/"), !result.hasSuffix("/") { result += "/" }
+        func markdownSafeSuffix(_ value: String) -> String {
+            value.replacingOccurrences(of: "(", with: "%28").replacingOccurrences(of: ")", with: "%29")
+        }
+        if let query = components.percentEncodedQuery { result += "?" + markdownSafeSuffix(query) }
+        if let fragment = components.percentEncodedFragment { result += "#" + markdownSafeSuffix(fragment) }
+        return result
+    }
+
+    private static func inlineDestinationRange(_ raw: String, labelEnd: Int?) -> NSRange? {
+        let units = Array(raw.utf16)
+        let emptyLabelStart = raw.hasPrefix("![") ? 2 : 1
+        guard raw.hasPrefix("![") || raw.hasPrefix("[") else { return nil }
+        var position = labelEnd ?? emptyLabelStart
+        func isWhitespace(_ value: UInt16) -> Bool {
+            value == 0x20 || value == 0x09 || value == 0x0A || value == 0x0D
+        }
+        guard units.indices.contains(position) else { return nil }
+        while position < units.count, isWhitespace(units[position]) { position += 1 }
+        // CommonMark link nodes can also come from reference syntax. Only edit direct destinations.
+        guard position + 1 < units.count, units[position] == 0x5D, units[position + 1] == 0x28 else { return nil }
+        position += 2
+        while position < units.count, isWhitespace(units[position]) { position += 1 }
+        guard position < units.count else { return nil }
+        let angle = units[position] == 0x3C
+        if angle { position += 1 }
+        let start = position
+        var parens = 0
+        while position < units.count {
+            let unit = units[position]
+            if unit == 0x5C, position + 1 < units.count {
+                position += 2
+                continue
+            }
+            if angle {
+                if unit == 0x3E { break }
+            } else {
+                if isWhitespace(unit) || (unit == 0x29 && parens == 0) { break }
+                if unit == 0x28 { parens += 1 }
+                if unit == 0x29 { parens -= 1 }
+            }
+            position += 1
+        }
+        guard position > start, position < units.count else { return nil }
+        return NSRange(location: start, length: position - start)
+    }
+
+    private static func metadata(in text: NSString, syntax: NormalMarkdownSyntax.Snapshot) throws -> [Int: Metadata] {
+        var result: [Int: Metadata] = [:]
+        let matches = commentPattern.matches(in: text as String, range: NSRange(location: 0, length: text.length))
+        guard !matches.isEmpty else { return result }
+        let topLevelOtherStarts = Set(syntax.units.lazy.filter { $0.kind == .other }.map {
+            text.lineRange(for: NSRange(location: $0.range.location, length: 0)).location
+        })
+        for match in matches {
+            let line = text.lineRange(for: match.range)
+            // Ignore examples inside an existing HTML comment, list, or code block.
+            guard topLevelOtherStarts.contains(line.location) else { continue }
+            let rawLine = text.substring(with: match.range)
+            let comment = rawLine.trimmingCharacters(in: .whitespaces)
+            let tokenOffset = match.range.location + (rawLine as NSString).range(of: "<!--").location
+            if syntax.isLiteral(at: tokenOffset) { continue }
+            let lineNumber = syntax.lineIndex(at: line.location) + 1
+            guard comment.hasSuffix("-->") else { throw DocumentError.invalidMetadata(line: lineNumber) }
+            let payload = comment.dropFirst(4).dropLast(3).trimmingCharacters(in: .whitespaces)
+            let fields = payload.split(whereSeparator: \.isWhitespace)
+            guard fields.count == 2 || fields.count == 4,
+                  fields[0] == Substring(marker), let id = UUID(uuidString: String(fields[1])) else {
+                throw DocumentError.invalidMetadata(line: lineNumber)
+            }
+            var source: Source?
+            if fields.count == 4 {
+                guard let pathData = Data(base64Encoded: String(fields[2])),
+                      let path = String(data: pathData, encoding: .utf8),
+                      isRelativeSourcePath(path),
+                      UUID(uuidString: String(fields[3])) == id else {
+                    throw DocumentError.invalidMetadata(line: lineNumber)
+                }
+                source = Source(path: path, id: id)
+            }
+            result[line.location] = Metadata(id: id, source: source, line: line)
+        }
+        return result
+    }
+
+    private static func comment(id: UUID, source: Source?) -> String {
+        if let source {
+            let encodedPath = Data(source.path.utf8).base64EncodedString()
+            return "<!-- \(marker) \(id.uuidString) \(encodedPath) \(source.id.uuidString) -->"
+        }
+        return "<!-- \(marker) \(id.uuidString) -->"
+    }
+
+    private static func isRelativeSourcePath(_ path: String) -> Bool {
+        guard !path.contains("\\"), !path.contains(":"),
+              !path.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { return false }
+        let components = path.split(separator: "/", omittingEmptySubsequences: false)
+        return !components.isEmpty && components.allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
+    }
+
+    private static func parsingInput(for source: String) -> String {
+        // Bare CR is a Markdown line break. Keep the UTF-16 offsets of the authoritative source.
+        source.utf16.contains(13)
+            ? source.replacingOccurrences(of: #"\r(?!\n)"#, with: "\n", options: .regularExpression)
+            : source
+    }
+
+    private static func preferredLineEnding(in text: NSString) -> String {
+        guard text.length > 0 else { return "\n" }
+        let line = text.lineRange(for: NSRange(location: 0, length: 0))
+        return trailingLineEnding(in: text.substring(with: line)) ?? "\n"
+    }
+
+    private static func trailingLineEnding(in line: String) -> String? {
+        switch line.unicodeScalars.suffix(2).map(\.value) {
+        case [13, 10]: "\r\n"
+        case let tail where tail.last == 10: "\n"
+        case let tail where tail.last == 13: "\r"
+        default: nil
+        }
+    }
+
+    private static func appendSeparator(for source: String) -> String {
+        guard !source.isEmpty else { return "" }
+        let text = source as NSString
+        let ending = preferredLineEnding(in: text)
+        guard let trailing = trailingLineEnding(in: source) else { return ending + ending }
+        let beforeTrailing = text.substring(to: text.length - trailing.utf16.count)
+        return trailingLineEnding(in: beforeTrailing) == nil ? ending : ""
+    }
+}

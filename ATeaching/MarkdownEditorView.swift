@@ -877,9 +877,16 @@ struct MarkdownEditorSource: Equatable {
 }
 
 struct MarkdownEditorView: View {
+    struct SourceEdit: Identifiable {
+        let id = UUID()
+        let apply: (String) throws -> String
+        let onError: (Error) -> Void
+    }
+
     let fileURL: URL
     private let isDocumentWindow: Bool
     private let isEmbedded: Bool
+    private let sourceEdit: SourceEdit?
     private static let renderModeDefaultsKey = "MarkdownEditor.lastRenderMode"
 
     @Environment(\.dismiss) private var dismiss
@@ -940,11 +947,13 @@ struct MarkdownEditorView: View {
         fileURL: URL,
         openRequestedAt: TimeInterval? = nil,
         isDocumentWindow: Bool = false,
-        isEmbedded: Bool = false
+        isEmbedded: Bool = false,
+        sourceEdit: SourceEdit? = nil
     ) {
         self.fileURL = fileURL
         self.isDocumentWindow = isDocumentWindow
         self.isEmbedded = isEmbedded
+        self.sourceEdit = sourceEdit
         _textKit2CommitBridge = StateObject(wrappedValue: Self.makeCommitBridge(requestedAt: openRequestedAt))
         let mode = Self.restoredRenderMode()
         _renderMode = State(initialValue: mode)
@@ -1082,6 +1091,19 @@ struct MarkdownEditorView: View {
         .preferredColorScheme(preferredScheme)
         .task { loadFile() }
         .task { fontCatalog.prewarmIfNeeded() }
+        .onChange(of: sourceEdit?.id) { _, _ in
+            guard let sourceEdit else { return }
+            do {
+                guard markdownDiskDigest != nil else {
+                    throw CocoaError(.fileReadUnknown)
+                }
+                textKit2CommitBridge.commitPendingText()
+                markdownSource.text = try sourceEdit.apply(markdownText)
+                saveFile()
+            } catch {
+                sourceEdit.onError(error)
+            }
+        }
         .onDisappear {
             pendingScreenCastPublishTask?.cancel()
             pendingScreenCastPublishTask = nil
@@ -7432,6 +7454,10 @@ final class MarkdownTextKit2PlainTextView: NSTextView {
         }
         if sourcePath.hasPrefix("/") {
             return URL(fileURLWithPath: sourcePath)
+        }
+        if sourcePath.contains("%"), let workingDirectoryURL,
+           let relativeURL = URL(string: sourcePath, relativeTo: workingDirectoryURL), relativeURL.isFileURL {
+            return relativeURL.standardizedFileURL
         }
         return workingDirectoryURL?.appendingPathComponent(sourcePath).standardizedFileURL
     }
