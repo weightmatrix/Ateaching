@@ -879,6 +879,7 @@ struct MarkdownEditorSource: Equatable {
 struct MarkdownEditorView: View {
     let fileURL: URL
     private let isDocumentWindow: Bool
+    private let isEmbedded: Bool
     private static let renderModeDefaultsKey = "MarkdownEditor.lastRenderMode"
 
     @Environment(\.dismiss) private var dismiss
@@ -935,9 +936,15 @@ struct MarkdownEditorView: View {
     @ObservedObject private var settingsCenter = MarkdownEditorSettingsCenter.shared
     @ObservedObject private var fontCatalog = MarkdownFontCatalog.shared
 
-    init(fileURL: URL, openRequestedAt: TimeInterval? = nil, isDocumentWindow: Bool = false) {
+    init(
+        fileURL: URL,
+        openRequestedAt: TimeInterval? = nil,
+        isDocumentWindow: Bool = false,
+        isEmbedded: Bool = false
+    ) {
         self.fileURL = fileURL
         self.isDocumentWindow = isDocumentWindow
+        self.isEmbedded = isEmbedded
         _textKit2CommitBridge = StateObject(wrappedValue: Self.makeCommitBridge(requestedAt: openRequestedAt))
         let mode = Self.restoredRenderMode()
         _renderMode = State(initialValue: mode)
@@ -1215,7 +1222,7 @@ struct MarkdownEditorView: View {
         }
         #if os(macOS)
         .background {
-            if !isDocumentWindow {
+            if !isDocumentWindow && !isEmbedded {
                 WindowTitleSetter(title: "📝·Markdown·\(documentTitle)").frame(width: 0, height: 0)
             }
         }
@@ -1240,8 +1247,10 @@ struct MarkdownEditorView: View {
     @ToolbarContentBuilder
     private var editorToolbar: some ToolbarContent {
         #if os(iOS)
-        ToolbarItem(placement: .cancellationAction) {
-            Button("返回") { dismiss() }
+        if !isEmbedded {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("返回") { dismiss() }
+            }
         }
         #endif
         if #available(macOS 26.0, iOS 26.0, *) {

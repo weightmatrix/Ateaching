@@ -14,6 +14,7 @@ struct ContentView: View {
     @AppStorage("frequentTabEnabled") private var frequentTabEnabled = true
     @AppStorage("screenCastTabEnabled") private var screenCastTabEnabled = true
     @State private var selectedTab: TeachingTab = .teaching
+    @State private var markdownLabClassroom = TeachingMarkdownLabClassroom()
     @StateObject private var screenCastService = ScreenCastService()
     @State private var appearanceRevision = 0
     @State private var titleSubpages: [String] = []
@@ -328,6 +329,8 @@ struct ContentView: View {
             ScreenCastView(service: screenCastService)
         case .settings:
             AppSettingsView()
+        case .markdownLab:
+            TeachingMarkdownLabView(classroom: $markdownLabClassroom)
         }
     }
 }
