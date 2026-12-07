@@ -80,7 +80,7 @@ body { background: var(--paper); color: var(--ink); }
 
 .md-image { max-width: 100%; max-height: 32rem; vertical-align: middle; }
 
-.md-highlight { background: #f2cb6366; border-radius: 2px; }
+.md-highlight { background: #F0C847; border-radius: 8px; padding: 0 0.2em; color: inherit; }
 .md-underline { text-decoration: underline; }
 .md-footnote { vertical-align: super; font-size: .8em; color: var(--muted); }
 

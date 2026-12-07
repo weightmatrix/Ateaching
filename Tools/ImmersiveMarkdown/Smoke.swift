@@ -78,6 +78,7 @@ import WebKit
                 try await checkHeadingAndListStyles()
                 try await checkActiveListAlignment()
                 try await checkListFormulaAlignment()
+                try await checkHighlightStyle()
                 try await checkEmptyListCaret()
                 try await checkHierarchyTabAndMarkerColor()
                 try await checkHTMLAndQuickInput()
@@ -231,6 +232,24 @@ import WebKit
             exit(11)
         }
         print("PASS: ordered and bullet lists keep the same wrapped text coordinates while editing")
+    }
+
+    private func checkHighlightStyle() async throws {
+        let result = try await view.callAsyncJavaScript("""
+        window.immersive.open('焦点\\n\\n==高亮== 与 <mark>标记</mark>', 12, 0);
+        return [...document.querySelectorAll('.md-highlight')].map(element => {
+          const style = getComputedStyle(element);
+          return style.backgroundColor === 'rgb(240, 200, 71)' &&
+            style.borderRadius === '8px' && style.paddingTop === '0px' &&
+            Math.abs(parseFloat(style.paddingLeft) / parseFloat(style.fontSize) - 0.2) < 0.01 &&
+            style.paddingLeft === style.paddingRight;
+        });
+        """, contentWorld: .page)
+        guard (result as? [Bool]) == [true, true] else {
+            print("Highlight style:", result ?? "nil")
+            exit(16)
+        }
+        print("PASS: both highlight syntaxes match the Web highlight style")
     }
 
     private func checkListFormulaAlignment() async throws {
