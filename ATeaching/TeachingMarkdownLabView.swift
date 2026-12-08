@@ -2162,9 +2162,6 @@ struct TeachingMarkdownCourseView: View {
     @Environment(\.colorScheme) private var systemColorScheme
     @AppStorage("TeachingMarkdown.courseColorScheme") private var courseColorScheme = NodeMarkdownPreferredScheme.system
     @AppStorage("TeachingMarkdown.courseBackground") private var courseBackgroundData = Data()
-    @State private var showsCourseAppearance = false
-    @State private var draftColorScheme = NodeMarkdownPreferredScheme.system
-    @State private var draftBackground: MarkdownColorRecord?
 
     @State private var notebookURL: URL?
     @State private var currentPlanURL: URL?
@@ -2233,48 +2230,16 @@ struct TeachingMarkdownCourseView: View {
         let availablePlans: [URL]
     }
 
-    private var courseBackground: MarkdownColorRecord? {
-        try? JSONDecoder().decode(MarkdownColorRecord.self, from: courseBackgroundData)
-    }
-
-    private var courseAppearanceSettings: some View {
-        MarkdownPopupPanel(title: "上课外观") {
-            VStack(alignment: .leading, spacing: 14) {
-                Picker("深浅色", selection: $draftColorScheme) {
-                    Text("跟随系统").tag(NodeMarkdownPreferredScheme.system)
-                    Text("恒浅").tag(NodeMarkdownPreferredScheme.light)
-                    Text("恒深").tag(NodeMarkdownPreferredScheme.dark)
-                }
-                .pickerStyle(.segmented)
-
-                ColorPicker("背景色", selection: Binding(
-                    get: {
-                        let dark = (draftColorScheme.colorScheme ?? systemColorScheme) == .dark
-                        return draftBackground?.styleColor.0 ?? (dark ? Color(white: 0.12) : .white)
-                    },
-                    set: { draftBackground = MarkdownColorRecord(color: $0, semanticColor: nil) }
-                ), supportsOpacity: false)
-
-                Button("清除背景色", systemImage: "eraser") {
-                    draftBackground = nil
-                }
-                .disabled(draftBackground == nil)
-            }
-            .padding(20)
-        } actions: {
-            Button("取消", role: .cancel) { showsCourseAppearance = false }
-            Button("完成") {
-                courseColorScheme = draftColorScheme
-                courseBackgroundData = draftBackground.flatMap { try? JSONEncoder().encode($0) } ?? Data()
-                showsCourseAppearance = false
-            }
-            .appGlassButtonStyle(.prominent)
+    private var courseAppearance: Binding<MarkdownCourseAppearance> {
+        Binding {
+            MarkdownCourseAppearance(
+                colorScheme: courseColorScheme,
+                background: try? JSONDecoder().decode(MarkdownColorRecord.self, from: courseBackgroundData)
+            )
+        } set: { appearance in
+            courseColorScheme = appearance.colorScheme
+            courseBackgroundData = appearance.background.flatMap { try? JSONEncoder().encode($0) } ?? Data()
         }
-        #if os(macOS)
-        .frame(width: 360, height: 205)
-        #else
-        .presentationDetents([.medium])
-        #endif
     }
 
     private var pageTitle: String {
@@ -2304,16 +2269,6 @@ struct TeachingMarkdownCourseView: View {
                     .disabled(isLoadingLessonPackages)
                     Button("更新", systemImage: "arrow.clockwise") { previewUpdate(notebook) }
                     Button("上课信息", systemImage: "doc.text") { openTodayClassInfo() }
-                    Button {
-                        draftColorScheme = courseColorScheme
-                        draftBackground = courseBackground
-                        showsCourseAppearance = true
-                    } label: {
-                        Image(systemName: "circle.lefthalf.filled")
-                    }
-                    .appGlassButtonStyle()
-                    .accessibilityLabel("上课外观")
-                    .help("上课外观")
                     if lastInsertBackup?.notebook == notebook {
                         Button("撤销插入", systemImage: "arrow.uturn.backward") { undoLastInsertion() }
                     }
@@ -2337,8 +2292,7 @@ struct TeachingMarkdownCourseView: View {
                     sourceEdit: notebookEdit,
                     isLessonLab: true,
                     deletesLessonPackageOnHeadingRemoval: true,
-                    courseColorScheme: courseColorScheme,
-                    courseBackground: courseBackground
+                    courseAppearance: courseAppearance
                 )
                 .id(notebook)
             } else if startsTeachingOnAppear {
@@ -2487,9 +2441,6 @@ struct TeachingMarkdownCourseView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .environment(\.colorScheme, notebookURL == nil ? systemColorScheme : (courseColorScheme.colorScheme ?? systemColorScheme))
-        .sheet(isPresented: $showsCourseAppearance) {
-            courseAppearanceSettings
-        }
         .preference(key: MainWindowSubpages.self, value: [student.name])
         .onAppear {
             if !startsTeachingOnAppear { reloadStudentFiles() }

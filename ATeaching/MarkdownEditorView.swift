@@ -997,6 +997,11 @@ struct MarkdownEditorSource: Equatable {
     }
 }
 
+struct MarkdownCourseAppearance {
+    var colorScheme: NodeMarkdownPreferredScheme
+    var background: MarkdownColorRecord?
+}
+
 struct MarkdownEditorView: View {
     struct SourceEdit: Identifiable {
         let id = UUID()
@@ -1011,8 +1016,10 @@ struct MarkdownEditorView: View {
     private let isEmbedded: Bool
     private let isLessonLab: Bool
     private let deletesLessonPackageOnHeadingRemoval: Bool
-    private let courseColorScheme: NodeMarkdownPreferredScheme?
-    private let courseBackground: MarkdownColorRecord?
+    private let courseAppearance: Binding<MarkdownCourseAppearance>?
+    private var courseColorScheme: NodeMarkdownPreferredScheme? { courseAppearance?.wrappedValue.colorScheme }
+    private var courseBackground: MarkdownColorRecord? { courseAppearance?.wrappedValue.background }
+    private var documentSettingsTitle: String { courseAppearance == nil ? "文档样式" : "文档设置" }
     private let sourceEdit: SourceEdit?
     @State private var lessonDocument: TeachingMarkdownLabDocument?
     private static let renderModeDefaultsKey = "MarkdownEditor.lastRenderMode"
@@ -1092,8 +1099,7 @@ struct MarkdownEditorView: View {
         sourceEdit: SourceEdit? = nil,
         isLessonLab: Bool = false,
         deletesLessonPackageOnHeadingRemoval: Bool = false,
-        courseColorScheme: NodeMarkdownPreferredScheme? = nil,
-        courseBackground: MarkdownColorRecord? = nil
+        courseAppearance: Binding<MarkdownCourseAppearance>? = nil
     ) {
         self.fileURL = fileURL
         self.isDocumentWindow = isDocumentWindow
@@ -1101,8 +1107,7 @@ struct MarkdownEditorView: View {
         self.sourceEdit = sourceEdit
         self.isLessonLab = isLessonLab
         self.deletesLessonPackageOnHeadingRemoval = deletesLessonPackageOnHeadingRemoval
-        self.courseColorScheme = courseColorScheme
-        self.courseBackground = courseBackground
+        self.courseAppearance = courseAppearance
         _textKit2CommitBridge = StateObject(wrappedValue: Self.makeCommitBridge(requestedAt: openRequestedAt))
         let mode = Self.restoredRenderMode()
         _renderMode = State(initialValue: mode)
@@ -1437,7 +1442,8 @@ struct MarkdownEditorView: View {
         .sheet(isPresented: $showStyleSheet) {
             MarkdownStyleSettingsView(
                 documentStyle: documentStyleBinding,
-                fontOptions: fontCatalog.fontOptions
+                fontOptions: fontCatalog.fontOptions,
+                courseAppearance: courseAppearance
             ) {
                 showStyleSheet = false
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
@@ -1550,7 +1556,7 @@ struct MarkdownEditorView: View {
                         if courseColorScheme == nil {
                             Button("深浅切换", systemImage: colorSchemeIcon, action: toggleColorScheme)
                         }
-                        Button("文档样式", systemImage: "textformat") { showStyleSheet = true }
+                        Button(documentSettingsTitle, systemImage: "textformat") { showStyleSheet = true }
                         modeMenu
                         exportMenu
                     } label: {
@@ -1896,8 +1902,8 @@ struct MarkdownEditorView: View {
         } label: {
             Image(systemName: "textformat")
         }
-        .accessibilityLabel("文档样式")
-        .help("文档样式")
+        .accessibilityLabel(documentSettingsTitle)
+        .help(documentSettingsTitle)
     }
 
     private var tocButton: some View {
@@ -2412,8 +2418,10 @@ private struct MarkdownScaledPDFExportSheet: View {
 struct MarkdownStyleSettingsView: View {
     @Binding var documentStyle: MarkdownDocumentStyle
     let fontOptions: [MarkdownFontOption]
+    var courseAppearance: Binding<MarkdownCourseAppearance>?
     let onOpenQuickInput: () -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var expandedRole: MarkdownStyleRole?
     @State private var activeFontRole: MarkdownStyleRole?
@@ -2421,10 +2429,43 @@ struct MarkdownStyleSettingsView: View {
 
     private let paletteItems = markdownPresetPalette()
 
+    private func courseAppearanceSection(_ appearance: Binding<MarkdownCourseAppearance>) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("上课外观").font(.headline)
+            VStack(alignment: .leading, spacing: 12) {
+                Picker("深浅色", selection: appearance.colorScheme) {
+                    Text("跟随系统").tag(NodeMarkdownPreferredScheme.system)
+                    Text("恒浅").tag(NodeMarkdownPreferredScheme.light)
+                    Text("恒深").tag(NodeMarkdownPreferredScheme.dark)
+                }
+                .pickerStyle(.segmented)
+
+                ColorPicker("背景色", selection: Binding(
+                    get: {
+                        let dark = (appearance.wrappedValue.colorScheme.colorScheme ?? colorScheme) == .dark
+                        return appearance.wrappedValue.background?.styleColor.0 ?? (dark ? Color(white: 0.12) : .white)
+                    },
+                    set: { appearance.wrappedValue.background = MarkdownColorRecord(color: $0, semanticColor: nil) }
+                ), supportsOpacity: false)
+
+                Button("清除背景色", systemImage: "eraser") {
+                    appearance.wrappedValue.background = nil
+                }
+                .markdownGlassButton()
+                .disabled(appearance.wrappedValue.background == nil)
+            }
+            .padding(14)
+            .markdownStyleSurface(radius: 18)
+        }
+    }
+
     var body: some View {
         ScrollViewReader { scroll in
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
+                    if let courseAppearance {
+                        courseAppearanceSection(courseAppearance)
+                    }
                     VStack(alignment: .leading, spacing: 10) {
                         Text("显示与输入").font(.headline)
                         VStack(spacing: 10) {
@@ -2519,7 +2560,8 @@ struct MarkdownStyleSettingsView: View {
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             HStack {
-                Text("文档样式").font(.title2.weight(.semibold))
+                Text(courseAppearance == nil ? "文档样式" : "文档设置")
+                    .font(.title2.weight(.semibold))
                 Spacer()
                 Button("完成", systemImage: "checkmark") { dismiss() }
                     .markdownGlassButton(prominent: true)
