@@ -1743,26 +1743,24 @@ extension TeachingMarkdownLabStorage {
     }
 
     static func realLessonPlans() throws -> [URL] {
-        if let root = try? LessonPlanStorage.lessonPlanRootURL(),
-           let items = try? FileManager.default.contentsOfDirectory(
-               at: root,
-               includingPropertiesForKeys: [.isDirectoryKey],
-               options: [.skipsHiddenFiles]
-           ) {
-            var chapters: [URL] = []
-            for item in items.sorted(by: { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }) {
-                let isDir = (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-                if isDir {
-                    chapters.append(contentsOf: chapterFiles(in: item))
-                } else if item.pathExtension.lowercased() == "md" {
-                    chapters.append(item)
-                }
-            }
-            if !chapters.isEmpty {
-                return chapters
+        guard let root = try? LessonPlanStorage.lessonPlanRootURL(),
+              let items = try? FileManager.default.contentsOfDirectory(
+                  at: root,
+                  includingPropertiesForKeys: [.isDirectoryKey],
+                  options: [.skipsHiddenFiles]
+              ) else {
+            return []
+        }
+        var chapters: [URL] = []
+        for item in items.sorted(by: { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }) {
+            let isDir = (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            if isDir {
+                chapters.append(contentsOf: chapterFiles(in: item))
+            } else if item.pathExtension.lowercased() == "md" {
+                chapters.append(item)
             }
         }
-        return try lessonPlans()
+        return chapters
     }
 
     static func notebook(in folder: URL, studentName: String) throws -> URL {
