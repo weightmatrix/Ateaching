@@ -440,12 +440,18 @@ enum TeachingMarkdownLabStorage {
 
     static func notebook(for student: Int) throws -> URL {
         let folder = try directory("随堂笔记/学生\(student)")
-        let url = folder.appendingPathComponent("随堂笔记.md")
+        let url = folder.appendingPathComponent("随堂笔记·学生\(student).md")
+        let legacy = folder.appendingPathComponent("随堂笔记.md")
         if !FileManager.default.fileExists(atPath: url.path) {
-            do {
-                try Data("# 学生\(student) 随堂笔记\n\n".utf8).write(to: url, options: .withoutOverwriting)
-            } catch CocoaError.fileWriteFileExists {
-                // Another window has already created the notebook.
+            if FileManager.default.fileExists(atPath: legacy.path) {
+                try? FileManager.default.moveItem(at: legacy, to: url)
+            }
+            if !FileManager.default.fileExists(atPath: url.path) {
+                do {
+                    try Data("# 学生\(student) 随堂笔记\n\n".utf8).write(to: url, options: .withoutOverwriting)
+                } catch CocoaError.fileWriteFileExists {
+                    // Another window has already created the notebook.
+                }
             }
         }
         return url
