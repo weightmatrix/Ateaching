@@ -941,6 +941,7 @@ struct MarkdownEditorView: View {
     private let isDocumentWindow: Bool
     private let isEmbedded: Bool
     private let isLessonLab: Bool
+    private let deletesLessonPackageOnHeadingRemoval: Bool
     private let sourceEdit: SourceEdit?
     @State private var lessonDocument: TeachingMarkdownLabDocument?
     private static let renderModeDefaultsKey = "MarkdownEditor.lastRenderMode"
@@ -1005,13 +1006,15 @@ struct MarkdownEditorView: View {
         isDocumentWindow: Bool = false,
         isEmbedded: Bool = false,
         sourceEdit: SourceEdit? = nil,
-        isLessonLab: Bool = false
+        isLessonLab: Bool = false,
+        deletesLessonPackageOnHeadingRemoval: Bool = false
     ) {
         self.fileURL = fileURL
         self.isDocumentWindow = isDocumentWindow
         self.isEmbedded = isEmbedded
         self.sourceEdit = sourceEdit
         self.isLessonLab = isLessonLab
+        self.deletesLessonPackageOnHeadingRemoval = deletesLessonPackageOnHeadingRemoval
         _textKit2CommitBridge = StateObject(wrappedValue: Self.makeCommitBridge(requestedAt: openRequestedAt))
         let mode = Self.restoredRenderMode()
         _renderMode = State(initialValue: mode)
@@ -1213,7 +1216,20 @@ struct MarkdownEditorView: View {
                TeachingMarkdownLabDocument.possibleH3Count(in: newSource.text)
                 < TeachingMarkdownLabDocument.possibleH3Count(in: previous.text) {
                 do {
-                    _ = try lessonDocument.storingEditorText(newSource.text)
+                    if deletesLessonPackageOnHeadingRemoval {
+                        if let cleaned = try lessonDocument.removingPackagesMissingHeading(
+                            from: previous.text,
+                            editedText: newSource.text
+                        ) {
+                            self.lessonDocument = cleaned
+                            cloudFileError = ""
+                            markdownSource.text = cleaned.editorText
+                            saveFile()
+                            return
+                        }
+                    } else {
+                        _ = try lessonDocument.storingEditorText(newSource.text)
+                    }
                 } catch let error as TeachingMarkdownLabDocument.DocumentError {
                     if case .protectedHeading = error {
                         markdownSource = previous

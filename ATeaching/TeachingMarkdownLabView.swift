@@ -128,8 +128,14 @@ struct TeachingMarkdownLabView: View {
             .padding(.horizontal)
 
             if let notebook = classroom.notebook {
-                MarkdownEditorView(fileURL: notebook, isEmbedded: true, sourceEdit: notebookEdit, isLessonLab: true)
-                    .id(notebook)
+                MarkdownEditorView(
+                    fileURL: notebook,
+                    isEmbedded: true,
+                    sourceEdit: notebookEdit,
+                    isLessonLab: true,
+                    deletesLessonPackageOnHeadingRemoval: true
+                )
+                .id(notebook)
             } else {
                 Button("开课", systemImage: "play.fill") { startClass(for: student) }
                     .padding(.horizontal)

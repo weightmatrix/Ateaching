@@ -58,6 +58,39 @@ nonisolated struct TeachingMarkdownLabDocument {
     func storingEditorText(_ text: String) throws -> Self {
         if text == editorText { return self }
         let draft = try Self(source: text)
+        let (identities, unmatched) = try matchIdentities(in: draft, text: text)
+        if let protected = unmatched.first {
+            throw DocumentError.protectedHeading(protected.title)
+        }
+
+        let output = NSMutableString(string: text)
+        let fallback = Self.preferredLineEnding(in: output)
+        for index in draft.packages.indices.reversed() where draft.packages[index].id == nil {
+            let heading = draft.packages[index].headingLine
+            let ending = Self.trailingLineEnding(in: output.substring(with: heading))
+            guard let identity = identities[index], let id = identity.id else { continue }
+            let comment = Self.comment(id: id, source: identity.source)
+            output.insert(ending.map { comment + $0 } ?? fallback + comment, at: NSMaxRange(heading))
+        }
+        return try Self(source: output as String)
+    }
+
+    /// Removes entire H3 packages whose heading was deleted in lesson-notebook mode.
+    func removingPackagesMissingHeading(from previousEditorText: String, editedText: String) throws -> Self? {
+        let baseline = try storingEditorText(previousEditorText)
+        let draft = try Self(source: editedText)
+        let (_, unmatched) = try baseline.matchIdentities(in: draft, text: editedText)
+        let removedIDs = Set(unmatched.compactMap(\.id))
+        guard !removedIDs.isEmpty else { return nil }
+
+        let output = NSMutableString(string: baseline.source)
+        for package in baseline.packages.reversed() where package.id.map(removedIDs.contains) == true {
+            output.deleteCharacters(in: package.range)
+        }
+        return try Self(source: output as String)
+    }
+
+    private func matchIdentities(in draft: Self, text: String) throws -> (identities: [Int: Package], unmatched: [Package]) {
         let prior = packages.filter { $0.id != nil }
         var remaining = Set(draft.packages.indices.filter { draft.packages[$0].id == nil })
         var identities: [Int: Package] = [:]
@@ -106,20 +139,7 @@ nonisolated struct TeachingMarkdownLabDocument {
                 unmatched.removeAll()
             }
         }
-        if let protected = unmatched.first {
-            throw DocumentError.protectedHeading(protected.title)
-        }
-
-        let output = NSMutableString(string: text)
-        let fallback = Self.preferredLineEnding(in: output)
-        for index in draft.packages.indices.reversed() where draft.packages[index].id == nil {
-            let heading = draft.packages[index].headingLine
-            let ending = Self.trailingLineEnding(in: output.substring(with: heading))
-            guard let identity = identities[index], let id = identity.id else { continue }
-            let comment = Self.comment(id: id, source: identity.source)
-            output.insert(ending.map { comment + $0 } ?? fallback + comment, at: NSMaxRange(heading))
-        }
-        return try Self(source: output as String)
+        return (identities, unmatched)
     }
 
     private struct Metadata {
