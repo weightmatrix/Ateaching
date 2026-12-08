@@ -1255,15 +1255,42 @@ nonisolated enum TeachingNodeToMarkdownMigrationService {
         )
     }
 
+    private static func relativePath(from baseDir: URL, to targetFile: URL) -> String {
+        let baseComponents = baseDir.standardizedFileURL.pathComponents
+        let targetComponents = targetFile.standardizedFileURL.pathComponents
+        var common = 0
+        while common < baseComponents.count && common < targetComponents.count
+                && baseComponents[common] == targetComponents[common] {
+            common += 1
+        }
+        let upCount = baseComponents.count - common
+        var parts = Array(repeating: "..", count: max(0, upCount))
+        parts.append(contentsOf: targetComponents.dropFirst(common))
+        return parts.joined(separator: "/")
+    }
+
     private static func rewriteMergedImageLinks(
         in markdown: String,
         byRelPath: [String: String],
         byFileName: [String: String]
     ) -> String {
+        var byLowerFileName: [String: String] = [:]
+        for (k, v) in byFileName {
+            byLowerFileName[k.lowercased()] = v
+        }
+
+        let encodePath: (String) -> String = { path in
+            path.replacingOccurrences(of: " ", with: "%20")
+        }
+
         let resolveTarget: (String) -> String? = { raw in
             var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             if cleaned.hasPrefix("<"), cleaned.hasSuffix(">") {
                 cleaned = String(cleaned.dropFirst().dropLast())
+            }
+            // 去掉可能的 Markdown 图片 title（例如 path "title"）
+            if let quoteIdx = cleaned.firstIndex(where: { $0 == "\"" || $0 == "'" }) {
+                cleaned = String(cleaned[..<quoteIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
             }
             let decoded = cleaned.removingPercentEncoding ?? cleaned
             var normalized = decoded.replacingOccurrences(of: "\\", with: "/")
@@ -1271,11 +1298,16 @@ nonisolated enum TeachingNodeToMarkdownMigrationService {
                 normalized = String(normalized.dropFirst(2))
             }
             if let mapped = byRelPath[normalized] {
-                return mapped
+                return encodePath(mapped)
             }
             let fileName = (normalized as NSString).lastPathComponent
-            if !fileName.isEmpty, let mapped = byFileName[fileName] {
-                return mapped
+            if !fileName.isEmpty {
+                if let mapped = byFileName[fileName] {
+                    return encodePath(mapped)
+                }
+                if let mapped = byLowerFileName[fileName.lowercased()] {
+                    return encodePath(mapped)
+                }
             }
             return nil
         }
@@ -1502,6 +1534,26 @@ nonisolated enum TeachingNodeToMarkdownMigrationService {
                                 updated.replaceSubrange(swiftRange, with: newComment)
                                 fileChanges += 1
                             }
+                        }
+                    }
+
+                    // 同步改写学生随堂笔记中的图片链接，指向合并后的 高中物理/高中物理/Pic/<文件名>
+                    var studentImageByFileName: [String: String] = [:]
+                    if let picItems = try? fm.contentsOfDirectory(at: mergedPicDir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+                        for picURL in picItems {
+                            let rel = relativePath(from: studentFolder, to: picURL)
+                            studentImageByFileName[picURL.lastPathComponent] = rel
+                        }
+                    }
+                    if !studentImageByFileName.isEmpty {
+                        let imageRewritten = rewriteMergedImageLinks(
+                            in: updated,
+                            byRelPath: [:],
+                            byFileName: studentImageByFileName
+                        )
+                        if imageRewritten != updated {
+                            updated = imageRewritten
+                            fileChanges += 1
                         }
                     }
 
