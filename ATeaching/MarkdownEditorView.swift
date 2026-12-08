@@ -363,7 +363,7 @@ struct MarkdownRoleStyle: Hashable {
 struct MarkdownLevelLayout: Codable, Hashable {
     var before: Double = 0
     var after: Double = 0
-    var lineHeight: Double = 24
+    var lineHeight: Double = 1.62
     var indentStep: Double = 0
 }
 
@@ -523,7 +523,7 @@ extension MarkdownDocumentStyle {
             let key = "--layout-\(index + 1)-"
             properties[key + "before"] = "\(layout.before)px"
             properties[key + "after"] = "\(layout.after)px"
-            properties[key + "height"] = "\(layout.lineHeight)px"
+            properties[key + "height"] = "\(layout.lineHeight)"
             properties[key + "indent"] = "\(roleIndent)px"
             guard let roleType else { continue }
             let role = renderedRole(roleType)
@@ -713,10 +713,10 @@ struct MarkdownDocumentStyleRecord: Codable, Hashable {
         if let immersiveLayouts {
             for (index, layout) in immersiveLayouts.prefix(value.immersiveLayouts.count).enumerated() {
                 let rawHeight = layout.lineHeight
-                let migratedHeight = rawHeight <= 6 ? (rawHeight * 15).rounded() : rawHeight
+                let migratedHeight = rawHeight > 6 ? ((rawHeight / 15.0) * 100).rounded() / 100 : rawHeight
                 value.immersiveLayouts[index] = MarkdownLevelLayout(
                     before: min(60, max(0, layout.before)), after: min(60, max(0, layout.after)),
-                    lineHeight: min(96, max(12, migratedHeight)), indentStep: min(50, max(0, layout.indentStep))
+                    lineHeight: min(3, max(0.5, migratedHeight)), indentStep: min(50, max(0, layout.indentStep))
                 )
             }
         } else if value.progressivelyIndentHeadings {
@@ -2973,8 +2973,8 @@ private struct MarkdownStyleRowView: View {
                     MarkdownStyleNumberField(title: "段后", unit: "pt", value: $layout.after, range: 0...60,
                                              presets: pointPresets)
                         .frame(minWidth: 86)
-                    MarkdownStyleNumberField(title: "行距", unit: "px", value: $layout.lineHeight, range: 12...96,
-                                             presets: [16, 18, 20, 22, 24, 26, 28, 32, 36, 42, 48, 56, 64, 72])
+                    MarkdownStyleNumberField(title: "行距", unit: "×", value: $layout.lineHeight, range: 0.5...3,
+                                             presets: [0.5, 0.75, 1, 1.15, 1.25, 1.5, 1.62, 1.75, 2, 2.5, 3])
                         .frame(minWidth: 86)
                     MarkdownStyleNumberField(title: "缩进增加量", unit: "pt", value: $layout.indentStep, range: 0...50,
                                              presets: pointPresets.filter { $0 <= 50 })

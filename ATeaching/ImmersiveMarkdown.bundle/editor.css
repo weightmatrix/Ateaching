@@ -1,14 +1,14 @@
 html, body, main, .cm-editor { height: 100%; margin: 0; }
 html, body, main { overflow: hidden; }
 body { background: var(--paper); color: var(--ink); }
-.cm-editor .cm-scroller { font-family: var(--body-font, monospace); font-size: var(--body-size, 15px); line-height: 24px; }
+.cm-editor .cm-scroller { font-family: var(--body-font, monospace); font-size: var(--body-size, 15px); line-height: var(--layout-13-height, 1.62); }
 .cm-editor .cm-content { padding: 12px 0 3rem; color: var(--body-color, var(--ink)); caret-color: var(--ink); }
 .cm-editor .cm-line { padding-inline: 12px; }
 .cm-editor .md-level-layout {
   padding-inline-start: calc(12px + var(--md-indent, 0px));
   padding-block-start: var(--md-before, 0px);
   padding-block-end: var(--md-after, 0px);
-  line-height: var(--md-height, 24px);
+  line-height: var(--md-height, var(--layout-13-height, 1.62));
 }
 .cm-editor.cm-focused { outline: none; }
 .cm-editor .cm-gutters { background: var(--paper); color: var(--muted); border-color: var(--line); }
