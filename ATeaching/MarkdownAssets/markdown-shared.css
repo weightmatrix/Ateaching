@@ -48,7 +48,8 @@
   content: var(--md-band, none);
   position: absolute;
   z-index: -1;
-  inset-inline: 0;
+  inset-inline-start: calc(-1 * min(8px, 0.3em));
+  inset-inline-end: 0;
   inset-block: calc(var(--md-before, 0px) + var(--md-band-gap))
                calc(var(--md-after, 0px) + var(--md-band-gap));
   border-radius: min(0.18em, 8px);
@@ -57,6 +58,12 @@
     color-mix(in srgb, currentColor 14%, transparent) min(40%, 7em),
     color-mix(in srgb, currentColor 4%, transparent));
   pointer-events: none;
+}
+.cm-editor .md-level-layout::after {
+  inset-inline-start: max(0px, calc(12px + var(--md-indent, 0px) - min(8px, 0.3em)));
+}
+#md-root li[data-md-layout]::after {
+  inset-inline-start: calc(var(--md-marker-indent, 0px) - min(8px, 0.3em));
 }
 .md-level-inline { background-color: var(--md-level-highlight, transparent); border-radius: 4px; }
 #md-root blockquote {

@@ -6256,10 +6256,13 @@ final class MarkdownTextKit2PlainTextView: NSTextView {
             let roleStyle = style.style(for: role)
             let fontSize = CGFloat(roleStyle.fontSize)
             let height = fontSize * 1.2
+            let pad = min(0.3 * fontSize, 8)
+            let startX = max(origin.x, frame.minX + first.typographicBounds.minX - pad)
+            let endX = bounds.width - origin.x
             let band = NSRect(
-                x: origin.x,
+                x: startX,
                 y: frame.minY + first.typographicBounds.midY - height / 2,
-                width: max(0, bounds.width - 2 * origin.x),
+                width: max(0, endX - startX),
                 height: last.typographicBounds.midY - first.typographicBounds.midY + height
             )
             guard band.intersects(rect) else { return true }
@@ -7133,6 +7136,18 @@ final class MarkdownTextKit2PlainTextView: NSTextView {
         let role = markdownFormattingRole(heading: heading, line: rawLine, literal: isSemanticLiteral(at: lineRange.location))
         let roleStyle = style.renderedRole(role)
         applyRoleStyle(roleStyle, to: textStorage, range: lineRange)
+        if !isSemanticLiteral(at: lineRange.location),
+           let prefix = markdownSourceHangingPrefix(in: rawLine), !prefix.hasPrefix("#") {
+            let leading = prefix.prefix(while: { $0 == " " }).utf16.count
+            let markerLen = max(0, prefix.utf16.count - leading)
+            if markerLen > 0, lineRange.location + leading + markerLen <= NSMaxRange(lineRange) {
+                textStorage.addAttribute(
+                    .foregroundColor,
+                    value: NSColor(style.listMarkerColor),
+                    range: NSRange(location: lineRange.location + leading, length: markerLen)
+                )
+            }
+        }
 
         textStorage.addAttributes(
             [.paragraphStyle: textKit2ParagraphStyle(

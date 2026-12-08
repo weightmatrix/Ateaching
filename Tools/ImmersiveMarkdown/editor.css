@@ -31,7 +31,7 @@ body { background: var(--paper); color: var(--ink); }
   font-size: var(--md-body-size);
   color: var(--md-body-color);
 }
-.cm-editor .md-heading span:not(.md-link, .md-underline) { text-decoration: none; }
+.cm-editor .md-heading span:not(.md-link, .md-underline, .md-code) { text-decoration: none; color: inherit; }
 .cm-editor .md-h1 { font-family: var(--h1-font, inherit); font-size: var(--h1-size, inherit); color: var(--h1-color, inherit); }
 .cm-editor .md-h2 { font-family: var(--h2-font, inherit); font-size: var(--h2-size, inherit); color: var(--h2-color, inherit); }
 .cm-editor .md-h3 { font-family: var(--h3-font, inherit); font-size: var(--h3-size, inherit); color: var(--h3-color, inherit); }
@@ -94,7 +94,7 @@ body { background: var(--paper); color: var(--ink); }
 .md-list-source { display: inline-grid; grid-template-columns: 1fr max-content; white-space: pre; color: inherit; }
 .md-list-source::after { content: attr(data-list-space); grid-area: 1 / 2; visibility: hidden; }
 .md-list-source-space { grid-area: 1 / 2; inline-size: 0; }
-.md-list-source-symbol { color: var(--list-marker-color, #d9474b); }
+.md-list-source-symbol, .md-list-source-symbol * { color: var(--list-marker-color, #d9474b); }
 .md-list-number { font-variant-numeric: tabular-nums; font-weight: 600; }
 .md-list-bullet { font-weight: 700; }
 .cm-editor .md-code-block { background: var(--shade); }
