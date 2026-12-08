@@ -1378,16 +1378,25 @@ enum TeachingMarkdownLabStorage {
             .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
     }
 
-    static func lessonPlanChecklistTemplateURL(for planURL: URL) -> URL {
-        if let folder = lessonPlanFolder(for: planURL) {
-            return folder.appendingPathComponent("\(folder.lastPathComponent)·完成清单模板.csv")
-        }
-        let baseName = planURL.deletingPathExtension().lastPathComponent
-        return planURL.deletingLastPathComponent()
-            .appendingPathComponent("\(baseName)·完成清单模板.csv")
+    static func lessonPlanTemplateRootURL() throws -> URL {
+        let folder = try ArchiveStorage.ensureWorkspace()
+            .appendingPathComponent(ArchiveStorage.systemFolderName, isDirectory: true)
+            .appendingPathComponent(ArchiveStorage.templateFolderName, isDirectory: true)
+            .appendingPathComponent("教案模板", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
     }
 
-    /// 按教案文件夹聚合该教案下所有 .md 章文件，生成唯一一份教案完成清单模板。
+    static func lessonPlanChecklistTemplateURL(for planURL: URL) -> URL {
+        let lessonName = lessonPlanName(for: planURL)
+        if let templateRoot = try? lessonPlanTemplateRootURL() {
+            return templateRoot.appendingPathComponent("教案_\(lessonName)_模板.csv")
+        }
+        return planURL.deletingLastPathComponent()
+            .appendingPathComponent(".\(lessonName)·完成清单模板.csv")
+    }
+
+    /// 按教案文件夹聚合该教案下所有 .md 章文件，生成唯一一份教案完成清单模板（存放于系统/模板/教案模板，在教案目录中不可见）。
     @discardableResult
     static func syncLessonPlanChecklistTemplate(for lessonFolderURL: URL) throws -> [ChecklistTemplateRow] {
         let chapters = chapterFiles(in: lessonFolderURL)
@@ -1398,16 +1407,24 @@ enum TeachingMarkdownLabStorage {
             let path = sourcePath(for: chapterURL)
             allRows.append(contentsOf: doc.checklistRows(sourcePath: path, completedIDs: []))
         }
-        let templateURL = lessonFolderURL.appendingPathComponent("\(lessonName)·完成清单模板.csv")
+        let templateURL = try lessonPlanTemplateRootURL()
+            .appendingPathComponent("教案_\(lessonName)_模板.csv")
         let existingMeta = (try? ArchiveStorage.readChecklistDocument(fileURL: templateURL))?.1
         let meta = existingMeta ?? ChecklistDocumentMeta(
             id: UUID().uuidString,
-            title: "\(lessonName)·完成清单模板",
+            title: "教案_\(lessonName)_模板",
             templateID: lessonName,
             createdAt: ISO8601DateFormatter().string(from: Date()),
             type: "workbook"
         )
         try ArchiveStorage.writeChecklistDocument(fileURL: templateURL, rows: allRows, meta: meta)
+
+        // 清理此前误放进教案文件夹内的完成清单模板 CSV，确保教案目录干净不可见
+        if let items = try? FileManager.default.contentsOfDirectory(at: lessonFolderURL, includingPropertiesForKeys: nil) {
+            for item in items where item.lastPathComponent.hasSuffix("·完成清单模板.csv") {
+                try? FileManager.default.removeItem(at: item)
+            }
+        }
         return allRows
     }
 
