@@ -245,5 +245,34 @@
         return wrapper.innerHTML;
     }
 
-    window.markdownContent = {fragment, mathAt, renderMathText, parse, safeURL};
+    function chineseOrdinal(number) {
+        if (number < 1 || number > 9999) return String(number);
+        const digits = "零一二三四五六七八九";
+        let text = "", gap = false;
+        for (const [unit, label] of [[1000, "千"], [100, "百"], [10, "十"], [1, ""]]) {
+            const digit = Math.floor(number / unit) % 10;
+            if (digit === 0) {
+                if (text && number % unit) gap = true;
+            } else {
+                if (gap) text += "零";
+                if (unit !== 10 || digit !== 1 || text) text += digits[digit];
+                text += label;
+                gap = false;
+            }
+        }
+        return text;
+    }
+
+    function levelPrefixUsesOrdinal(template) {
+        return /(^|[^0-9])1(?![0-9])|第一/.test(template || "");
+    }
+
+    function levelPrefixLabel(template, ordinal) {
+        if (!template) return "";
+        return template
+            .replace(/(^|[^0-9])1(?![0-9])/g, (_, before) => before + ordinal)
+            .replace(/第一/g, () => "第" + chineseOrdinal(ordinal));
+    }
+
+    window.markdownContent = {fragment, mathAt, renderMathText, parse, safeURL, levelPrefixLabel, levelPrefixUsesOrdinal};
 })();

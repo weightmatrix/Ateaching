@@ -9,6 +9,17 @@
         return root;
     }
 
+    var levelPrefixes;
+    function configuredPrefixes() {
+        if (!levelPrefixes) {
+            var bytes = Uint8Array.from(atob(ensureRoot().dataset.levelPrefixes || 'W10='), function (char) {
+                return char.charCodeAt(0);
+            });
+            levelPrefixes = JSON.parse(new TextDecoder().decode(bytes));
+        }
+        return levelPrefixes;
+    }
+
     var blocks = [];
     var heights = [];
     var tree = [0];
@@ -261,11 +272,25 @@
                 node.innerHTML = cachedHTML || renderMarkdown(block.markdown);
                 if (!cachedHTML) rememberFragment(cacheKey, node.innerHTML);
                 prepareRenderedBlock(node);
+                delete node.dataset.headingPrefixKey;
                 renderedCount++;
                 node.querySelectorAll('img').forEach(function (img) {
                     img.loading = virtualized ? 'lazy' : 'eager'; img.decoding = 'async';
                     img.addEventListener('load', scheduleViewport, { once: true });
                     img.addEventListener('error', scheduleViewport, { once: true });
+                });
+            }
+            if (configuredPrefixes().length && node.dataset.headingPrefixKey !== block.headingPrefixKey) {
+                node.dataset.headingPrefixKey = block.headingPrefixKey;
+                node.querySelectorAll('h1,h2,h3,h4,h5,h6').forEach(function (heading, index) {
+                    var ordinal = block.headingOrdinals[index];
+                    if (ordinal) {
+                        heading.dataset.mdHeadingPrefix = window.markdownContent.levelPrefixLabel(
+                            configuredPrefixes()[Number(heading.localName[1]) - 1], ordinal
+                        );
+                    } else {
+                        delete heading.dataset.mdHeadingPrefix;
+                    }
                 });
             }
         }
@@ -288,10 +313,15 @@
     var mermaidReady = false;
     function prepareRenderedBlock(node) {
         var listNumbers = new Map();
+        var prefixNumbers = new Map();
+        var prefixes = configuredPrefixes();
         node.querySelectorAll('h1,h2,h3,h4,h5,h6,p,blockquote,li,pre,.md-preserved-numbered').forEach(function (block) {
             var tag = block.localName;
             if (/^h[1-6]$/.test(tag)) block.dataset.mdLayout = tag[1];
-            else if (tag === 'blockquote') block.dataset.mdLayout = '12';
+            else if (tag === 'blockquote') {
+                block.dataset.mdLayout = '12';
+                if (prefixes[11]) block.dataset.mdHeadingPrefix = window.markdownContent.levelPrefixLabel(prefixes[11], 1);
+            }
             else if (tag === 'li') {
                 var list = block.parentElement;
                 var depth = 0;
@@ -305,6 +335,11 @@
                     var number = block.hasAttribute('value') ? block.value : (listNumbers.get(list) ?? list.start);
                     listNumbers.set(list, number + (list.reversed ? -1 : 1));
                     label = String(number) + '.';
+                }
+                if (!task && prefixes[Number(block.dataset.mdLayout) - 1]) {
+                    var ordinal = (prefixNumbers.get(list) || 0) + 1;
+                    prefixNumbers.set(list, ordinal);
+                    label = window.markdownContent.levelPrefixLabel(prefixes[Number(block.dataset.mdLayout) - 1], ordinal);
                 }
                 block.dataset.mdMarker = task ? '' : label;
                 block.style.setProperty('--md-marker-width', (task ? 0 : Math.max(3, label.length + 1) * .65) + 'em');
@@ -506,7 +541,7 @@
             var oldTotal = blocks.length, countChanged = oldTotal !== total;
             blocks.length = total; heights.length = total;
             for (var i = oldTotal; i < total; i++) {
-                blocks[i] = { hash: '', markdown: '', startLine: 0 };
+                blocks[i] = { hash: '', markdown: '', startLine: 0, headingOrdinals: [], headingPrefixKey: '' };
                 heights[i] = 32;
             }
             var metrics = estimationMetrics();
@@ -518,7 +553,12 @@
                     var height = estimate(patch.markdown, metrics);
                     if (countChanged) heights[index] = height; else setHeight(index, height);
                 }
-                blocks[index] = { hash: hash, markdown: patch.markdown || '', startLine: patch.startLine || 0, huge: hugeBlock(patch.markdown || '') };
+                var headingOrdinals = patch.headingOrdinals || [];
+                blocks[index] = {
+                    hash: hash, markdown: patch.markdown || '', startLine: patch.startLine || 0,
+                    huge: hugeBlock(patch.markdown || ''), headingOrdinals: headingOrdinals,
+                    headingPrefixKey: headingOrdinals.join(',')
+                };
             }
             if (countChanged) rebuildHeights();
             if (saved && total && renderedFirst >= 0) {

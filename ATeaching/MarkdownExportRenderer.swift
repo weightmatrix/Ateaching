@@ -67,7 +67,7 @@ enum MarkdownExportRenderer {
         preferredScheme: ColorScheme?,
         scale: Double = 0.6
     ) -> String {
-        let blocks = markdownWebRenderBlocks(source: source, previousBlocks: [])
+        let blocks = markdownWebRenderBlocks(source: source, previousBlocks: [], includesPrefixes: style.showsLevelPrefixes)
         let patchScript = markdownWebBuildPatchScript(previousBlocks: [], nextBlocks: blocks)
         let renderScript = """
         <script>

@@ -82,7 +82,21 @@
   padding-inline-start: calc(var(--md-marker-indent, 0px) + var(--md-marker-width, 1.95em));
   tab-size: 4;
 }
+.md-level-prefix,
+#md-root [data-md-heading-prefix]:not([data-md-heading-prefix=""])::before {
+  user-select: none;
+  -webkit-user-select: none;
+  pointer-events: none;
+  font-variant-numeric: tabular-nums;
+}
+#md-root [data-md-heading-prefix]:not([data-md-heading-prefix=""])::before {
+  content: attr(data-md-heading-prefix);
+  margin-inline-end: 0.5em;
+}
 #md-root li::before {
+  user-select: none;
+  -webkit-user-select: none;
+  pointer-events: none;
   content: attr(data-md-marker);
   position: absolute;
   inset-inline-start: var(--md-marker-indent, 0px);

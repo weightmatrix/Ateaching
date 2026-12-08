@@ -35,6 +35,16 @@ nonisolated enum NormalMarkdownSyntax {
             }
             return max(0, low - 1)
         }
+        func headingOrdinals() -> [(line: Int, ordinal: Int)] {
+            var counts = Array(repeating: 0, count: 6)
+            return headings.map { heading in
+                let index = heading.level - 1
+                counts[index] += 1
+                for deeper in heading.level..<counts.count { counts[deeper] = 0 }
+                return (lineIndex(at: heading.offset), counts[index])
+            }
+        }
+
         var spans: [Span] = []
         var literalRanges: [NSRange] = []
         var blocks: [Block] = []

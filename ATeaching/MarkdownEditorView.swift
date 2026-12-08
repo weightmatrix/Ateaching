@@ -376,6 +376,15 @@ struct MarkdownDocumentStyle: Hashable {
     var immersiveShowsLineNumbers = true
     var immersiveLayouts = Array(repeating: MarkdownLevelLayout(), count: MarkdownStyleRole.layoutRoles.count)
     var listMarkerColor = markdownHexColor(0xD9474B)
+    var showsLevelPrefixes = false
+    var levelPrefixes = NodeMarkdownLevelIconConfig()
+
+    var displayedLevelPrefixes: [String] {
+        guard showsLevelPrefixes else { return [] }
+        return (1...12).map {
+            NodeMarkdownRenderContract.markerDisplayText(from: levelPrefixes.symbol(for: $0))
+        }
+    }
     var h1 = MarkdownRoleStyle(fontName: appleSystemMonospacedFontName, fontSize: 30, color: markdownHexColor(0x26619C), semanticColor: nil)
     var h2 = MarkdownRoleStyle(fontName: appleSystemMonospacedFontName, fontSize: 26, color: markdownHexColor(0x1C39BB), semanticColor: nil)
     var h3 = MarkdownRoleStyle(fontName: appleSystemMonospacedFontName, fontSize: 22, color: markdownHexColor(0x50C878), semanticColor: nil)
@@ -615,6 +624,8 @@ struct MarkdownDocumentStyleRecord: Codable, Hashable {
     var immersiveShowsLineNumbers: Bool?
     var immersiveLayouts: [MarkdownLevelLayout]?
     var listMarkerColor: MarkdownColorRecord?
+    var showsLevelPrefixes: Bool?
+    var levelPrefixes: NodeMarkdownLevelIconConfig?
     var h1: MarkdownRoleStyleRecord
     var h2: MarkdownRoleStyleRecord
     var h3: MarkdownRoleStyleRecord
@@ -635,6 +646,8 @@ struct MarkdownDocumentStyleRecord: Codable, Hashable {
         immersiveShowsLineNumbers = style.immersiveShowsLineNumbers
         immersiveLayouts = style.immersiveLayouts
         listMarkerColor = MarkdownColorRecord(color: style.listMarkerColor, semanticColor: nil)
+        showsLevelPrefixes = style.showsLevelPrefixes
+        levelPrefixes = style.levelPrefixes
         h1 = MarkdownRoleStyleRecord(style: style.h1)
         h2 = MarkdownRoleStyleRecord(style: style.h2)
         h3 = MarkdownRoleStyleRecord(style: style.h3)
@@ -666,6 +679,8 @@ struct MarkdownDocumentStyleRecord: Codable, Hashable {
             for index in 1...6 { value.immersiveLayouts[index].indentStep = value.progressiveIndentStep }
         }
         if let listMarkerColor { value.listMarkerColor = listMarkerColor.styleColor.0 }
+        value.showsLevelPrefixes = showsLevelPrefixes ?? false
+        value.levelPrefixes = levelPrefixes ?? NodeMarkdownLevelIconConfig()
         value.h1 = h1.style
         value.h2 = h2.style
         value.h3 = h3.style
@@ -2434,6 +2449,49 @@ struct MarkdownStyleSettingsView: View {
                         .padding(14)
                         .markdownStyleSurface(radius: 18)
                     }
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        Toggle("显示前缀（编号）", isOn: $documentStyle.showsLevelPrefixes)
+                        if documentStyle.showsLevelPrefixes {
+                            HStack {
+                                Text("12 层前缀").font(.headline)
+                                Spacer()
+                                Button {
+                                    documentStyle.levelPrefixes = NodeMarkdownLevelIconConfig()
+                                } label: {
+                                    Label("重置前缀", systemImage: "arrow.counterclockwise")
+                                        .labelStyle(.iconOnly)
+                                }
+                                .markdownGlassButton()
+                            }
+                            Text("可输入符号，或用 1、(1)、第一章自动编号。")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                            ForEach(1...12, id: \.self) { level in
+                                HStack(spacing: 12) {
+                                    let marker = documentStyle.levelPrefixes.symbol(for: level)
+                                    Text(NodeMarkdownRenderContract.markerDisplayText(from: marker))
+                                        .font(.system(size: 14, weight: .semibold, design: .monospaced))
+                                        .frame(minWidth: 24)
+                                    Text("L\(level)")
+                                        .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                                        .frame(width: 32, alignment: .leading)
+                                    TextField("行编号符号", text: Binding(
+                                        get: { documentStyle.levelPrefixes.symbol(for: level) },
+                                        set: { value in
+                                            var symbols = (1...12).map { documentStyle.levelPrefixes.symbol(for: $0) }
+                                            symbols[level - 1] = value
+                                            documentStyle.levelPrefixes.symbols = symbols
+                                        }
+                                    ))
+                                    .textFieldStyle(.roundedBorder)
+                                    .accessibilityLabel("L\(level) 前缀")
+                                }
+                            }
+                        }
+                    }
+                    .padding(14)
+                    .markdownStyleSurface(radius: 18)
 
                     VStack(alignment: .leading, spacing: 10) {
                         Text("分级样式").font(.headline)
@@ -4674,6 +4732,7 @@ struct MarkdownWebBlock {
     let raw: String
     let hash: Int
     let startLine: Int
+    let headingOrdinals: [Int]
 }
 
 #if os(macOS) || os(iOS)
@@ -4924,11 +4983,14 @@ final class MarkdownWebRenderCoordinator: NSObject {
 
         let sourceSnapshot = source
         let blocksSnapshot = cachedBlocks
+        let includesPrefixes = style.showsLevelPrefixes
 
         let workItem = DispatchWorkItem { [weak self] in
             guard let self else { return }
             let backgroundStart = MarkdownEditorPerformanceProbe.start()
-            let nextBlocks = markdownWebRenderBlocks(source: sourceSnapshot, previousBlocks: blocksSnapshot)
+            let nextBlocks = markdownWebRenderBlocks(
+                source: sourceSnapshot, previousBlocks: blocksSnapshot, includesPrefixes: includesPrefixes
+            )
             let script = markdownWebBuildPatchScript(previousBlocks: blocksSnapshot, nextBlocks: nextBlocks)
             MarkdownEditorPerformanceProbe.end(
                 "MarkdownWebRenderCoordinator.backgroundPatch",
@@ -5039,6 +5101,7 @@ func markdownWebBootstrapHTML(
         style.style(for: role).highlight == true ? String(index + 1) : nil
     }.joined(separator: " ")
     let classes = preferredScheme == .dark ? "dark" : ""
+    let prefixes = (try? JSONEncoder().encode(style.displayedLevelPrefixes))?.base64EncodedString() ?? ""
     let properties = style.webLayoutProperties.sorted { $0.key < $1.key }
         .map { "\($0.key):\($0.value)" }.joined(separator: ";")
     let layouts = MarkdownStyleRole.layoutRoles.enumerated().map { index, role -> String in
@@ -5090,7 +5153,7 @@ func markdownWebBootstrapHTML(
       \(markdownWebInlineScriptTag(fileName: "markdown-content.js"))
       \(markdownWebInlineScriptTag(fileName: "markdown-renderer.js"))
     </head>
-    <body><div id="md-root" data-local-images="\(usesLocalImages)" data-level-highlights="\(highlightedLevels)"></div></body>
+    <body><div id="md-root" data-local-images="\(usesLocalImages)" data-level-highlights="\(highlightedLevels)" data-level-prefixes="\(prefixes)"></div></body>
     </html>
     """
 }
@@ -5102,15 +5165,19 @@ func markdownWebStyleSignature(_ style: MarkdownDocumentStyle) -> String {
         let typography = style.style(for: role)
         return [typography.fontName, String(typography.fontSize), markdownWebRoleColorSignature(typography)]
     }
-    return ([String(style.showsLessonHeadingBands)] + layout + roles).joined(separator: "|")
+    return ([String(style.showsLessonHeadingBands)] + layout + roles + style.displayedLevelPrefixes).joined(separator: "|")
 }
 
 // MARK: - Web块渲染器 - v2 - 基于块级缓存与邻接重算生成Markdown块列表
-func markdownWebRenderBlocks(source: String, previousBlocks: [MarkdownWebBlock]) -> [MarkdownWebBlock] {
+func markdownWebRenderBlocks(
+    source: String, previousBlocks: [MarkdownWebBlock], includesPrefixes: Bool = false
+) -> [MarkdownWebBlock] {
     let profileStart = MarkdownEditorPerformanceProbe.start()
     let syntax = NormalMarkdownSyntax.parse(source)
     let sourceBlocks = syntax.blocks.map(\.preview)
     let sourceBlockStartLines = syntax.blocks.map(\.startLine)
+    let headingOrdinals = includesPrefixes ? syntax.headingOrdinals() : []
+    var headingIndex = 0
 
     var changedIndexes = Set<Int>()
     let commonCount = min(sourceBlocks.count, previousBlocks.count)
@@ -5131,15 +5198,25 @@ func markdownWebRenderBlocks(source: String, previousBlocks: [MarkdownWebBlock])
     var result: [MarkdownWebBlock] = []
     result.reserveCapacity(sourceBlocks.count)
     for index in sourceBlocks.indices {
+        let nextLine = sourceBlockStartLines.indices.contains(index + 1) ? sourceBlockStartLines[index + 1] : Int.max
+        var blockOrdinals: [Int] = []
+        while headingIndex < headingOrdinals.count, headingOrdinals[headingIndex].line < nextLine {
+            blockOrdinals.append(headingOrdinals[headingIndex].ordinal)
+            headingIndex += 1
+        }
         if index < previousBlocks.count, !changedIndexes.contains(index), sourceBlocks[index] == previousBlocks[index].raw {
             result.append(MarkdownWebBlock(
                 raw: previousBlocks[index].raw,
                 hash: previousBlocks[index].hash,
-                startLine: sourceBlockStartLines[index]
+                startLine: sourceBlockStartLines[index],
+                headingOrdinals: blockOrdinals
             ))
         } else {
             let blockRaw = sourceBlocks[index]
-            result.append(MarkdownWebBlock(raw: blockRaw, hash: blockRaw.hashValue, startLine: sourceBlockStartLines[index]))
+            result.append(MarkdownWebBlock(
+                raw: blockRaw, hash: blockRaw.hashValue, startLine: sourceBlockStartLines[index],
+                headingOrdinals: blockOrdinals
+            ))
         }
     }
     MarkdownEditorPerformanceProbe.end(
@@ -5157,13 +5234,15 @@ func markdownWebBuildPatchScript(previousBlocks: [MarkdownWebBlock], nextBlocks:
     for index in nextBlocks.indices {
         if index < previousBlocks.count,
            previousBlocks[index].hash == nextBlocks[index].hash,
-           previousBlocks[index].startLine == nextBlocks[index].startLine {
+           previousBlocks[index].startLine == nextBlocks[index].startLine,
+           previousBlocks[index].headingOrdinals == nextBlocks[index].headingOrdinals {
             continue
         }
         patches.append([
             "index": index,
             "hash": "\(nextBlocks[index].hash)",
             "startLine": nextBlocks[index].startLine,
+            "headingOrdinals": nextBlocks[index].headingOrdinals,
             "markdown": nextBlocks[index].raw
         ])
     }

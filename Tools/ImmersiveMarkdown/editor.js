@@ -12,7 +12,7 @@ import "../../ATeaching/MarkdownAssets/markdown-shared.css"
 import "./editor.css"
 import {installScrollThumb} from "./scroll-thumb.js"
 
-const {fragment, mathAt, renderMathText} = window.markdownContent
+const {fragment, mathAt, renderMathText, levelPrefixLabel, levelPrefixUsesOrdinal} = window.markdownContent
 
 let removeScrollThumb
 import {hierarchyTab} from "./hierarchy.js"
@@ -163,8 +163,9 @@ const protectImageLinks = EditorState.transactionFilter.of(tr => {
 })
 
 const updateSearch = StateEffect.define()
-const refreshLevelHighlights = StateEffect.define()
+const refreshPreviewDecorations = StateEffect.define()
 let highlightedLevels = new Set()
+let levelPrefixes = []
 let protectedH3Lines = new Set()
 const nativeSearch = StateField.define({
   create: () => Decoration.none,
@@ -334,6 +335,15 @@ class TextWidget extends WidgetType {
   ignoreEvent() { return false }
 }
 
+class LevelPrefixWidget extends TextWidget {
+  toDOM() {
+    const span = super.toDOM()
+    span.setAttribute("aria-hidden", "true")
+    return span
+  }
+  ignoreEvent() { return true }
+}
+
 function listMarker(state, node) {
   const mark = state.sliceDoc(node.from, node.to)
   const list = node.parent?.parent
@@ -379,12 +389,51 @@ const spanStyles = {
 }
 const headingLevel = name => /^(?:ATX|Setext)Heading([1-6])$/.exec(name)?.[1] * 1 || 0
 
+const headingPrefixCache = new WeakMap()
+const listPrefixCache = new WeakMap()
+
+function headingPrefixOrdinal(state, start) {
+  const tree = syntaxTree(state)
+  let ordinals = headingPrefixCache.get(tree)
+  if (!ordinals) {
+    ordinals = new Map()
+    const counts = new Array(6).fill(0)
+    tree.iterate({enter(node) {
+      const level = headingLevel(node.name)
+      if (level) {
+        ordinals.set(node.from, ++counts[level - 1])
+        counts.fill(0, level)
+        return false
+      }
+      return ["Document", "Blockquote", "BulletList", "OrderedList", "ListItem"].includes(node.name)
+    }})
+    headingPrefixCache.set(tree, ordinals)
+  }
+  return ordinals.get(start) || 1
+}
+
+function listPrefixOrdinal(state, list, item) {
+  const tree = syntaxTree(state)
+  let lists = listPrefixCache.get(tree)
+  if (!lists) listPrefixCache.set(tree, lists = new Map())
+  let items = lists.get(list.from)
+  if (!items) {
+    items = new Map()
+    let ordinal = 0
+    for (const entry of list.getChildren("ListItem")) {
+      if (!entry.getChild("Task")) items.set(entry.from, ++ordinal)
+    }
+    lists.set(list.from, items)
+  }
+  return items.get(item.from) || 1
+}
+
 const preview = ViewPlugin.fromClass(class {
   constructor(view) { this.decorations = this.compute(view) }
   update(update) {
     if (update.docChanged || update.selectionSet || update.viewportChanged ||
         syntaxTree(update.startState) !== syntaxTree(update.state) ||
-        update.transactions.some(transaction => transaction.effects.some(effect => effect.is(refreshLevelHighlights))) ||
+        update.transactions.some(transaction => transaction.effects.some(effect => effect.is(refreshPreviewDecorations))) ||
         update.view.composing !== this.composing) {
       this.decorations = this.compute(update.view)
     }
@@ -518,6 +567,14 @@ const preview = ViewPlugin.fromClass(class {
         if (level) {
           lineClass(from, "md-heading md-h" + level)
           layoutBlock(from, state.doc.lineAt(from).to, level, visible)
+          const template = levelPrefixes[level - 1]
+          if (template && from >= visible.from && from <= visible.to && !editing(from, to)) {
+            const ordinal = levelPrefixUsesOrdinal(template) ? headingPrefixOrdinal(state, from) : 1
+            result.push(Decoration.widget({
+              widget: new LevelPrefixWidget(levelPrefixLabel(template, ordinal), "md-level-prefix md-heading-prefix"),
+              side: -1
+            }).range(from))
+          }
           if (name.startsWith("Setext") && state.doc.lineAt(from).number !== state.doc.lineAt(to).number)
             lineClass(to, editing(from, to) ? "md-source-marker" : "md-setext-marker")
         }
@@ -588,14 +645,24 @@ const preview = ViewPlugin.fromClass(class {
           if (task) {
             if (!active) result.push(hidden.range(from, end))
           } else {
-            const label = listMarker(state, node.node)
-            const ordered = node.node.parent?.parent?.name === "OrderedList"
+            const list = item?.parent
+            const ordered = list?.name === "OrderedList"
+            let template = ""
+            if (!active && levelPrefixes.length) {
+              let listDepth = 0
+              for (let parent = list; parent; parent = parent.parent) {
+                if (parent.name === "BulletList" || parent.name === "OrderedList") listDepth++
+              }
+              template = levelPrefixes[5 + Math.min(5, Math.max(1, listDepth))]
+            }
+            const ordinal = template && levelPrefixUsesOrdinal(template) && list ? listPrefixOrdinal(state, list, item) : 1
+            const label = template ? levelPrefixLabel(template, ordinal) : listMarker(state, node.node)
             const markerClass = ordered ? "md-list-marker md-list-number" : "md-list-marker md-list-bullet"
             const prefix = state.sliceDoc(line.from, from)
             if (/^[ \t]*$/.test(prefix)) {
               let indent = 0
               for (const char of prefix) indent += char === "\t" ? 4 - indent % 4 : 1
-              const width = Math.max(3, ordered ? label.length + 1 : 3) * 0.65
+              const width = Math.max(3, ordered || template ? label.length + 1 : 3) * 0.65
               result.push(Decoration.line({class: "md-list-hanging", attributes: {
                 style: "--list-hang:calc(" + indent + "ch + " + width + "em);--list-marker-width:" + width + "em;--list-indent:" + indent + "ch"
               }}).range(line.from))
@@ -609,7 +676,9 @@ const preview = ViewPlugin.fromClass(class {
               }
             }
             if (!active) {
-              const widget = new TextWidget(label, markerClass)
+              const widget = template
+                ? new LevelPrefixWidget(label, markerClass + " md-level-prefix")
+                : new TextWidget(label, markerClass)
               result.push(Decoration.replace({widget}).range(from, end))
             }
           }
@@ -746,7 +815,15 @@ const preview = ViewPlugin.fromClass(class {
             let end = name === "HardBreak" ? state.doc.lineAt(from).to : to
             if (name === "HeaderMark" || name === "QuoteMark")
               while (state.sliceDoc(end, end + 1) === " ") end++
-            if (end > from) result.push(hidden.range(from, end))
+            if (end > from) {
+              const template = name === "QuoteMark" && node.node.parent?.from === from ? levelPrefixes[11] : ""
+              if (template) {
+                const widget = new LevelPrefixWidget(levelPrefixLabel(template, 1), "md-level-prefix md-heading-prefix")
+                result.push(Decoration.replace({widget}).range(from, end))
+              } else {
+                result.push(hidden.range(from, end))
+              }
+            }
           }
         }
       }
@@ -1050,7 +1127,7 @@ window.immersive = {
     }
     sendScroll()
   },
-  style(properties, dark, lineNumbers = true) {
+  style(properties, dark, lineNumbers = true, prefixes = []) {
     document.documentElement.classList.toggle("hide-line-numbers", !lineNumbers)
     document.documentElement.classList.toggle("dark", dark)
     const nextGeometry = JSON.stringify(Object.entries(properties).filter(([key]) =>
@@ -1069,9 +1146,11 @@ window.immersive = {
       return match && value !== "transparent" ? [Number(match[1])] : []
     }))
     const highlightsChanged = levels.size !== highlightedLevels.size || [...levels].some(level => !highlightedLevels.has(level))
+    const prefixesChanged = prefixes.length !== levelPrefixes.length || prefixes.some((prefix, index) => prefix !== levelPrefixes[index])
     highlightedLevels = levels
+    levelPrefixes = prefixes
     const effects = anchor ? [anchor] : []
-    if (highlightsChanged) effects.push(refreshLevelHighlights.of(null))
+    if (highlightsChanged || prefixesChanged) effects.push(refreshPreviewDecorations.of(null))
     if (effects.length) editor?.dispatch({effects})
     editor?.requestMeasure()
   },

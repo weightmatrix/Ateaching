@@ -223,9 +223,10 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 for level in 1...6 {
                     setStyle(parent.style.headingStyle(level: level), for: "h\(level)", properties: &properties)
                 }
-                send("window.immersive.style(properties, dark, lineNumbers)", [
+                send("window.immersive.style(properties, dark, lineNumbers, prefixes)", [
                     "properties": properties, "dark": parent.dark,
-                    "lineNumbers": parent.style.immersiveShowsLineNumbers
+                    "lineNumbers": parent.style.immersiveShowsLineNumbers,
+                    "prefixes": parent.style.displayedLevelPrefixes
                 ])
                 lastStyle = parent.style
                 lastDark = parent.dark
