@@ -95,6 +95,32 @@ struct TeachingDebugSettingsView: View {
                         )
                     }
             }
+
+            AppSettingsCard(title: "数据迁移与清洗", systemImage: "arrow.triangle.2.circlepath") {
+                AppSettingsNavigationRow(
+                    title: "洗教案",
+                    subtitle: "将旧 NodeMarkdown 教案移至 node教案 并转换为 MD 教案",
+                    systemImage: "sparkles"
+                ) {
+                    TeachingLessonWashActionView()
+                }
+                AppSettingsDivider()
+                AppSettingsNavigationRow(
+                    title: "随堂笔记MD化",
+                    subtitle: "将全部学生随堂笔记 CSV 转换为 MD（保留原文件）",
+                    systemImage: "doc.richtext"
+                ) {
+                    TeachingNotebookMarkdownMigrationActionView()
+                }
+                AppSettingsDivider()
+                AppSettingsNavigationRow(
+                    title: "随堂笔记SSC修改",
+                    subtitle: "整理随堂笔记的来源字段",
+                    systemImage: "arrow.triangle.2.circlepath"
+                ) {
+                    TeachingNotebookSSCActionView()
+                }
+            }
             AppSettingsStatusMessage(message: statusMessage)
         }
         .task {
@@ -213,22 +239,6 @@ struct TeachingDebugActionToolsView: View {
                 ) {
                     TeachingH3DuplicateReportView()
                 }
-                AppSettingsDivider()
-                AppSettingsNavigationRow(
-                    title: "洗教案",
-                    subtitle: "清理教案与随堂笔记并修复UUID引用",
-                    systemImage: "sparkles"
-                ) {
-                    TeachingLessonWashActionView()
-                }
-                AppSettingsDivider()
-                AppSettingsNavigationRow(
-                    title: "随堂笔记SSC修改",
-                    subtitle: "整理随堂笔记的来源字段",
-                    systemImage: "arrow.triangle.2.circlepath"
-                ) {
-                    TeachingNotebookSSCActionView()
-                }
             }
         }
     }
@@ -305,7 +315,7 @@ private struct TeachingLessonWashActionView: View {
         .navigationTitle("洗教案")
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .confirmationDialog(
-            "确认清洗全部正式教案和随堂笔记？",
+            "确认将旧 NodeMarkdown 教案转换为 MD 教案？",
             isPresented: $showConfirmation,
             titleVisibility: .visible
         ) {
@@ -314,47 +324,29 @@ private struct TeachingLessonWashActionView: View {
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("将统一清洗正式教案和所有学生随堂笔记。母本H3换UUID时会同步更新随堂引用；未入库新包发生UUID冲突时只更换新包。完成清单和上课收集都不修改。")
+            Text("若尚未备份，将把原「教案」目录改名为「node教案」并新建「教案」，再将 node教案 中的全部 NodeMarkdown CSV 教案转换为标准 .md 教案并同步完成清单模板；非 CSV 附件保持相对路径复制。")
         }
     }
 
     private func runWash() {
         isRunning = true
-        statusMessage = "正在扫描并清洗，请勿编辑教案或随堂笔记…"
+        statusMessage = "正在转换教案，请勿编辑教案或随堂笔记…"
         reportLines = []
 
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                let report = try TeachingLessonWashService.run()
+                let report = try TeachingNodeToMarkdownMigrationService.convertLessonPlans()
                 var lines = [
-                    "正式教案：\(report.lessonFileCount)",
-                    "重复H3组：\(report.duplicateH3GroupCount)",
-                    "更换H3 UUID：\(report.reassignedH3Count)",
-                    "更换其他UUID：\(report.reassignedOtherNodeCount)",
-                    "清理图片残留：\(report.removedImageGarbageCount)",
-                    "清理公式旧链接：\(report.removedFormulaLinkCount)",
-                    "随堂笔记：\(report.notebookFileCount)",
-                    "重建随堂H3：\(report.rebuiltNotebookPackageCount)",
-                    "随母本重连随堂H3：\(report.relinkedNotebookH3Count)",
-                    "更换随堂新包H3 UUID：\(report.reassignedNotebookNewH3Count)",
-                    "更换随堂其他UUID：\(report.reassignedNotebookOtherNodeCount)",
-                    "删除随堂重复H3：\(report.removedDuplicateNotebookPackageCount)",
-                    "待人工处理：\(report.unresolvedItems.count)",
-                    "保持原样文件：\(report.skippedFiles.count)",
-                    "UUID暂存表：\(report.mappingFileURL?.path ?? "未生成")",
-                    "清洗报告：\(report.reportFileURL?.path ?? "未生成")"
+                    "源目录（node教案）：\(report.sourceRootURL.path)",
+                    "目标目录（教案）：\(report.targetRootURL.path)",
+                    "转换教案数：\(report.convertedPlanCount)",
+                    "H3 包总数：\(report.h3PackageCount)",
+                    "复制资源数：\(report.copiedAssetCount)",
+                    "跳过/失败数：\(report.skippedOrFailedItems.count)"
                 ]
-                if !report.unresolvedItems.isEmpty {
-                    lines.append("—— 待人工处理明细 ——")
-                    lines.append(contentsOf: report.unresolvedItems.enumerated().map { index, item in
-                        "\(index + 1). \(item.displayLine)\n文件：\(item.file)\nUUID：\(item.uuid)\nSourceID：\(item.sourceID)\nSourceFile：\(item.sourceFile)"
-                    })
-                }
-                if !report.skippedFiles.isEmpty {
-                    lines.append("—— 保持原样文件 ——")
-                    lines.append(contentsOf: report.skippedFiles.enumerated().map { index, item in
-                        "\(index + 1). \(item.displayLine)"
-                    })
+                if !report.skippedOrFailedItems.isEmpty {
+                    lines.append("—— 跳过/失败明细 ——")
+                    lines.append(contentsOf: report.skippedOrFailedItems.prefix(50))
                 }
                 DispatchQueue.main.async {
                     reportLines = lines
@@ -364,6 +356,84 @@ private struct TeachingLessonWashActionView: View {
             } catch {
                 DispatchQueue.main.async {
                     statusMessage = "洗教案失败：\(error.localizedDescription)"
+                    isRunning = false
+                }
+            }
+        }
+    }
+}
+
+private struct TeachingNotebookMarkdownMigrationActionView: View {
+    @State private var statusMessage = ""
+    @State private var isRunning = false
+    @State private var showConfirmation = false
+    @State private var reportLines: [String] = []
+
+    var body: some View {
+        Form {
+            Section("随堂笔记MD化") {
+                Button(role: .destructive) {
+                    guard TeachingClassSessionCenter.shared.session == nil else {
+                        statusMessage = "正在上课或笔记中，不能执行随堂笔记MD化。请先关闭当前会话。"
+                        return
+                    }
+                    showConfirmation = true
+                } label: {
+                    Label("随堂笔记MD化", systemImage: "doc.richtext")
+                }
+                .disabled(isRunning)
+
+                if !reportLines.isEmpty {
+                    ForEach(Array(reportLines.enumerated()), id: \.offset) { _, line in
+                        Text(line)
+                            .font(.system(size: 12, design: .monospaced))
+                            .textSelection(.enabled)
+                    }
+                }
+            }
+            TeachingStatusMessageSection(message: statusMessage)
+        }
+        .navigationTitle("随堂笔记MD化")
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .confirmationDialog(
+            "确认将全部学生随堂笔记 CSV 转换为 MD？",
+            isPresented: $showConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("开始转换", role: .destructive) {
+                runMigration()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将扫描全部学生目录下的「随堂笔记_*.csv」，生成同目录「随堂笔记·<学生名>.md」并保留原 CSV 文件不删。")
+        }
+    }
+
+    private func runMigration() {
+        isRunning = true
+        statusMessage = "正在转换全部学生随堂笔记…"
+        reportLines = []
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let report = try TeachingNodeToMarkdownMigrationService.convertAllStudentNotebooks()
+                var lines = [
+                    "转换学生数：\(report.convertedStudentCount)",
+                    "H3 包总数：\(report.h3PackageCount)",
+                    "跳过/失败数：\(report.skippedOrFailedItems.count)"
+                ]
+                if !report.skippedOrFailedItems.isEmpty {
+                    lines.append("—— 跳过/失败明细 ——")
+                    lines.append(contentsOf: report.skippedOrFailedItems.prefix(50))
+                }
+                DispatchQueue.main.async {
+                    reportLines = lines
+                    statusMessage = "随堂笔记MD化完成。"
+                    isRunning = false
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    statusMessage = "随堂笔记MD化失败：\(error.localizedDescription)"
                     isRunning = false
                 }
             }
@@ -477,5 +547,225 @@ private struct TeachingDebugLogViewerView: View {
         } catch {
             statusMessage = "清空失败：\(error.localizedDescription)"
         }
+    }
+}
+
+
+// MARK: - NodeMarkdown -> Standard Markdown Migration Service
+
+nonisolated enum TeachingNodeToMarkdownMigrationService {
+    struct LessonPlanMigrationReport {
+        let sourceRootURL: URL
+        let targetRootURL: URL
+        let convertedPlanCount: Int
+        let h3PackageCount: Int
+        let copiedAssetCount: Int
+        let skippedOrFailedItems: [String]
+    }
+
+    struct NotebookMigrationReport {
+        let convertedStudentCount: Int
+        let h3PackageCount: Int
+        let skippedOrFailedItems: [String]
+    }
+
+    static func convertLessonPlans() throws -> LessonPlanMigrationReport {
+        let fm = FileManager.default
+        let targetRoot = try LessonPlanStorage.lessonPlanRootURL(fileManager: fm)
+        let sourceRoot = targetRoot.deletingLastPathComponent().appendingPathComponent("node教案", isDirectory: true)
+
+        if !fm.fileExists(atPath: sourceRoot.path) {
+            if fm.fileExists(atPath: targetRoot.path) {
+                try fm.moveItem(at: targetRoot, to: sourceRoot)
+            } else {
+                try fm.createDirectory(at: sourceRoot, withIntermediateDirectories: true)
+            }
+            try fm.createDirectory(at: targetRoot, withIntermediateDirectories: true)
+        } else if !fm.fileExists(atPath: targetRoot.path) {
+            try fm.createDirectory(at: targetRoot, withIntermediateDirectories: true)
+        }
+
+        var convertedPlanCount = 0
+        var h3PackageCount = 0
+        var copiedAssetCount = 0
+        var skippedOrFailedItems: [String] = []
+
+        guard let enumerator = fm.enumerator(
+            at: sourceRoot,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return LessonPlanMigrationReport(
+                sourceRootURL: sourceRoot,
+                targetRootURL: targetRoot,
+                convertedPlanCount: 0,
+                h3PackageCount: 0,
+                copiedAssetCount: 0,
+                skippedOrFailedItems: []
+            )
+        }
+
+        let sourcePrefix = sourceRoot.standardizedFileURL.path + "/"
+        for case let fileURL as URL in enumerator {
+            let isDirectory = (try? fileURL.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            if isDirectory { continue }
+            let standardizedPath = fileURL.standardizedFileURL.path
+            guard standardizedPath.hasPrefix(sourcePrefix) else { continue }
+            let relativePath = String(standardizedPath.dropFirst(sourcePrefix.count))
+
+            if fileURL.pathExtension.lowercased() == "csv" {
+                do {
+                    let (doc, _) = try NodeMarkdownFileManager.read(fileURL: fileURL)
+                    let converted = renderMarkdown(from: doc, includeSourceLink: false)
+                    let relativeMD = replaceCSVExtensionWithMD(relativePath)
+                    let destURL = targetRoot.appendingPathComponent(relativeMD, isDirectory: false)
+                    try fm.createDirectory(at: destURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try Data(converted.markdown.utf8).write(to: destURL, options: .atomic)
+                    if let labDoc = try? TeachingMarkdownLabDocument(source: converted.markdown) {
+                        _ = try? TeachingMarkdownLabStorage.syncLessonPlanChecklistTemplate(document: labDoc, planURL: destURL)
+                    }
+                    convertedPlanCount += 1
+                    h3PackageCount += converted.h3Count
+                } catch {
+                    skippedOrFailedItems.append("跳过 CSV（\(relativePath)）：\(error.localizedDescription)")
+                }
+            } else {
+                let destURL = targetRoot.appendingPathComponent(relativePath, isDirectory: false)
+                if fm.fileExists(atPath: destURL.path) {
+                    continue
+                }
+                do {
+                    try fm.createDirectory(at: destURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try fm.copyItem(at: fileURL, to: destURL)
+                    copiedAssetCount += 1
+                } catch {
+                    skippedOrFailedItems.append("复制失败（\(relativePath)）：\(error.localizedDescription)")
+                }
+            }
+        }
+
+        return LessonPlanMigrationReport(
+            sourceRootURL: sourceRoot,
+            targetRootURL: targetRoot,
+            convertedPlanCount: convertedPlanCount,
+            h3PackageCount: h3PackageCount,
+            copiedAssetCount: copiedAssetCount,
+            skippedOrFailedItems: skippedOrFailedItems
+        )
+    }
+
+    static func convertAllStudentNotebooks() throws -> NotebookMigrationReport {
+        let fm = FileManager.default
+        let studentsRoot = try ArchiveStorage.ensureArchiveRoot().appendingPathComponent("学生", isDirectory: true)
+        guard fm.fileExists(atPath: studentsRoot.path) else {
+            return NotebookMigrationReport(convertedStudentCount: 0, h3PackageCount: 0, skippedOrFailedItems: [])
+        }
+
+        let studentFolders = try fm.contentsOfDirectory(
+            at: studentsRoot,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ).filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false }
+
+        var convertedStudentCount = 0
+        var h3PackageCount = 0
+        var skippedOrFailedItems: [String] = []
+
+        for folder in studentFolders {
+            let files = (try? fm.contentsOfDirectory(
+                at: folder,
+                includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles]
+            )) ?? []
+
+            let csvNotebooks = files.filter {
+                $0.lastPathComponent.hasPrefix("随堂笔记_") && $0.pathExtension.lowercased() == "csv"
+            }
+
+            for csvURL in csvNotebooks {
+                do {
+                    let (doc, _) = try NodeMarkdownFileManager.read(fileURL: csvURL)
+                    let converted = renderMarkdown(from: doc, includeSourceLink: true)
+                    let stem = csvURL.deletingPathExtension().lastPathComponent
+                    let extractedName = stem.hasPrefix("随堂笔记_")
+                        ? String(stem.dropFirst("随堂笔记_".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                        : ""
+                    let studentName = extractedName.isEmpty ? folder.lastPathComponent : extractedName
+                    let destURL = folder.appendingPathComponent("随堂笔记·\(studentName).md", isDirectory: false)
+                    try Data(converted.markdown.utf8).write(to: destURL, options: .atomic)
+                    convertedStudentCount += 1
+                    h3PackageCount += converted.h3Count
+                } catch {
+                    skippedOrFailedItems.append("转换失败（\(folder.lastPathComponent)/\(csvURL.lastPathComponent)）：\(error.localizedDescription)")
+                }
+            }
+        }
+
+        return NotebookMigrationReport(
+            convertedStudentCount: convertedStudentCount,
+            h3PackageCount: h3PackageCount,
+            skippedOrFailedItems: skippedOrFailedItems
+        )
+    }
+
+    private static func renderMarkdown(
+        from document: NodeMarkdownDocument,
+        includeSourceLink: Bool
+    ) -> (markdown: String, h3Count: Int) {
+        var lines: [String] = []
+        var h3Count = 0
+
+        for node in document.nodes {
+            let text = node.text
+            switch node.level {
+            case 1...6:
+                let hashes = String(repeating: "#", count: node.level)
+                lines.append("\(hashes) \(text)")
+                if node.level == 3 {
+                    h3Count += 1
+                    if includeSourceLink,
+                       let sourceUUID = UUID(uuidString: node.sourceID.trimmingCharacters(in: .whitespacesAndNewlines)),
+                       !node.sourceFile.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        let mappedPath = normalizedLessonSourcePath(node.sourceFile)
+                        let link = TeachingMarkdownLabDocument.Source(path: mappedPath, id: sourceUUID)
+                        lines.append(TeachingMarkdownLabDocument.comment(id: sourceUUID, source: link))
+                    } else {
+                        lines.append(TeachingMarkdownLabDocument.comment(id: node.id, source: nil))
+                    }
+                }
+            case 7...11:
+                let indent = String(repeating: "  ", count: node.level - 7)
+                lines.append("\(indent)- \(text)")
+            case 12:
+                lines.append("> \(text)")
+            default:
+                lines.append(text)
+            }
+        }
+
+        let joined = lines.joined(separator: "\n")
+        return (joined.hasSuffix("\n") || joined.isEmpty ? joined : joined + "\n", h3Count)
+    }
+
+    private static func replaceCSVExtensionWithMD(_ path: String) -> String {
+        let lower = path.lowercased()
+        if lower.hasSuffix(".csv") {
+            return String(path.dropLast(4)) + ".md"
+        }
+        return path
+    }
+
+    private static func normalizedLessonSourcePath(_ rawSourceFile: String) -> String {
+        var path = rawSourceFile
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\\", with: "/")
+        while path.hasPrefix("/") {
+            path.removeFirst()
+        }
+        path = replaceCSVExtensionWithMD(path)
+        if !path.hasPrefix("教案/") {
+            path = "教案/\(path)"
+        }
+        return path
     }
 }

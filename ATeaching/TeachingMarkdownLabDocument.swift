@@ -801,7 +801,7 @@ nonisolated struct TeachingMarkdownLabDocument {
         return result
     }
 
-    private static func comment(id: UUID, source: Source?) -> String {
+    static func comment(id: UUID, source: Source?) -> String {
         if let source {
             let encodedPath = Data(source.path.utf8).base64EncodedString()
             return "<!-- \(marker) \(id.uuidString) \(encodedPath) \(source.id.uuidString) -->"
