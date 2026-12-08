@@ -34,6 +34,7 @@ struct MiaoYanNativeMarkdownEditor: NSViewRepresentable {
     @Binding var targetUTF16Offset: Int?
     let style: MarkdownDocumentStyle
     let commitBridge: MarkdownTextKit2CommitBridge
+    @Environment(\.teachingMarkdownImagePolicy) private var imageInsertionPolicy
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -102,6 +103,12 @@ struct MiaoYanNativeMarkdownEditor: NSViewRepresentable {
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate, NSTextStorageDelegate {
+        func textView(_ textView: NSTextView, shouldChangeTextIn range: NSRange, replacementString: String?) -> Bool {
+            guard let policy = parent.imageInsertionPolicy, let replacementString,
+                  NodeMarkdownImageResourceManager.containsImageInsertion(replacementString) else { return true }
+            return policy.allows(in: textView.string, replacing: range, with: replacementString)
+        }
+
         var parent: MiaoYanNativeMarkdownEditor
         weak var editor: MiaoYanNativeEditTextView?
         var lastTarget: Int?

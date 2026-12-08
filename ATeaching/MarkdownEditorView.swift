@@ -1042,6 +1042,31 @@ struct MarkdownEditorSource: Equatable {
     }
 }
 
+struct TeachingMarkdownImagePolicy {
+    let document: TeachingMarkdownLabDocument?
+    let documentURL: URL
+    let onRejected: () -> Void
+
+    func allows(in source: String, replacing range: NSRange, with pastedText: String? = nil) -> Bool {
+        guard document?.permitsImageInsertion(in: source, replacing: range, with: pastedText) == true else {
+            onRejected()
+            return false
+        }
+        return true
+    }
+}
+
+private struct TeachingMarkdownImagePolicyKey: EnvironmentKey {
+    static let defaultValue: TeachingMarkdownImagePolicy? = nil
+}
+
+extension EnvironmentValues {
+    var teachingMarkdownImagePolicy: TeachingMarkdownImagePolicy? {
+        get { self[TeachingMarkdownImagePolicyKey.self] }
+        set { self[TeachingMarkdownImagePolicyKey.self] = newValue }
+    }
+}
+
 struct MarkdownCourseAppearance {
     var colorScheme: NodeMarkdownPreferredScheme
     var background: MarkdownColorRecord?
@@ -1121,6 +1146,8 @@ struct MarkdownEditorView: View {
     }
 
     @State private var protectedH3ToastMessage: String?
+    @State private var showsImageInsertionNotice = false
+    @State private var imageInsertionNoticeTask: Task<Void, Never>?
     @State private var protectedH3ToastTask: Task<Void, Never>?
     @State private var pendingMotherH3Delete: PendingMotherH3Delete?
     @State private var pendingMotherH3DeleteTask: Task<Void, Never>?
@@ -1159,6 +1186,19 @@ struct MarkdownEditorView: View {
         #if os(macOS)
         _viewportBridge = StateObject(wrappedValue: MarkdownDualScrollSyncBridge(syncsPanes: mode == .dual))
         #endif
+    }
+
+    private var imageInsertionPolicy: TeachingMarkdownImagePolicy? {
+        guard isLessonLab else { return nil }
+        return TeachingMarkdownImagePolicy(document: lessonDocument, documentURL: fileURL) {
+            imageInsertionNoticeTask?.cancel()
+            showsImageInsertionNotice = true
+            imageInsertionNoticeTask = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(3))
+                guard !Task.isCancelled else { return }
+                showsImageInsertionNotice = false
+            }
+        }
     }
 
     private var immersiveEditor: some View {
@@ -1337,6 +1377,17 @@ struct MarkdownEditorView: View {
             RoundedRectangle(cornerRadius: 14)
                 .fill(courseBackground.map { AnyShapeStyle($0.styleColor.0) } ?? AnyShapeStyle(BackgroundStyle()))
         }
+        .overlay(alignment: .top) {
+            if showsImageInsertionNotice {
+                Text("请在已有 UUID 的 H3 包正文内插入图片。")
+                    .font(.callout)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(.regularMaterial, in: Capsule())
+                    .padding(12)
+                    .allowsHitTesting(false)
+            }
+        }
         .clipShape(RoundedRectangle(cornerRadius: 14))
         .padding([.horizontal, .bottom], 7)
         .background { editorBackdrop.ignoresSafeArea(.container) }
@@ -1346,6 +1397,7 @@ struct MarkdownEditorView: View {
         #endif
         .toolbar { editorToolbar }
         .preferredColorScheme(localPreferredScheme)
+        .environment(\.teachingMarkdownImagePolicy, imageInsertionPolicy)
         .task { loadFile() }
         .task { fontCatalog.prewarmIfNeeded() }
         .onChange(of: sourceEdit?.id) { _, _ in
@@ -1376,6 +1428,8 @@ struct MarkdownEditorView: View {
             }
         }
         .onDisappear {
+            imageInsertionNoticeTask?.cancel()
+            showsImageInsertionNotice = false
             pendingScreenCastPublishTask?.cancel()
             pendingScreenCastPublishTask = nil
             pendingSearchResultsWorkItem?.cancel()
@@ -4366,18 +4420,37 @@ private extension NSRange {
 
 #if os(iOS)
 // MARK: - iOS富文本编辑器 - v1 - 按文档样式渲染Markdown行级字体颜色字号
+private final class MarkdownImagePasteTextView: UITextView {
+    var teachingImagePolicy: TeachingMarkdownImagePolicy?
+
+    override func paste(_ sender: Any?) {
+        guard let policy = teachingImagePolicy, UIPasteboard.general.hasImages else {
+            super.paste(sender)
+            return
+        }
+        guard policy.allows(in: text, replacing: selectedRange),
+              let png = UIPasteboard.general.image?.pngData(),
+              let token = try? NodeMarkdownImageResourceManager.storeMobileMarkdownImage(png, documentURL: policy.documentURL) else {
+            return
+        }
+        insertText(token)
+    }
+}
+
 struct MarkdownIOSStyledTextEditor: UIViewRepresentable {
     @Binding var text: String
     @Binding var targetUTF16Offset: Int?
     let documentStyle: MarkdownDocumentStyle
     let commitBridge: MarkdownTextKit2CommitBridge
+    @Environment(\.teachingMarkdownImagePolicy) private var imageInsertionPolicy
 
     func makeCoordinator() -> Coordinator {
         Coordinator(text: $text, targetUTF16Offset: $targetUTF16Offset, documentStyle: documentStyle)
     }
 
     func makeUIView(context: Context) -> UITextView {
-        let textView = UITextView(usingTextLayoutManager: true)
+        let textView = MarkdownImagePasteTextView(usingTextLayoutManager: true)
+        textView.teachingImagePolicy = imageInsertionPolicy
         if textView.textLayoutManager == nil {
             textView.isEditable = false
             TeachingDebugLogStore.append("iOS TextKit2 unavailable; editing disabled, no TextKit1 fallback", category: "Markdown.Pipeline", force: true)
@@ -4412,6 +4485,7 @@ struct MarkdownIOSStyledTextEditor: UIViewRepresentable {
     }
 
     func updateUIView(_ textView: UITextView, context: Context) {
+        (textView as? MarkdownImagePasteTextView)?.teachingImagePolicy = imageInsertionPolicy
         if context.coordinator.documentStyle.courseColorScheme != documentStyle.courseColorScheme
             || context.coordinator.documentStyle.courseBackground != documentStyle.courseBackground {
             applyCourseAppearance(to: textView)
@@ -4530,6 +4604,11 @@ struct MarkdownIOSStyledTextEditor: UIViewRepresentable {
         }
 
         func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+            if let policy = (textView as? MarkdownImagePasteTextView)?.teachingImagePolicy,
+               NodeMarkdownImageResourceManager.containsImageInsertion(text),
+               !policy.allows(in: textView.text, replacing: range, with: text) {
+                return false
+            }
             pendingEditRange = NSRange(location: range.location, length: (text as NSString).length)
             guard text == "\n" else { return true }
             return !applyAutoContinueRule(in: textView, replacementRange: range)
@@ -5567,6 +5646,7 @@ struct MarkdownTextKit2PlainTextEditor: NSViewRepresentable {
     }
     @Binding var targetUTF16Offset: Int?
     var workingDirectoryURL: URL?
+    @Environment(\.teachingMarkdownImagePolicy) private var imageInsertionPolicy
     var documentStyle: MarkdownDocumentStyle = MarkdownDocumentStyle()
     var quickInputSettings: MarkdownQuickInputSettings = .init()
     var searchQuery: String = ""
@@ -5615,6 +5695,7 @@ struct MarkdownTextKit2PlainTextEditor: NSViewRepresentable {
         textView.interactionTrace = commitBridge.interactionTrace
         textView.string = text
         textView.workingDirectoryURL = workingDirectoryURL
+        textView.teachingImagePolicy = imageInsertionPolicy
         textView.quickInputSettings = quickInputSettings
         scrollView.documentView = textView
         applyCourseAppearance(to: scrollView, textView: textView)
@@ -5697,6 +5778,7 @@ struct MarkdownTextKit2PlainTextEditor: NSViewRepresentable {
             textView.quickInputSettings = quickInputSettings
         }
         textView.workingDirectoryURL = workingDirectoryURL
+        textView.teachingImagePolicy = imageInsertionPolicy
 
         let bindingChangedExternally = !(text as NSString).isEqual(to: context.coordinator.lastObservedBindingText)
         if bindingChangedExternally, !(text as NSString).isEqual(to: context.coordinator.lastSourceSnapshot) {
@@ -5855,6 +5937,12 @@ struct MarkdownTextKit2PlainTextEditor: NSViewRepresentable {
         }
 
         func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
+            if let native = textView as? MarkdownTextKit2PlainTextView,
+               native.teachingImagePolicy != nil, let replacementString,
+               NodeMarkdownImageResourceManager.containsImageInsertion(replacementString),
+               !native.allowsTeachingImageInsertion(replacing: affectedCharRange, with: replacementString) {
+                return false
+            }
             let diagnosticStart = MarkdownTextKit2Diagnostic38.now()
             beginDiagnostic38Input(in: textView, affectedRange: affectedCharRange)
             defer { recordDiagnostic38Duration("shouldChangeText总计", since: diagnosticStart) }
@@ -6429,6 +6517,7 @@ final class MarkdownTextKit2PlainTextView: NSTextView {
     }
 
     var workingDirectoryURL: URL?
+    var teachingImagePolicy: TeachingMarkdownImagePolicy?
     var quickInputSettings = MarkdownQuickInputSettings()
     var isApplyingQuickInputReplacement = false
     var isApplyingMarkdownStyle = false
@@ -6739,6 +6828,19 @@ final class MarkdownTextKit2PlainTextView: NSTextView {
         diagnostic38InputToFirstDrawStart = timestamp
     }
 
+    func allowsTeachingImageInsertion(replacing range: NSRange, with pastedText: String? = nil) -> Bool {
+        guard let teachingImagePolicy else { return true }
+        guard range.location >= 0, range.location <= (string as NSString).length,
+              range.length >= 0, range.length <= (string as NSString).length - range.location else { return false }
+        let start = markdownSourceStringPreservingAttachments(in: NSRange(location: 0, length: range.location)).utf16.count
+        let length = markdownSourceStringPreservingAttachments(in: range).utf16.count
+        return teachingImagePolicy.allows(
+            in: markdownSourceStringPreservingAttachments(),
+            replacing: NSRange(location: start, length: length),
+            with: pastedText
+        )
+    }
+
     override func paste(_ sender: Any?) {
         if let source = MarkdownClipboard.source(from: .general), !source.isEmpty {
             _ = restoreAttachmentSourceTokensForSelectedLine()
@@ -6766,10 +6868,9 @@ final class MarkdownTextKit2PlainTextView: NSTextView {
 
     private func insertPastedMarkdownImageIfAvailable() -> Bool {
         guard NodeMarkdownImageAssetService.hasPastedImage(),
-              let markdownDirectoryURL = workingDirectoryURL,
-              let selectedURL = NodeMarkdownImageAssetService.pastedImageURL() else {
-            return false
-        }
+              let markdownDirectoryURL = workingDirectoryURL else { return false }
+        guard allowsTeachingImageInsertion(replacing: selectedRange()) else { return true }
+        guard let selectedURL = NodeMarkdownImageAssetService.pastedImageURL() else { return true }
         let removesTemporaryImage = NodeMarkdownImageAssetService.isTemporaryPastedImageURL(selectedURL)
         defer {
             if removesTemporaryImage { try? FileManager.default.removeItem(at: selectedURL) }

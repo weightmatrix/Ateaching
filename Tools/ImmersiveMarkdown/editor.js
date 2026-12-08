@@ -881,6 +881,14 @@ let editor
 let epoch = 0
 let lastScrollLine
 let menuSelection
+let insertionToken = 0
+
+function captureInsertionTarget() {
+  const {doc, selection} = editor.state
+  const token = ++insertionToken
+  menuSelection = {doc, selection, token}
+  return {epoch, token, from: selection.main.from, to: selection.main.to}
+}
 let geometry
 let inputRevision = 0
 let scrollFrame
@@ -980,11 +988,11 @@ window.immersive = {
   quickInput: configureQuickInput,
   requestMenu(x, y) {
     if (!editor) return
+    const target = captureInsertionTarget()
     const {doc, selection} = editor.state
-    menuSelection = {doc, selection}
     const text = selection.ranges.map(range => doc.sliceString(range.from, range.to)).join("\n")
     const line = doc.lineAt(selection.main.head).number
-    send({kind: "menu", epoch, x, y, text, line})
+    send({kind: "menu", x, y, text, line, ...target})
   },
   replaceLinesFromHost(startLine, endLine, text, sourceEpoch) {
     if (!editor || epoch !== sourceEpoch) return
@@ -1033,7 +1041,15 @@ window.immersive = {
     editor.dispatch({changes: changeSet, selection: EditorSelection.create(cursors, selection.mainIndex),
       userEvent: text ? "input.paste" : "delete.cut"})
   },
-  open(text, nextEpoch, line, bundledDiagramURL, nativeMenu = false) {
+  requestImagePaste() {
+    if (editor && host) send({kind: "pasteImage", ...captureInsertionTarget()})
+  },
+  insertAtTarget(text, sourceEpoch, token, image, mainOnly = false) {
+    if (menuSelection?.token !== token) return
+    if (mainOnly) menuSelection.selection = EditorSelection.create([menuSelection.selection.main])
+    window.immersive.insertFromHost(text, sourceEpoch, true, image)
+  },
+  open(text, nextEpoch, line, bundledDiagramURL, nativeMenu = false, requiresH3ForImages = false) {
     diagramURL = bundledDiagramURL
     epoch = nextEpoch
     lastScrollLine = undefined
@@ -1105,22 +1121,26 @@ window.immersive = {
       }, true)
     }
     editor.dom.addEventListener("paste", event => {
+      if (!host) return
       const item = [...(event.clipboardData?.items ?? [])].find(item => item.type.startsWith("image/"))
-      if (!item || !host) return
-      const file = item.getAsFile()
-      if (!nativeMenu && (!file || file.size > 16 * 1024 * 1024)) return
+      const pasted = !item && requiresH3ForImages ? event.clipboardData?.getData("text/plain") : ""
+      if (!item && !/!\[|<img\b/i.test(pasted || "")) return
       event.preventDefault()
       event.stopImmediatePropagation()
-      if (nativeMenu) {
-        send({kind: "pasteImage", epoch})
+      const target = captureInsertionTarget()
+      if (!item) {
+        send({kind: "pasteImageText", text: pasted, ...target})
+      } else if (nativeMenu) {
+        send({kind: "pasteImage", ...target})
       } else {
-        const sourceEpoch = epoch
-        const {doc, selection} = editor.state
-        menuSelection = {doc, selection}
+        const file = item.getAsFile()
+        if (!file || file.size > 16 * 1024 * 1024) return
         const reader = new FileReader()
         reader.onload = () => {
-          if (epoch === sourceEpoch && typeof reader.result === "string")
-            send({kind: "pasteImage", epoch, image: reader.result.split(",", 2)[1]})
+          if (epoch === target.epoch && menuSelection?.token === target.token && menuSelection.doc === editor.state.doc &&
+              typeof reader.result === "string") {
+            send({kind: "pasteImage", image: reader.result.split(",", 2)[1], ...target})
+          }
         }
         reader.readAsDataURL(file)
       }

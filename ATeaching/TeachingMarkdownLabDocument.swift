@@ -80,6 +80,39 @@ nonisolated struct TeachingMarkdownLabDocument {
         return protectedH3EditorLines
     }
 
+    /// The insertion point and any replaced text must stay below the heading of one registered H3.
+    func permitsImageInsertion(in text: String, replacing range: NSRange, with pastedText: String? = nil) -> Bool {
+        guard let packageID = registeredImagePackage(in: text, range: range) else { return false }
+        guard let pastedText else { return true }
+        let tokens = NodeMarkdownImageResourceManager.parseImageTokens(in: pastedText)
+        guard !tokens.isEmpty else { return true }
+        let updated = (text as NSString).replacingCharacters(in: range, with: pastedText)
+        return tokens.allSatisfy { token in
+            let insertion = NSRange(location: range.location + token.sourceRange.location, length: token.sourceRange.length)
+            return registeredImagePackage(in: updated, range: insertion) == packageID
+        }
+    }
+
+    private func registeredImagePackage(in text: String, range: NSRange) -> UUID? {
+        let source = text as NSString
+        guard range.location >= 0, range.location <= source.length,
+              range.length >= 0, range.length <= source.length - range.location,
+              let draft = try? Self(source: text),
+              let packageIndex = draft.packages.firstIndex(where: { package in
+                  let headingEnd = NSMaxRange(package.headingLine)
+                  let packageEnd = NSMaxRange(package.range)
+                  let headingLine = source.substring(with: package.headingLine)
+                  guard Self.trailingLineEnding(in: headingLine) != nil,
+                        range.location >= headingEnd else { return false }
+                  return NSMaxRange(range) < packageEnd
+                      || (packageEnd == source.length && NSMaxRange(range) == packageEnd)
+              }) else { return nil }
+        let package = draft.packages[packageIndex]
+        if let id = package.id, packages.contains(where: { $0.id == id }) { return id }
+        let matches = try? matchIdentities(in: draft, text: text)
+        return matches?.identities[packageIndex]?.id
+    }
+
     /// Reattach identities only when the heading or package can be matched unambiguously.
     func storingEditorText(_ text: String) throws -> Self {
         if text == editorText { return self }

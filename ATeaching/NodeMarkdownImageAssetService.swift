@@ -157,6 +157,23 @@ nonisolated enum NodeMarkdownImageResourceManager {
         return "![\(safeAlt)](\(relativePath)){width=\(max(1, width))}"
     }
 
+    nonisolated static func containsImageInsertion(_ source: String) -> Bool {
+        if source.contains("\u{fffc}") { return true }
+        guard source.utf16.count >= 4,
+              source.contains("![") || source.localizedCaseInsensitiveContains("<img") else { return false }
+        return !parseImageTokens(in: source).isEmpty
+    }
+
+    #if os(iOS)
+    nonisolated static func storeMobileMarkdownImage(_ png: Data, documentURL: URL) throws -> String {
+        let filename = UUID().uuidString + ".png"
+        let folder = documentURL.deletingLastPathComponent().appendingPathComponent("Markdown图片", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try png.write(to: folder.appendingPathComponent(filename), options: .atomic)
+        return markdownImageToken(relativePath: "Markdown图片/" + filename)
+    }
+    #endif
+
     nonisolated static func parseImageTokens(in text: String) -> [NodeMarkdownImageToken] {
         parseMarkdownImageTokens(in: text) + parseHTMLImageTokens(in: text)
     }

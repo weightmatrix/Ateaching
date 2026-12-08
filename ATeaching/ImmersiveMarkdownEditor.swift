@@ -25,6 +25,7 @@ struct ImmersiveMarkdownEditor: View {
     var onScroll: (Int) -> Void
 
     @State private var failed = false
+    @Environment(\.teachingMarkdownImagePolicy) private var imageInsertionPolicy
 
     var body: some View {
         if failed {
@@ -34,7 +35,7 @@ struct ImmersiveMarkdownEditor: View {
             ImmersiveMarkdownSurface(
                 source: $source, targetOffset: $targetOffset, quickInputSettings: quickInputSettings, style: style, dark: colorScheme == .dark,
                 activeSearchRange: activeSearchRange, commitBridge: commitBridge,
-                documentURL: documentURL, initialLine: initialLine,
+                documentURL: documentURL, initialLine: initialLine, imageInsertionPolicy: imageInsertionPolicy,
                 isLessonLab: isLessonLab, isLessonPlanMother: isLessonPlanMother,
                 protectedH3Lines: protectedH3Lines, onProtectedH3TabBlocked: onProtectedH3TabBlocked,
                 onRequestMotherDeleteLine: onRequestMotherDeleteLine,
@@ -91,6 +92,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
     let commitBridge: MarkdownTextKit2CommitBridge
     let documentURL: URL
     let initialLine: Int
+    let imageInsertionPolicy: TeachingMarkdownImagePolicy?
     let isLessonLab: Bool
     let isLessonPlanMother: Bool
     let protectedH3Lines: Set<Int>
@@ -118,6 +120,15 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
         private var ready = false
         private var didOpen = false
         private var epoch = 0
+        private var textRevision = 0
+        private var latestInsertionToken: Int?
+
+        private struct InsertionTarget {
+            let token: Int
+            let revision: Int
+            let epoch: Int
+            let range: NSRange
+        }
         private var lastPublished: MarkdownEditorSource?
         private var editableSource = NSMutableString()
         private var lastQuickInputSettings: MarkdownQuickInputSettings?
@@ -146,7 +157,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
             configuration.userContentController.add(self, name: "immersive")
             #if os(macOS)
             let view = ImmersiveMarkdownWebView(frame: .zero, configuration: configuration)
-            view.pasteImage = { [weak self] in self?.pasteNativeImage() ?? false }
+            view.pasteImage = { [weak self] in self?.requestNativeImagePaste() ?? false }
             view.showEditorMenu = { [weak self] point in
                 guard let self, self.ready, self.didOpen else { return }
                 self.send("window.immersive.requestMenu(x, y)", ["x": point.x, "y": point.y])
@@ -199,8 +210,9 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 #else
                 let nativeMenu = false
                 #endif
-                send("window.immersive.open(text, epoch, line, diagramURL, nativeMenu)", [
+                send("window.immersive.open(text, epoch, line, diagramURL, nativeMenu, requiresH3ForImages)", [
                     "nativeMenu": nativeMenu,
+                    "requiresH3ForImages": parent.imageInsertionPolicy != nil,
                     "text": parent.source.text, "epoch": epoch, "line": viewportLine,
                     "diagramURL": markdownWebAssetURL(fileName: "mermaid.min.js")?.absoluteString ?? ""
                 ])
@@ -299,13 +311,23 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 return
             }
             #if os(macOS)
-            if kind == "menu" { showMenu(data) }
-            if kind == "pasteImage" { _ = pasteNativeImage() }
+            if kind == "menu" { showMenu(data, target: insertionTarget(from: data)) }
+            if kind == "pasteImage", let target = insertionTarget(from: data) {
+                _ = pasteNativeImage(target: target)
+            }
             #else
-            if kind == "pasteImage", let encoded = data["image"] as? String {
-                pasteMobileImage(encoded)
+            if kind == "pasteImage", let encoded = data["image"] as? String,
+               let target = insertionTarget(from: data) {
+                pasteMobileImage(encoded, target: target)
             }
             #endif
+            if kind == "pasteImageText", let text = data["text"] as? String,
+               let target = insertionTarget(from: data) {
+                if !NodeMarkdownImageResourceManager.containsImageInsertion(text)
+                    || allowsImageInsertion(at: target, with: text) {
+                    insertAtTarget(text, image: false, target: target)
+                }
+            }
             if kind == "clickTrace",
                let id = data["id"] as? Int,
                let before = data["before"] as? [Int], before.count == 5,
@@ -363,6 +385,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                     }
                     editableSource.replaceCharacters(in: range, with: replacement)
                 }
+                textRevision += 1
                 parent.commitBridge.markDirty()
                 if parent.commitBridge.isOutlineVisible {
                     parent.commitBridge.commitPendingText()
@@ -370,18 +393,42 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
             }
         }
 
+        private func insertionTarget(from data: [String: Any]) -> InsertionTarget? {
+            guard let token = data["token"] as? Int,
+                  let from = data["from"] as? Int, let to = data["to"] as? Int,
+                  from >= 0, to >= from, to <= editableSource.length else { return nil }
+            latestInsertionToken = token
+            return InsertionTarget(token: token, revision: textRevision, epoch: epoch, range: NSRange(location: from, length: to - from))
+        }
+
+        private func isCurrent(_ target: InsertionTarget) -> Bool {
+            target.epoch == epoch && target.revision == textRevision && target.token == latestInsertionToken
+        }
+
+        private func allowsImageInsertion(at target: InsertionTarget, with pastedText: String? = nil) -> Bool {
+            guard isCurrent(target) else { return false }
+            return parent.imageInsertionPolicy?.allows(
+                in: editableSource as String, replacing: target.range, with: pastedText
+            ) ?? true
+        }
+
+        private func insertAtTarget(_ text: String, image: Bool, target: InsertionTarget) {
+            guard isCurrent(target) else { return }
+            let mainOnly = parent.imageInsertionPolicy != nil && NodeMarkdownImageResourceManager.containsImageInsertion(text)
+            send("window.immersive.insertAtTarget(text, epoch, token, image, mainOnly)", [
+                "text": text, "epoch": target.epoch, "token": target.token, "image": image, "mainOnly": mainOnly
+            ])
+        }
+
         #if os(iOS)
-        private func pasteMobileImage(_ encoded: String) {
-            guard encoded.utf8.count <= 23 * 1024 * 1024,
+        private func pasteMobileImage(_ encoded: String, target: InsertionTarget) {
+            guard allowsImageInsertion(at: target),
+                  encoded.utf8.count <= 23 * 1024 * 1024,
                   let data = Data(base64Encoded: encoded),
                   let image = UIImage(data: data), let png = image.pngData() else { return }
-            let filename = UUID().uuidString + ".png"
-            let folder = parent.documentURL.deletingLastPathComponent().appendingPathComponent("Markdown图片", isDirectory: true)
             do {
-                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                try png.write(to: folder.appendingPathComponent(filename), options: .atomic)
-                let token = NodeMarkdownImageResourceManager.markdownImageToken(relativePath: "Markdown图片/" + filename)
-                send("window.immersive.insertFromHost(text, epoch, true, true)", ["text": token, "epoch": epoch])
+                let token = try NodeMarkdownImageResourceManager.storeMobileMarkdownImage(png, documentURL: parent.documentURL)
+                insertAtTarget(token, image: true, target: target)
             } catch {
                 TeachingDebugLogStore.append("沉浸编辑图片保存失败：\(error.localizedDescription)", category: "Markdown.Image", force: true)
             }
@@ -389,27 +436,34 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
         #endif
 
         #if os(macOS)
-        private func pasteNativeImage(useMenu: Bool = false) -> Bool {
+        private func requestNativeImagePaste() -> Bool {
             guard ready, didOpen, NodeMarkdownImageAssetService.hasPastedImage() else { return false }
+            send("window.immersive.requestImagePaste()", [:])
+            return true
+        }
+
+        private func pasteNativeImage(target: InsertionTarget) -> Bool {
+            guard ready, didOpen, NodeMarkdownImageAssetService.hasPastedImage() else { return false }
+            guard allowsImageInsertion(at: target) else { return true }
             guard let url = NodeMarkdownImageAssetService.pastedImageURL() else {
                 NSSound.beep()
                 return true
             }
             let temporary = NodeMarkdownImageAssetService.isTemporaryPastedImageURL(url)
             defer { if temporary { try? FileManager.default.removeItem(at: url) } }
-            insertImage(url, useMenu: useMenu)
+            insertImage(url, target: target, alreadyValidated: true)
             return true
         }
 
-        private func insertImage(_ url: URL, useMenu: Bool) {
+        private func insertImage(_ url: URL, target: InsertionTarget, alreadyValidated: Bool = false) {
+            guard alreadyValidated ? isCurrent(target) : allowsImageInsertion(at: target) else { return }
             guard let result = NodeMarkdownImageAssetService.insertMarkdownImage(
                 selectedURL: url, markdownDirectoryURL: parent.documentURL.deletingLastPathComponent()
             ) else {
                 NSSound.beep()
                 return
             }
-            send("window.immersive.insertFromHost(text, epoch, useMenu, true)",
-                 ["text": result.htmlSnippet, "epoch": epoch, "useMenu": useMenu])
+            insertAtTarget(result.htmlSnippet, image: true, target: target)
         }
 
         private func headingPackageRange(at lineNumber: Int) -> (startLine: Int, endLine: Int, text: String)? {
@@ -448,7 +502,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
             return (start + 1, end + 1, text)
         }
 
-        private func performMenuAction(_ action: String, selectedText: String, lineNumber: Int, menuEpoch: Int) {
+        private func performMenuAction(_ action: String, selectedText: String, lineNumber: Int, menuEpoch: Int, target: InsertionTarget?) {
             guard epoch == menuEpoch else { return }
             switch action {
             case "copy", "cut":
@@ -459,8 +513,10 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                     send("window.immersive.insertFromHost(text, epoch, true)", ["text": "", "epoch": epoch])
                 }
             case "paste":
-                if !pasteNativeImage(useMenu: true), let text = NSPasteboard.general.string(forType: .string) {
-                    send("window.immersive.insertFromHost(text, epoch, true)", ["text": text, "epoch": epoch])
+                guard let target else { return }
+                if !pasteNativeImage(target: target), let text = NSPasteboard.general.string(forType: .string),
+                   !NodeMarkdownImageResourceManager.containsImageInsertion(text) || allowsImageInsertion(at: target, with: text) {
+                    insertAtTarget(text, image: false, target: target)
                 }
             case "packageCut":
                 guard let pkg = headingPackageRange(at: lineNumber) else { return }
@@ -481,13 +537,14 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 guard let pkg = headingPackageRange(at: lineNumber) else { return }
                 parent.onRequestMotherDeleteLine?(pkg.startLine)
             case "image":
+                guard let target, allowsImageInsertion(at: target) else { return }
                 let panel = NSOpenPanel()
                 panel.allowedContentTypes = [.image]
                 panel.allowsMultipleSelection = false
                 panel.canChooseDirectories = false
                 let completion: (NSApplication.ModalResponse) -> Void = { [weak self] response in
                     guard let self, self.epoch == menuEpoch, response == .OK, let url = panel.url else { return }
-                    self.insertImage(url, useMenu: true)
+                    self.insertImage(url, target: target)
                 }
                 if let window = webView?.window {
                     panel.beginSheetModal(for: window, completionHandler: completion)
@@ -495,11 +552,12 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                     panel.begin(completionHandler: completion)
                 }
             case "drawingBoard":
+                guard let target, allowsImageInsertion(at: target) else { return }
                 drawingBoardWindow = NodeMarkdownDrawingBoardWindow { [weak self] url in
                     guard let self else { return }
                     self.drawingBoardWindow = nil
                     guard self.epoch == menuEpoch, let url else { return }
-                    self.insertImage(url, useMenu: true)
+                    self.insertImage(url, target: target)
                 }
                 drawingBoardWindow?.present()
             default:
@@ -507,7 +565,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
             }
         }
 
-        private func showMenu(_ data: [String: Any]) {
+        private func showMenu(_ data: [String: Any], target: InsertionTarget?) {
             guard let webView, let window = webView.window,
                   let x = data["x"] as? Double, let y = data["y"] as? Double,
                   let selectedText = data["text"] as? String else { return }
@@ -517,18 +575,23 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
             let menuEpoch = epoch
             var targets: [ImmersiveMenuAction] = []
             func addItem(_ title: String, action: String, enabled: Bool) {
-                let target = ImmersiveMenuAction { [weak self] in
-                    self?.performMenuAction(action, selectedText: selectedText, lineNumber: lineNumber, menuEpoch: menuEpoch)
+                let menuAction = ImmersiveMenuAction { [weak self] in
+                    self?.performMenuAction(action, selectedText: selectedText, lineNumber: lineNumber, menuEpoch: menuEpoch, target: target)
                 }
                 let item = NSMenuItem(title: title, action: #selector(ImmersiveMenuAction.invoke), keyEquivalent: "")
-                item.target = target
+                item.target = menuAction
                 item.isEnabled = enabled
                 menu.addItem(item)
-                targets.append(target)
+                targets.append(menuAction)
             }
             addItem("复制", action: "copy", enabled: !selectedText.isEmpty)
             addItem("剪切", action: "cut", enabled: !selectedText.isEmpty)
             addItem("粘贴", action: "paste", enabled: true)
+            let canInsertImage = target.map { insertion in
+                parent.imageInsertionPolicy?.document?.permitsImageInsertion(
+                    in: editableSource as String, replacing: insertion.range
+                ) ?? (parent.imageInsertionPolicy == nil)
+            } ?? false
             if parent.isLessonLab {
                 let pkg = headingPackageRange(at: lineNumber)
                 menu.addItem(.separator())
@@ -536,10 +599,10 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 addItem("包粘贴", action: "packagePaste", enabled: !(Self.lessonPackageClipboard ?? "").isEmpty)
                 addItem("包删除", action: "packageDelete", enabled: pkg != nil)
                 menu.addItem(.separator())
-                addItem("插入图片", action: "image", enabled: true)
-                addItem("打开画板", action: "drawingBoard", enabled: true)
+                addItem("插入图片", action: "image", enabled: canInsertImage)
+                addItem("打开画板", action: "drawingBoard", enabled: canInsertImage)
             } else {
-                addItem("插入图片", action: "image", enabled: true)
+                addItem("插入图片", action: "image", enabled: canInsertImage)
             }
             let location = NSPoint(x: x, y: webView.isFlipped ? y : webView.bounds.height - y)
             guard webView.bounds.contains(location), window.isVisible else { return }
