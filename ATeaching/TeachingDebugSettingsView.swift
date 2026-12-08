@@ -488,6 +488,7 @@ private struct TeachingLessonWashActionView: View {
                 var lines = [
                     "合并教案数：\(report.mergedLessonCount)",
                     "合并章总数：\(report.mergedChapterCount)",
+                    "合并图片数：\(report.mergedImageCount)",
                     "更新随堂笔记数：\(report.updatedNotebookCount)",
                     "更新 SourceFile 引用数：\(report.updatedSourceRefCount)"
                 ]
@@ -931,6 +932,7 @@ nonisolated enum TeachingNodeToMarkdownMigrationService {
     struct MergeLessonPlansReport {
         let mergedLessonCount: Int
         let mergedChapterCount: Int
+        let mergedImageCount: Int
         let updatedNotebookCount: Int
         let updatedSourceRefCount: Int
         let skippedOrFailedItems: [String]
@@ -960,8 +962,10 @@ nonisolated enum TeachingNodeToMarkdownMigrationService {
 
         var mergedLessonCount = 0
         var mergedChapterCount = 0
+        var mergedImageCount = 0
         var sourceRewriteMap: [String: String] = [:]
         var skippedOrFailedItems: [String] = []
+        let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "svg", "bmp", "tif", "tiff"]
 
         for folder in folders {
             let lessonName = folder.lastPathComponent
@@ -1004,7 +1008,74 @@ nonisolated enum TeachingNodeToMarkdownMigrationService {
 
             guard !sections.isEmpty else { continue }
             let mergedURL = folder.appendingPathComponent("\(lessonName).md", isDirectory: false)
-            let mergedContent = sections.joined(separator: "\n\n") + "\n"
+            var mergedContent = sections.joined(separator: "\n\n") + "\n"
+
+            // 合并图片：在 <教案文件夹>/<教案名>/Pic 下收集所有图片并改写引用路径
+            let mergedAssetSubdir = folder.appendingPathComponent(lessonName, isDirectory: true)
+            let mergedPicDir = mergedAssetSubdir.appendingPathComponent("Pic", isDirectory: true)
+            let mergedPicStdPath = mergedPicDir.standardizedFileURL.path
+            let folderPrefix = folder.standardizedFileURL.path + "/"
+            var imageRewriteByRelPath: [String: String] = [:]
+            var imageRewriteByFileName: [String: String] = [:]
+            var movedSourceImages: [URL] = []
+
+            if let enumerator = fm.enumerator(
+                at: folder,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsHiddenFiles]
+            ) {
+                for case let itemURL as URL in enumerator {
+                    let isDir = (try? itemURL.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                    if isDir { continue }
+                    let stdPath = itemURL.standardizedFileURL.path
+                    if stdPath.hasPrefix(mergedPicStdPath + "/") { continue }
+                    guard imageExtensions.contains(itemURL.pathExtension.lowercased()) else { continue }
+
+                    do {
+                        try fm.createDirectory(at: mergedPicDir, withIntermediateDirectories: true)
+                        let originalName = itemURL.lastPathComponent
+                        let stem = itemURL.deletingPathExtension().lastPathComponent
+                        let ext = itemURL.pathExtension
+                        var finalName = originalName
+                        var destURL = mergedPicDir.appendingPathComponent(finalName, isDirectory: false)
+                        var suffix = 1
+                        while fm.fileExists(atPath: destURL.path) {
+                            let existingData = try? Data(contentsOf: destURL)
+                            let incomingData = try? Data(contentsOf: itemURL)
+                            if existingData == incomingData {
+                                break
+                            }
+                            finalName = ext.isEmpty ? "\(stem)-\(suffix)" : "\(stem)-\(suffix).\(ext)"
+                            destURL = mergedPicDir.appendingPathComponent(finalName, isDirectory: false)
+                            suffix += 1
+                        }
+                        if !fm.fileExists(atPath: destURL.path) {
+                            try fm.copyItem(at: itemURL, to: destURL)
+                        }
+                        let newRelPath = "\(lessonName)/Pic/\(finalName)"
+                        if stdPath.hasPrefix(folderPrefix) {
+                            let oldRelPath = String(stdPath.dropFirst(folderPrefix.count))
+                            imageRewriteByRelPath[oldRelPath] = newRelPath
+                        }
+                        if imageRewriteByFileName[originalName] == nil {
+                            imageRewriteByFileName[originalName] = newRelPath
+                        }
+                        movedSourceImages.append(itemURL)
+                        mergedImageCount += 1
+                    } catch {
+                        skippedOrFailedItems.append("合并图片失败（\(itemURL.lastPathComponent)）：\(error.localizedDescription)")
+                    }
+                }
+            }
+
+            if !imageRewriteByRelPath.isEmpty || !imageRewriteByFileName.isEmpty {
+                mergedContent = rewriteMergedImageLinks(
+                    in: mergedContent,
+                    byRelPath: imageRewriteByRelPath,
+                    byFileName: imageRewriteByFileName
+                )
+            }
+
             do {
                 try Data(mergedContent.utf8).write(to: mergedURL, options: .atomic)
                 if let mergedDoc = try? TeachingMarkdownLabDocument(source: mergedContent) {
@@ -1012,6 +1083,9 @@ nonisolated enum TeachingNodeToMarkdownMigrationService {
                 }
                 for chapterURL in chapters where chapterURL.standardizedFileURL != mergedURL.standardizedFileURL {
                     try? fm.removeItem(at: chapterURL)
+                }
+                for oldImageURL in movedSourceImages {
+                    try? fm.removeItem(at: oldImageURL)
                 }
                 mergedLessonCount += 1
                 mergedChapterCount += chapters.count
@@ -1076,10 +1150,64 @@ nonisolated enum TeachingNodeToMarkdownMigrationService {
         return MergeLessonPlansReport(
             mergedLessonCount: mergedLessonCount,
             mergedChapterCount: mergedChapterCount,
+            mergedImageCount: mergedImageCount,
             updatedNotebookCount: updatedNotebookCount,
             updatedSourceRefCount: updatedSourceRefCount,
             skippedOrFailedItems: skippedOrFailedItems
         )
+    }
+
+    private static func rewriteMergedImageLinks(
+        in markdown: String,
+        byRelPath: [String: String],
+        byFileName: [String: String]
+    ) -> String {
+        let resolveTarget: (String) -> String? = { raw in
+            var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if cleaned.hasPrefix("<"), cleaned.hasSuffix(">") {
+                cleaned = String(cleaned.dropFirst().dropLast())
+            }
+            let decoded = cleaned.removingPercentEncoding ?? cleaned
+            var normalized = decoded.replacingOccurrences(of: "\\", with: "/")
+            while normalized.hasPrefix("./") {
+                normalized = String(normalized.dropFirst(2))
+            }
+            if let mapped = byRelPath[normalized] {
+                return mapped
+            }
+            let fileName = (normalized as NSString).lastPathComponent
+            if !fileName.isEmpty, let mapped = byFileName[fileName] {
+                return mapped
+            }
+            return nil
+        }
+
+        var result = markdown
+        // 1. Markdown 图片：![alt](url)
+        if let mdRegex = try? NSRegularExpression(pattern: #"(!\[[^\]]*\]\()([^)\n]+)(\))"#) {
+            let nsText = result as NSString
+            let matches = mdRegex.matches(in: result, range: NSRange(location: 0, length: nsText.length))
+            for match in matches.reversed() {
+                let urlRange = match.range(at: 2)
+                let rawURL = nsText.substring(with: urlRange)
+                if let replacement = resolveTarget(rawURL), let swiftRange = Range(urlRange, in: result) {
+                    result.replaceSubrange(swiftRange, with: replacement)
+                }
+            }
+        }
+        // 2. HTML 图片：<img ... src="url">
+        if let htmlRegex = try? NSRegularExpression(pattern: #"(<img\b[^<>]*?\bsrc\s*=\s*["'])([^"']+)(["'])"#, options: [.caseInsensitive]) {
+            let nsText = result as NSString
+            let matches = htmlRegex.matches(in: result, range: NSRange(location: 0, length: nsText.length))
+            for match in matches.reversed() {
+                let urlRange = match.range(at: 2)
+                let rawURL = nsText.substring(with: urlRange)
+                if let replacement = resolveTarget(rawURL), let swiftRange = Range(urlRange, in: result) {
+                    result.replaceSubrange(swiftRange, with: replacement)
+                }
+            }
+        }
+        return result
     }
 
     private static func normalizedLessonSourcePath(_ rawSourceFile: String) -> String {
