@@ -286,34 +286,128 @@ private struct TeachingLessonWashActionView: View {
     @State private var statusMessage = ""
     @State private var isRunning = false
     @State private var showConfirmation = false
+    @State private var showMergeConfirmation = false
     @State private var reportLines: [String] = []
+    @State private var mergeableFolders: [URL] = []
+    @State private var selectedFolderPaths: Set<String> = []
 
     var body: some View {
-        Form {
-            Section("洗教案") {
-                Button(role: .destructive) {
-                    guard TeachingClassSessionCenter.shared.session == nil else {
-                        statusMessage = "正在上课或笔记中，不能洗教案。请先关闭当前会话。"
-                        return
+        AppSettingsPage(title: "洗教案", subtitle: "教案格式迁移与多章合并工具") {
+            AppSettingsCard(title: "洗教案（Node教案 → MD教案）", systemImage: "sparkles") {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("将旧 NodeMarkdown 教案移至「node教案」并批量转换为标准 .md 教案，同时清理教案目录残留 CSV。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Button {
+                        guard TeachingClassSessionCenter.shared.session == nil else {
+                            statusMessage = "正在上课或笔记中，不能洗教案。请先关闭当前会话。"
+                            return
+                        }
+                        showConfirmation = true
+                    } label: {
+                        Label("开始洗教案", systemImage: "sparkles")
                     }
-                    showConfirmation = true
-                } label: {
-                    Label("洗教案", systemImage: "sparkles")
+                    .appGlassButtonStyle(.prominent)
+                    .disabled(isRunning)
                 }
-                .disabled(isRunning)
+            }
 
-                if !reportLines.isEmpty {
-                    ForEach(Array(reportLines.enumerated()), id: \.offset) { _, line in
-                        Text(line)
-                            .font(.system(size: 12, design: .monospaced))
-                            .textSelection(.enabled)
+            AppSettingsCard(title: "合并教案", systemImage: "doc.on.doc") {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("选择要合并的教案文件夹，将旗下全部章 .md 合并为一份 .md（章文件名作为 H1），并同步更新所有随堂笔记的 SourceFile。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button {
+                            reloadMergeableFolders()
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                        .appGlassButtonStyle()
+                        .help("刷新教案列表")
+                        .disabled(isRunning)
+                    }
+
+                    if mergeableFolders.isEmpty {
+                        Text("当前「教案」目录下暂无可合并的教案文件夹。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(mergeableFolders, id: \.path) { folder in
+                                let isSelected = selectedFolderPaths.contains(folder.path)
+                                let chapterCount = TeachingMarkdownLabStorage.chapterFiles(in: folder).count
+                                Button {
+                                    if isSelected {
+                                        selectedFolderPaths.remove(folder.path)
+                                    } else {
+                                        selectedFolderPaths.insert(folder.path)
+                                    }
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                            .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                                        Text(folder.lastPathComponent)
+                                            .foregroundStyle(.primary)
+                                        Spacer()
+                                        Text("\(chapterCount) 章")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .padding(.vertical, 4)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+
+                        HStack(spacing: 10) {
+                            Button {
+                                guard TeachingClassSessionCenter.shared.session == nil else {
+                                    statusMessage = "正在上课或笔记中，不能合并教案。请先关闭当前会话。"
+                                    return
+                                }
+                                showMergeConfirmation = true
+                            } label: {
+                                Label("合并所选教案（\(selectedFolderPaths.count)）", systemImage: "doc.on.doc")
+                            }
+                            .appGlassButtonStyle(.prominent)
+                            .disabled(isRunning || selectedFolderPaths.isEmpty)
+
+                            Button {
+                                if selectedFolderPaths.count == mergeableFolders.count {
+                                    selectedFolderPaths.removeAll()
+                                } else {
+                                    selectedFolderPaths = Set(mergeableFolders.map(\.path))
+                                }
+                            } label: {
+                                Text(selectedFolderPaths.count == mergeableFolders.count ? "取消全选" : "全选")
+                            }
+                            .appGlassButtonStyle()
+                            .disabled(isRunning)
+                        }
                     }
                 }
             }
-            TeachingStatusMessageSection(message: statusMessage)
+
+            if !reportLines.isEmpty {
+                AppSettingsCard(title: "执行结果", systemImage: "list.bullet.rectangle") {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(Array(reportLines.enumerated()), id: \.offset) { _, line in
+                            Text(line)
+                                .font(.system(size: 12, design: .monospaced))
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+            }
+
+            AppSettingsStatusMessage(message: statusMessage)
         }
-        .navigationTitle("洗教案")
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onAppear {
+            reloadMergeableFolders()
+        }
         .confirmationDialog(
             "确认将旧 NodeMarkdown 教案转换为 MD 教案？",
             isPresented: $showConfirmation,
@@ -326,6 +420,24 @@ private struct TeachingLessonWashActionView: View {
         } message: {
             Text("若尚未备份，将把原「教案」目录改名为「node教案」并新建「教案」，再将 node教案 中的全部 NodeMarkdown CSV 教案转换为标准 .md 教案并同步完成清单模板；非 CSV 附件保持相对路径复制。")
         }
+        .confirmationDialog(
+            "确认合并选中的 \(selectedFolderPaths.count) 个教案？",
+            isPresented: $showMergeConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("确认合并", role: .destructive) {
+                runMerge()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("每个教案文件夹中的 .md 章将按顺序合并为一个同名 .md 文件（章文件名作为 H1），原分章 .md 将被移除，所有引用这些章的随堂笔记将自动更新 SourceFile。")
+        }
+    }
+
+    private func reloadMergeableFolders() {
+        mergeableFolders = TeachingNodeToMarkdownMigrationService.listMergeableLessonFolders()
+        let validPaths = Set(mergeableFolders.map(\.path))
+        selectedFolderPaths = selectedFolderPaths.intersection(validPaths)
     }
 
     private func runWash() {
@@ -352,10 +464,46 @@ private struct TeachingLessonWashActionView: View {
                     reportLines = lines
                     statusMessage = "洗教案完成。"
                     isRunning = false
+                    reloadMergeableFolders()
                 }
             } catch {
                 DispatchQueue.main.async {
                     statusMessage = "洗教案失败：\(error.localizedDescription)"
+                    isRunning = false
+                }
+            }
+        }
+    }
+
+    private func runMerge() {
+        let targets = mergeableFolders.filter { selectedFolderPaths.contains($0.path) }
+        guard !targets.isEmpty else { return }
+        isRunning = true
+        statusMessage = "正在合并教案并更新随堂笔记 SourceFile…"
+        reportLines = []
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let report = try TeachingNodeToMarkdownMigrationService.mergeLessonPlanFolders(targets)
+                var lines = [
+                    "合并教案数：\(report.mergedLessonCount)",
+                    "合并章总数：\(report.mergedChapterCount)",
+                    "更新随堂笔记数：\(report.updatedNotebookCount)",
+                    "更新 SourceFile 引用数：\(report.updatedSourceRefCount)"
+                ]
+                if !report.skippedOrFailedItems.isEmpty {
+                    lines.append("—— 跳过/失败明细 ——")
+                    lines.append(contentsOf: report.skippedOrFailedItems.prefix(50))
+                }
+                DispatchQueue.main.async {
+                    reportLines = lines
+                    statusMessage = "合并教案完成。"
+                    isRunning = false
+                    reloadMergeableFolders()
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    statusMessage = "合并教案失败：\(error.localizedDescription)"
                     isRunning = false
                 }
             }
@@ -779,6 +927,163 @@ nonisolated enum TeachingNodeToMarkdownMigrationService {
             return String(path.dropLast(4)) + ".md"
         }
         return path
+    }
+
+    struct MergeLessonPlansReport {
+        let mergedLessonCount: Int
+        let mergedChapterCount: Int
+        let updatedNotebookCount: Int
+        let updatedSourceRefCount: Int
+        let skippedOrFailedItems: [String]
+    }
+
+    static func listMergeableLessonFolders() -> [URL] {
+        let fm = FileManager.default
+        guard let root = try? LessonPlanStorage.lessonPlanRootURL(fileManager: fm),
+              let items = try? fm.contentsOfDirectory(
+                  at: root,
+                  includingPropertiesForKeys: [.isDirectoryKey],
+                  options: [.skipsHiddenFiles]
+              ) else {
+            return []
+        }
+        return items
+            .filter { url in
+                let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                return isDir && !TeachingMarkdownLabStorage.chapterFiles(in: url).isEmpty
+            }
+            .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+    }
+
+    static func mergeLessonPlanFolders(_ folders: [URL]) throws -> MergeLessonPlansReport {
+        let fm = FileManager.default
+        let lessonRoot = try LessonPlanStorage.lessonPlanRootURL(fileManager: fm)
+
+        var mergedLessonCount = 0
+        var mergedChapterCount = 0
+        var sourceRewriteMap: [String: String] = [:]
+        var skippedOrFailedItems: [String] = []
+
+        for folder in folders {
+            let lessonName = folder.lastPathComponent
+            let chapters = TeachingMarkdownLabStorage.chapterFiles(in: folder)
+            guard !chapters.isEmpty else { continue }
+
+            var sections: [String] = []
+            let newSourcePath = "教案/\(lessonName).md"
+
+            for chapterURL in chapters {
+                do {
+                    let raw = try String(contentsOf: chapterURL, encoding: .utf8)
+                    let chapterTitle = chapterURL.deletingPathExtension().lastPathComponent
+                    let body = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if body.isEmpty {
+                        sections.append("# \(chapterTitle)")
+                    } else {
+                        sections.append("# \(chapterTitle)\n\n\(body)")
+                    }
+
+                    let chapterFileName = chapterURL.lastPathComponent
+                    let chapterCSVName = chapterTitle + ".csv"
+                    let oldCandidates = [
+                        "教案/\(lessonName)/\(chapterFileName)",
+                        "\(lessonName)/\(chapterFileName)",
+                        "教案/\(chapterFileName)",
+                        chapterFileName,
+                        "教案/\(lessonName)/\(chapterCSVName)",
+                        "\(lessonName)/\(chapterCSVName)",
+                        "教案/\(chapterCSVName)",
+                        chapterCSVName
+                    ]
+                    for oldPath in oldCandidates {
+                        sourceRewriteMap[oldPath] = newSourcePath
+                    }
+                } catch {
+                    skippedOrFailedItems.append("读取失败（\(lessonName)/\(chapterURL.lastPathComponent)）：\(error.localizedDescription)")
+                }
+            }
+
+            guard !sections.isEmpty else { continue }
+            let mergedURL = lessonRoot.appendingPathComponent("\(lessonName).md", isDirectory: false)
+            let mergedContent = sections.joined(separator: "\n\n") + "\n"
+            do {
+                try Data(mergedContent.utf8).write(to: mergedURL, options: .atomic)
+                if let mergedDoc = try? TeachingMarkdownLabDocument(source: mergedContent) {
+                    _ = try? TeachingMarkdownLabStorage.syncLessonPlanChecklistTemplate(document: mergedDoc, planURL: mergedURL)
+                }
+                for chapterURL in chapters {
+                    try? fm.removeItem(at: chapterURL)
+                }
+                if let remaining = try? fm.contentsOfDirectory(atPath: folder.path), remaining.isEmpty {
+                    try? fm.removeItem(at: folder)
+                }
+                mergedLessonCount += 1
+                mergedChapterCount += chapters.count
+            } catch {
+                skippedOrFailedItems.append("写入失败（\(lessonName).md）：\(error.localizedDescription)")
+            }
+        }
+
+        // 同步更新所有学生随堂笔记中的 SourceFile 引用
+        var updatedNotebookCount = 0
+        var updatedSourceRefCount = 0
+        if !sourceRewriteMap.isEmpty,
+           let archiveRoot = try? ArchiveStorage.ensureArchiveRoot() {
+            let studentsRoot = archiveRoot.appendingPathComponent("学生", isDirectory: true)
+            if let enumerator = fm.enumerator(
+                at: studentsRoot,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsHiddenFiles]
+            ) {
+                let pattern = #"(<!--\s*teaching:[^>]*?\bsource=)([^;\s>]+)"#
+                let regex = try? NSRegularExpression(pattern: pattern)
+                for case let fileURL as URL in enumerator {
+                    let isDir = (try? fileURL.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                    guard !isDir,
+                          fileURL.pathExtension.lowercased() == "md",
+                          fileURL.lastPathComponent.hasPrefix("随堂笔记") else {
+                        continue
+                    }
+                    guard let original = try? String(contentsOf: fileURL, encoding: .utf8),
+                          let regex else {
+                        continue
+                    }
+                    let nsOriginal = original as NSString
+                    let matches = regex.matches(in: original, range: NSRange(location: 0, length: nsOriginal.length))
+                    guard !matches.isEmpty else { continue }
+
+                    var updated = original
+                    var fileChanges = 0
+                    for match in matches.reversed() {
+                        let sourceRange = match.range(at: 2)
+                        let oldSource = nsOriginal.substring(with: sourceRange)
+                        if let newSource = sourceRewriteMap[oldSource], newSource != oldSource {
+                            if let swiftRange = Range(sourceRange, in: updated) {
+                                updated.replaceSubrange(swiftRange, with: newSource)
+                                fileChanges += 1
+                            }
+                        }
+                    }
+                    if fileChanges > 0 {
+                        do {
+                            try Data(updated.utf8).write(to: fileURL, options: .atomic)
+                            updatedNotebookCount += 1
+                            updatedSourceRefCount += fileChanges
+                        } catch {
+                            skippedOrFailedItems.append("更新随堂笔记失败（\(fileURL.lastPathComponent)）：\(error.localizedDescription)")
+                        }
+                    }
+                }
+            }
+        }
+
+        return MergeLessonPlansReport(
+            mergedLessonCount: mergedLessonCount,
+            mergedChapterCount: mergedChapterCount,
+            updatedNotebookCount: updatedNotebookCount,
+            updatedSourceRefCount: updatedSourceRefCount,
+            skippedOrFailedItems: skippedOrFailedItems
+        )
     }
 
     private static func normalizedLessonSourcePath(_ rawSourceFile: String) -> String {
