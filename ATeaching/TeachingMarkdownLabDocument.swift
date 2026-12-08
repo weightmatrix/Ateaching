@@ -513,7 +513,24 @@ nonisolated struct TeachingMarkdownLabDocument {
         let sourcePath: String
         let items: [Item]
 
-        init(notebook: TeachingMarkdownLabDocument, plan: TeachingMarkdownLabDocument, notebookURL: URL, planURL: URL) throws {
+        static func packageBaseline(for document: TeachingMarkdownLabDocument) -> [UUID: String] {
+            var baseline: [UUID: String] = [:]
+            for package in document.packages {
+                let key = package.source?.id ?? package.id
+                if let key {
+                    baseline[key] = normalizedPackageText(document.visiblePackage(package))
+                }
+            }
+            return baseline
+        }
+
+        init(
+            notebook: TeachingMarkdownLabDocument,
+            plan: TeachingMarkdownLabDocument,
+            notebookURL: URL,
+            planURL: URL,
+            baselineByID: [UUID: String]? = nil
+        ) throws {
             self.notebook = notebook
             self.plan = plan
             self.notebookURL = notebookURL
@@ -523,18 +540,25 @@ nonisolated struct TeachingMarkdownLabDocument {
             let originals = TeachingMarkdownLabDocument.indexedPackages(plan.packages)
             items = try notebook.packages.enumerated().compactMap { index, package in
                 let title = package.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                let currentNormalized = Self.normalizedPackageText(notebook.visiblePackage(package))
                 // Older test notebooks can contain a UUID without a mother-plan link.
                 guard let link = package.source else {
+                    if let baselineByID, let id = package.id, baselineByID[id] == currentNormalized {
+                        return nil
+                    }
                     return title.isEmpty ? nil : Item(id: index, title: title, isNew: true)
                 }
                 guard link.path == path else { return nil }
+                if let baselineByID, baselineByID[link.id] == currentNormalized {
+                    return nil
+                }
                 guard link.id == package.id, let original = originals[link.id], original.source == nil else {
                     throw DocumentError.missingPackage(link.id)
                 }
                 let expected = TeachingMarkdownLabDocument.rebasingInlineLinks(
                     in: plan.visiblePackage(original), from: planURL, to: notebookURL
                 )
-                return Self.normalizedPackageText(expected) == Self.normalizedPackageText(notebook.visiblePackage(package)) ? nil
+                return Self.normalizedPackageText(expected) == currentNormalized ? nil
                     : Item(id: index, title: title.isEmpty ? "空标题" : title, isNew: false)
             }
         }

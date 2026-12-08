@@ -19,6 +19,7 @@ struct TeachingMarkdownLabView: View {
     @State private var pendingUpdate: UpdatePresentation?
     @State private var classInfoSheetURL: URL?
     @State private var lastInsertBackup: (notebook: URL, previousSource: String)?
+    @State private var sessionPackageBaseline: [UUID: String] = [:]
     @State private var updateStatus: String?
     @State private var isLoadingLessonPackages = false
     @State private var isFinishing = false
@@ -591,6 +592,9 @@ struct TeachingMarkdownLabView: View {
                     resolutions: resolutions
                 )
                 try TeachingMarkdownLabStorage.commitUpdate(update, notebook: result.notebook, plan: result.plan)
+                if let syncedDoc = try? TeachingMarkdownLabDocument(source: result.notebook) {
+                    sessionPackageBaseline = TeachingMarkdownLabDocument.Update.packageBaseline(for: syncedDoc)
+                }
                 let updatedPlan = try TeachingMarkdownLabDocument(source: result.plan)
                 try TeachingMarkdownLabStorage.syncLessonPlanChecklistTemplate(document: updatedPlan, planURL: update.planURL)
                 if let student {
@@ -2117,6 +2121,7 @@ struct TeachingMarkdownCourseView: View {
     @State private var pendingUpdate: CourseUpdatePresentation?
     @State private var previewFileURL: URL?
     @State private var lastInsertBackup: (notebook: URL, previousSource: String)?
+    @State private var sessionPackageBaseline: [UUID: String] = [:]
     @State private var updateStatus: String?
     @State private var errorMessage: String?
     @State private var isLoadingLessonPackages = false
@@ -2492,6 +2497,11 @@ struct TeachingMarkdownCourseView: View {
                 }
                 notebookEdit = nil
                 exportedPDF = nil
+                if let initialDoc = try? TeachingMarkdownLabStorage.readDocument(result.notebook) {
+                    sessionPackageBaseline = TeachingMarkdownLabDocument.Update.packageBaseline(for: initialDoc)
+                } else {
+                    sessionPackageBaseline = [:]
+                }
                 notebookURL = result.notebook
                 TeachingClassSessionCenter.shared.start(
                     kind: createClassInfo ? .teaching : .notes,
@@ -2608,6 +2618,14 @@ struct TeachingMarkdownCourseView: View {
         }, onError: { error in
             errorMessage = error.localizedDescription
         }, afterSave: { _ in
+            if let savedDoc = try? TeachingMarkdownLabStorage.readDocument(selection.notebook) {
+                let latestBaseline = TeachingMarkdownLabDocument.Update.packageBaseline(for: savedDoc)
+                for id in ids {
+                    if let snap = latestBaseline[id] {
+                        sessionPackageBaseline[id] = snap
+                    }
+                }
+            }
             if let folder = try? TeachingMarkdownLabStorage.realStudentFolder(for: student) {
                 try? TeachingMarkdownLabStorage.syncStudentCompletionChecklist(
                     in: folder,
@@ -2687,7 +2705,8 @@ struct TeachingMarkdownCourseView: View {
                 notebook: notebookDoc,
                 plan: TeachingMarkdownLabStorage.readDocument(activePlan),
                 notebookURL: notebook,
-                planURL: activePlan
+                planURL: activePlan,
+                baselineByID: sessionPackageBaseline
             )
             pendingUpdate = CourseUpdatePresentation(update: update, availablePlans: plans)
         })
@@ -2710,6 +2729,9 @@ struct TeachingMarkdownCourseView: View {
                     resolutions: resolutions
                 )
                 try TeachingMarkdownLabStorage.commitUpdate(update, notebook: result.notebook, plan: result.plan)
+                if let syncedDoc = try? TeachingMarkdownLabDocument(source: result.notebook) {
+                    sessionPackageBaseline = TeachingMarkdownLabDocument.Update.packageBaseline(for: syncedDoc)
+                }
                 let updatedPlan = try TeachingMarkdownLabDocument(source: result.plan)
                 try TeachingMarkdownLabStorage.syncLessonPlanChecklistTemplate(document: updatedPlan, planURL: update.planURL)
                 try TeachingMarkdownLabStorage.syncStudentCompletionChecklist(
