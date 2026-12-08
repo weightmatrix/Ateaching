@@ -6249,11 +6249,18 @@ final class MarkdownTextKit2PlainTextView: NSTextView {
             guard band.intersects(rect) else { return true }
             if gradients[role] == nil {
                 let color = NodeMarkdownRenderContract.backgroundColor(from: NSColor(roleStyle.renderedColor))
-                gradients[role] = NSGradient(starting: color.withAlphaComponent(0.28), ending: color.withAlphaComponent(0.14))
+                let middle = min(0.4, 7 * fontSize / band.width)
+                gradients[role] = NSGradient(
+                    colors: [0.28, 0.14, 0.04].map { color.withAlphaComponent($0) },
+                    atLocations: [0, middle, 1],
+                    colorSpace: .deviceRGB
+                )
             }
-            let radii = NodeMarkdownRenderContract.backgroundBarCornerRadii(fontSize: fontSize, barHeight: band.height)
-            let path = NSBezierPath(roundedRect: band, xRadius: radii.width, yRadius: radii.height)
+            let radius = min(0.18 * fontSize, 8, band.height / 2)
+            let path = NSBezierPath(roundedRect: band, xRadius: radius, yRadius: radius)
+            NSGraphicsContext.saveGraphicsState()
             gradients[role]?.draw(in: path, angle: 0)
+            NSGraphicsContext.restoreGraphicsState()
             return true
         }
     }

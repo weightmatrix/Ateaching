@@ -272,8 +272,13 @@ import WebKit
         return [
           ordinary,
           ...headings.map(line => band(line).content !== 'none'),
-          band(headings[1]).backgroundImage.startsWith('linear-gradient('),
-          band(headings[1]).borderTopLeftRadius.endsWith('50%'),
+          [28, 14, 4].every(alpha => {
+            const gradient = band(headings[1]).backgroundImage;
+            return gradient.includes(' ' + alpha + '%') || gradient.includes('0.' + String(alpha).padStart(2, '0'));
+          }),
+          parseFloat(band(headings[1]).borderTopLeftRadius) > 0 &&
+            parseFloat(band(headings[1]).borderTopLeftRadius) <= 8 &&
+            parseFloat(band(headings[1]).borderTopLeftRadius) < parseFloat(band(headings[1]).height) / 4,
           Math.abs(parseFloat(band(headings[1]).height) / parseFloat(getComputedStyle(headings[1]).fontSize) - 1.2) < 0.02,
           getComputedStyle(headings[1]).fontWeight === '400',
           getComputedStyle(headings[2]).textDecorationLine === 'underline',
