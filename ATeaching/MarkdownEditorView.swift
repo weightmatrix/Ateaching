@@ -42,6 +42,10 @@ enum MarkdownRenderMode: String, CaseIterable, Identifiable {
     static var visibleCases: [MarkdownRenderMode] {
         [.immersive, .source, .web, .dual, .textKit2Plain]
     }
+
+    static var courseVisibleCases: [MarkdownRenderMode] {
+        [.immersive, .web]
+    }
 }
 
 // MARK: - 保存状态枚举 - v1 - 定义编辑器保存图标的状态机
@@ -1237,8 +1241,15 @@ struct MarkdownEditorView: View {
         )
     }
 
+    private static let lessonInkPresetColors: [(name: String, hex: UInt32)] = [
+        ("红色", 0xE53935), ("黑色", 0x1A1A1A), ("蓝色", 0x1E88E5), ("绿色", 0x2E7D32),
+        ("橙色", 0xFB8C00), ("紫色", 0x8E24AA), ("品红", 0xD81B60), ("青色", 0x00897B),
+        ("深蓝", 0x283593), ("棕色", 0x6D4C41), ("灰色", 0x616161), ("白色", 0xFFFFFF)
+    ]
+
     private var lessonInkToolbar: some View {
-        HStack(spacing: 8) {
+        let currentInkColor = TeachingAnnotationInk.color(from: lessonInkColor)
+        return HStack(spacing: 8) {
             HStack(spacing: 6) {
                 Button {
                     toggleLessonInkTool(.pen)
@@ -1248,12 +1259,28 @@ struct MarkdownEditorView: View {
                 .appGlassButtonStyle(lessonInkTool == .pen ? .prominent : .regular)
                 .help("批注")
 
-                ColorPicker("笔迹颜色", selection: Binding(
-                    get: { TeachingAnnotationInk.color(from: lessonInkColor) },
-                    set: { lessonInkColor = TeachingAnnotationInk.encode($0) }
-                ), supportsOpacity: false)
-                .labelsHidden()
-                .help("笔迹颜色")
+                Menu {
+                    ForEach(Self.lessonInkPresetColors, id: \.hex) { item in
+                        Button {
+                            lessonInkColor = TeachingAnnotationInk.encode(markdownHexColor(item.hex))
+                        } label: {
+                            Label {
+                                Text(item.name)
+                            } icon: {
+                                Image(systemName: "circle.fill")
+                                    .foregroundStyle(markdownHexColor(item.hex))
+                            }
+                        }
+                    }
+                } label: {
+                    Circle()
+                        .fill(currentInkColor)
+                        .overlay(Circle().stroke(Color.primary.opacity(0.28), lineWidth: 1))
+                        .frame(width: 14, height: 14)
+                        .teachingToolbarHitTarget()
+                }
+                .appGlassButtonStyle()
+                .help("笔迹颜色（12色）")
 
                 Menu {
                     ForEach([1, 2, 3, 4, 6, 8, 12, 16], id: \.self) { width in
@@ -1934,11 +1961,12 @@ struct MarkdownEditorView: View {
     }
 
     private static func restoredRenderMode(isCourse: Bool) -> MarkdownRenderMode {
+        let allowed = isCourse ? MarkdownRenderMode.courseVisibleCases : MarkdownRenderMode.visibleCases
         let courseMode = isCourse ? UserDefaults.standard.string(forKey: courseRenderModeDefaultsKey) : nil
         guard let rawValue = courseMode ?? UserDefaults.standard.string(forKey: renderModeDefaultsKey),
               let mode = MarkdownRenderMode(rawValue: rawValue),
-              MarkdownRenderMode.visibleCases.contains(mode) else {
-            return .dual
+              allowed.contains(mode) else {
+            return isCourse ? .immersive : .dual
         }
         return mode
     }
@@ -2182,9 +2210,13 @@ struct MarkdownEditorView: View {
         }
     }
 
+    private var availableRenderModes: [MarkdownRenderMode] {
+        courseAppearance != nil ? MarkdownRenderMode.courseVisibleCases : MarkdownRenderMode.visibleCases
+    }
+
     private var modeMenu: some View {
         Menu {
-            ForEach(MarkdownRenderMode.visibleCases) { mode in
+            ForEach(availableRenderModes) { mode in
                 Button {
                     selectRenderMode(mode)
                 } label: {
@@ -2205,13 +2237,14 @@ struct MarkdownEditorView: View {
     }
 
     private func selectRenderMode(_ mode: MarkdownRenderMode) {
-        guard renderMode != mode else { return }
+        let targetMode = availableRenderModes.contains(mode) ? mode : .immersive
+        guard renderMode != targetMode else { return }
         textKit2CommitBridge.commitPendingText()
         #if os(macOS)
-        viewportBridge.switchMode(syncsPanes: mode == .dual)
+        viewportBridge.switchMode(syncsPanes: targetMode == .dual)
         targetUTF16Offset = nil
         #endif
-        renderMode = mode
+        renderMode = targetMode
     }
 
     private var exportMenu: some View {

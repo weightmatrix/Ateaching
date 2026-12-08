@@ -2171,6 +2171,9 @@ struct TeachingMarkdownCourseView: View {
     @State private var lessonSelection: CourseLessonSelection?
     @State private var pendingUpdate: CourseUpdatePresentation?
     @State private var previewFileURL: URL?
+    @State private var reflectionCSVURL: URL?
+    @State private var studentInfoCSVURL: URL?
+    @State private var reflectionShowStudentInfo = false
     @State private var lastInsertBackup: (notebook: URL, previousSource: String)?
     @State private var sessionPackageBaseline: [UUID: String] = [:]
     @State private var updateStatus: String?
@@ -2570,6 +2573,32 @@ struct TeachingMarkdownCourseView: View {
                 .frame(minWidth: 520, minHeight: 420)
             }
         }
+        .sheet(isPresented: Binding(
+            get: { reflectionCSVURL != nil },
+            set: { if !$0 { reflectionCSVURL = nil; reflectionShowStudentInfo = false } }
+        )) {
+            if let currentURL = (reflectionShowStudentInfo ? studentInfoCSVURL : reflectionCSVURL) ?? reflectionCSVURL {
+                SingleListDocumentEditorView(
+                    fileURL: currentURL,
+                    showsReflectionSiblingNavigation: true,
+                    onCurrentFileChange: { url in
+                        if !reflectionShowStudentInfo {
+                            reflectionCSVURL = url
+                        }
+                    },
+                    navigationTitleOverride: "课反",
+                    onRequestToggleStudentInfo: { reflectionShowStudentInfo.toggle() },
+                    studentInfoToggleTitle: reflectionShowStudentInfo ? "课反" : "学生信息",
+                    studentInfoToggleDisabled: studentInfoCSVURL == nil,
+                    onClose: {
+                        reflectionCSVURL = nil
+                        reflectionShowStudentInfo = false
+                    }
+                )
+                .id(currentURL.path)
+                .frame(minWidth: 720, minHeight: 520)
+            }
+        }
         .alert("重命名文件", isPresented: Binding(
             get: { renamingFile != nil },
             set: { if !$0 { renamingFile = nil } }
@@ -2919,7 +2948,14 @@ struct TeachingMarkdownCourseView: View {
     private func openTodayClassInfo() {
         do {
             let folder = try TeachingMarkdownLabStorage.realStudentFolder(for: student)
-            previewFileURL = try TeachingMarkdownLabStorage.ensureTodayClassInfo(in: folder, studentName: student.name)
+            let todayCSV = try TeachingMarkdownLabStorage.ensureTodayClassInfo(in: folder, studentName: student.name)
+            let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+            studentInfoCSVURL = files.first {
+                let name = $0.lastPathComponent
+                return name.lowercased().hasSuffix(".csv") && name.contains("学生信息")
+            }
+            reflectionShowStudentInfo = false
+            reflectionCSVURL = todayCSV
         } catch {
             errorMessage = error.localizedDescription
         }

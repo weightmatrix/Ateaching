@@ -1140,9 +1140,14 @@ window.immersive = {
     }
     lessonInk.attach(editor.scrollDOM)
     editor.dom.addEventListener("keydown", event => {
-      if (event.key === "Escape" && lessonInk.blocksEditing()) {
-        event.preventDefault()
-        lessonInk.onEscape()
+      if (event.key === "Escape") {
+        if (lessonInk.blocksEditing()) {
+          event.preventDefault()
+          lessonInk.onEscape()
+        } else if (editor.hasFocus) {
+          event.preventDefault()
+          editor.contentDOM.blur()
+        }
       }
     }, true)
     editor.dom.addEventListener("paste", event => {
