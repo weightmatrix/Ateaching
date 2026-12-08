@@ -2019,11 +2019,39 @@ struct TeachingMarkdownCourseView: View {
     @State private var isLoadingLessonPackages = false
     @State private var isFinishing = false
     @State private var exportedPDF: URL?
-    @State private var consistencyIssues: [TeachingMarkdownLabStorage.ConsistencyIssue] = []
-    @State private var showingConsistencySheet = false
-    @State private var studentFiles: [URL] = []
+    @State private var isShowingStudentSettings = false
+    @State private var didApplyInitialMode = false
+    @State private var studentFilesRootURL: URL?
+    @State private var studentCurrentDirectoryURL: URL?
+    @State private var studentFileEntries: [ArchiveEntry] = []
     @State private var renamingFile: URL?
     @State private var renameDraft = ""
+    @State private var markdownNavigationTarget: MarkdownNavigationTarget?
+    @State private var singleListNavigationTarget: SingleListNavigationTarget?
+    @State private var autoFillNavigationTarget: AutoFillNavigationTarget?
+    @State private var checklistNavigationTarget: ChecklistNavigationTarget?
+    @State private var studentFileNodeMarkdownTarget: NodeMarkdownNavigationTarget?
+
+    private struct MarkdownNavigationTarget: Identifiable, Hashable {
+        let id: String
+    }
+
+    private struct SingleListNavigationTarget: Identifiable, Hashable {
+        let id: String
+    }
+
+    private struct AutoFillNavigationTarget: Identifiable, Hashable {
+        let id: String
+    }
+
+    private struct ChecklistNavigationTarget: Identifiable, Hashable {
+        let id: String
+        let mode: ChecklistDocumentEditorMode
+    }
+
+    private struct NodeMarkdownNavigationTarget: Identifiable, Hashable {
+        let id: String
+    }
 
     private struct CourseLessonSelection: Identifiable {
         let id = UUID()
@@ -2045,14 +2073,16 @@ struct TeachingMarkdownCourseView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 if let onClose, notebookURL == nil {
-                    Button("返回名单", systemImage: "chevron.left") { onClose() }
+                    Button {
+                        onClose()
+                    } label: {
+                        Label("返回名单", systemImage: "chevron.left")
+                    }
+                    .appGlassButtonStyle()
                 }
-                Text("\(student.name) · \(notebookURL == nil ? "上课准备" : "随堂笔记")")
+                Text("\(student.name) · \(notebookURL == nil ? (isShowingStudentSettings ? "设置学生" : "上课准备") : "随堂笔记")")
                     .font(.headline)
                 Spacer()
-                Button("一致性检查", systemImage: "checkmark.shield") {
-                    runConsistencyCheck()
-                }
                 if let notebook = notebookURL {
                     Button("随堂", systemImage: "list.bullet.rectangle") {
                         Task { await chooseLessonPackages(for: notebook) }
@@ -2086,12 +2116,32 @@ struct TeachingMarkdownCourseView: View {
                 )
                 .id(notebook)
             } else {
-                HStack(spacing: 12) {
-                    Button("开课", systemImage: "play.fill") { startClass(createClassInfo: true) }
-                        .buttonStyle(.borderedProminent)
-                    Button("刷新并编辑笔记", systemImage: "doc.text.magnifyingglass") {
-                        startClass(createClassInfo: false)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        Button {
+                            isShowingStudentSettings = false
+                            startClass(createClassInfo: true)
+                        } label: {
+                            Label("开始上课", systemImage: "play.fill")
+                        }
+                        .appGlassButtonStyle(.prominent)
+
+                        Button {
+                            isShowingStudentSettings = false
+                            startClass(createClassInfo: false)
+                        } label: {
+                            Label("编辑笔记", systemImage: "square.and.pencil")
+                        }
+                        .appGlassButtonStyle()
+
+                        Button {
+                            isShowingStudentSettings.toggle()
+                        } label: {
+                            Label("设置学生", systemImage: "slider.horizontal.3")
+                        }
+                        .appGlassButtonStyle(isShowingStudentSettings ? .prominent : .regular)
                     }
+                    .padding(.horizontal, 1)
                 }
                 .padding(.horizontal)
 
@@ -2102,62 +2152,84 @@ struct TeachingMarkdownCourseView: View {
                     .padding(.horizontal)
                 }
 
-                Divider()
-                    .padding(.horizontal)
-
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("学生文件").font(.subheadline.weight(.semibold))
-                        Spacer()
-                        Button("刷新", systemImage: "arrow.clockwise") { reloadStudentFiles() }
-                            .controlSize(.small)
-                    }
-                    .padding(.horizontal)
-
-                    if studentFiles.isEmpty {
-                        Text("暂无文件")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal)
-                    } else {
-                        List(studentFiles, id: \.self) { fileURL in
-                            let isDir = (try? fileURL.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-                            let isMarkdown = fileURL.pathExtension.lowercased() == "md"
-                            HStack {
+                if isShowingStudentSettings {
+                    TeachingStudentProfileSettingsView(student: student, onStudentRenamed: onStudentRenamed)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .padding(.horizontal)
+                } else {
+                    VStack(spacing: 0) {
+                        HStack(spacing: 10) {
+                            if canNavigateToParentDirectory {
                                 Button {
-                                    if isMarkdown {
-                                        previewFileURL = fileURL
-                                    } else {
-                                        #if os(macOS)
-                                        NSWorkspace.shared.open(fileURL)
-                                        #endif
-                                    }
+                                    navigateToParentDirectory()
                                 } label: {
-                                    Label(
-                                        fileURL.lastPathComponent,
-                                        systemImage: isDir ? "folder" : (isMarkdown ? "doc.text" : "doc")
-                                    )
-                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    Image(systemName: "chevron.left")
+                                }
+                                .appGlassButtonStyle()
+                                .help("返回上级")
+                                .accessibilityLabel("返回上级")
+                            }
+
+                            Label(studentCurrentDirectoryURL?.lastPathComponent ?? "学生文件", systemImage: "folder")
+                                .font(.headline)
+                                .lineLimit(1)
+                                .accessibilityAddTraits(.isHeader)
+
+                            Spacer()
+
+                            Button {
+                                reloadStudentFiles()
+                            } label: {
+                                Image(systemName: "arrow.clockwise")
+                            }
+                            .appGlassButtonStyle()
+                            .help("刷新")
+                            .accessibilityLabel("刷新学生文件")
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+
+                        if studentFileEntries.isEmpty {
+                            ContentUnavailableView("暂无文件", systemImage: "folder")
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else {
+                            List(studentFileEntries) { entry in
+                                Button {
+                                    openStudentFileEntry(entry)
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        ArchiveEntryLabel(entry: entry)
+                                        if entry.isDirectory {
+                                            Image(systemName: "chevron.right")
+                                                .font(.title3)
+                                                .foregroundStyle(.tertiary)
+                                                .frame(width: 24)
+                                                .accessibilityHidden(true)
+                                        }
+                                    }
+                                    .frame(minHeight: 44)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 4)
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
-
-                                Button("重命名") {
-                                    renamingFile = fileURL
-                                    renameDraft = fileURL.lastPathComponent
+                                .listRowBackground(Color.clear)
+                                .listRowSeparator(.hidden)
+                                .contextMenu {
+                                    Button("重命名") {
+                                        renamingFile = entry.url
+                                        renameDraft = entry.name
+                                    }
+                                    Button("删除", role: .destructive) {
+                                        trashStudentFile(entry.url)
+                                    }
                                 }
-                                .buttonStyle(.borderless)
-                                .controlSize(.small)
-
-                                Button("删除", role: .destructive) {
-                                    trashStudentFile(fileURL)
-                                }
-                                .buttonStyle(.borderless)
-                                .controlSize(.small)
                             }
+                            .listStyle(.plain)
+                            .scrollContentBackground(.hidden)
                         }
-                        .scrollContentBackground(.hidden)
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 }
             }
 
@@ -2171,7 +2243,15 @@ struct TeachingMarkdownCourseView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .preference(key: MainWindowSubpages.self, value: [student.name])
-        .onAppear { reloadStudentFiles() }
+        .onAppear {
+            if !didApplyInitialMode {
+                didApplyInitialMode = true
+                if initialMode == .initialize {
+                    isShowingStudentSettings = true
+                }
+            }
+            reloadStudentFiles()
+        }
         .onDisappear {
             if let notebookURL, TeachingClassSessionCenter.shared.isActive(for: notebookURL.path) {
                 TeachingClassSessionCenter.shared.end()
@@ -2225,40 +2305,20 @@ struct TeachingMarkdownCourseView: View {
                 )
             }
         }
-        .sheet(isPresented: $showingConsistencySheet) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text("一致性检查结果").font(.headline)
-                    Spacer()
-                    Button("完成") { showingConsistencySheet = false }
-                }
-                if consistencyIssues.isEmpty {
-                    ContentUnavailableView("未发现一致性问题", systemImage: "checkmark.seal")
-                } else {
-                    List(consistencyIssues) { issue in
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
-                                Text(issue.kind.rawValue)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.orange)
-                                Text(issue.title).font(.body.weight(.medium))
-                            }
-                            Text(issue.detail)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                HStack {
-                    Spacer()
-                    if !consistencyIssues.isEmpty {
-                        Button("一键修复") { fixConsistency() }
-                            .buttonStyle(.borderedProminent)
-                    }
-                }
-            }
-            .padding()
-            .frame(minWidth: 440, minHeight: 320)
+        .navigationDestination(item: $markdownNavigationTarget) { target in
+            MarkdownEditorView(fileURL: URL(fileURLWithPath: target.id))
+        }
+        .navigationDestination(item: $singleListNavigationTarget) { target in
+            SingleListDocumentEditorView(fileURL: URL(fileURLWithPath: target.id))
+        }
+        .navigationDestination(item: $autoFillNavigationTarget) { target in
+            AutoFillDocumentEditorView(fileURL: URL(fileURLWithPath: target.id))
+        }
+        .navigationDestination(item: $checklistNavigationTarget) { target in
+            ChecklistDocumentEditorView(fileURL: URL(fileURLWithPath: target.id), mode: target.mode)
+        }
+        .navigationDestination(item: $studentFileNodeMarkdownTarget) { target in
+            NodeMarkdownEditorView(fileURL: URL(fileURLWithPath: target.id))
         }
         .sheet(isPresented: Binding(
             get: { previewFileURL != nil },
@@ -2637,52 +2697,83 @@ struct TeachingMarkdownCourseView: View {
         })
     }
 
-    private func runConsistencyCheck() {
-        do {
-            let folder = try TeachingMarkdownLabStorage.realStudentFolder(for: student)
-            let plans = try TeachingMarkdownLabStorage.realLessonPlans()
-            consistencyIssues = try TeachingMarkdownLabStorage.checkConsistency(
-                in: folder,
-                studentName: student.name,
-                plans: plans
-            )
-            showingConsistencySheet = true
-        } catch {
-            errorMessage = error.localizedDescription
+    private var canNavigateToParentDirectory: Bool {
+        guard let root = studentFilesRootURL?.standardizedFileURL,
+              let current = studentCurrentDirectoryURL?.standardizedFileURL else {
+            return false
         }
+        return current.path != root.path && current.path.hasPrefix(root.path)
     }
 
-    private func fixConsistency() {
-        Task {
-            do {
-                let folder = try TeachingMarkdownLabStorage.realStudentFolder(for: student)
-                let plans = try TeachingMarkdownLabStorage.realLessonPlans()
-                let fixed = try await TeachingMarkdownFolderLock.shared.withLock(folderURL: folder) {
-                    try TeachingMarkdownLabStorage.fixConsistency(
-                        in: folder,
-                        studentName: student.name,
-                        plans: plans
-                    )
-                }
-                consistencyIssues = try TeachingMarkdownLabStorage.checkConsistency(
-                    in: folder,
-                    studentName: student.name,
-                    plans: plans
-                )
-                reloadStudentFiles()
-                updateStatus = "一致性修复完成：处理 \(fixed) 项问题。"
-            } catch {
-                errorMessage = error.localizedDescription
-            }
-        }
+    private func navigateToParentDirectory() {
+        guard canNavigateToParentDirectory, let current = studentCurrentDirectoryURL else { return }
+        let parent = current.deletingLastPathComponent().standardizedFileURL
+        studentCurrentDirectoryURL = parent
+        reloadStudentFiles()
     }
 
     private func reloadStudentFiles() {
-        if let folder = try? TeachingMarkdownLabStorage.realStudentFolder(for: student) {
-            studentFiles = (try? TeachingMarkdownLabStorage.studentFiles(in: folder)) ?? []
-        } else {
-            studentFiles = []
+        guard let folder = try? TeachingMarkdownLabStorage.realStudentFolder(for: student) else {
+            studentFilesRootURL = nil
+            studentCurrentDirectoryURL = nil
+            studentFileEntries = []
+            return
         }
+        let root = folder.standardizedFileURL
+        studentFilesRootURL = root
+        let targetDir: URL
+        if let current = studentCurrentDirectoryURL?.standardizedFileURL,
+           current.path.hasPrefix(root.path),
+           FileManager.default.fileExists(atPath: current.path) {
+            targetDir = current
+        } else {
+            targetDir = root
+            studentCurrentDirectoryURL = root
+        }
+        studentFileEntries = (try? ArchiveStorage.loadEntries(in: targetDir)) ?? []
+    }
+
+    private func openStudentFileEntry(_ entry: ArchiveEntry) {
+        if entry.isDirectory {
+            studentCurrentDirectoryURL = entry.url.standardizedFileURL
+            reloadStudentFiles()
+            return
+        }
+
+        let fileExtension = entry.url.pathExtension.lowercased()
+        let metaType = (ArchiveStorage.readMetaType(fileURL: entry.url) ?? "").lowercased()
+        let fileName = entry.url.lastPathComponent
+
+        if fileExtension == "md" {
+            markdownNavigationTarget = MarkdownNavigationTarget(id: entry.url.path)
+            return
+        }
+
+        if fileExtension == "csv", metaType == "singlelist" || fileName.contains("上课信息") {
+            singleListNavigationTarget = SingleListNavigationTarget(id: entry.url.path)
+            return
+        }
+
+        if fileExtension == "csv", metaType == "autosinglelist" {
+            autoFillNavigationTarget = AutoFillNavigationTarget(id: entry.url.path)
+            return
+        }
+
+        if fileExtension == "csv", metaType == "checklist" || metaType == "workbook" || fileName.contains("完成情况") {
+            checklistNavigationTarget = ChecklistNavigationTarget(id: entry.url.path, mode: .standard)
+            return
+        }
+
+        if (fileExtension == "csv" && (metaType == "nodemarkdown" || metaType == "nodesmarkdown" || metaType == "lessonplan"))
+            || fileExtension == "nodemarkdown"
+            || fileExtension == "nmd" {
+            studentFileNodeMarkdownTarget = NodeMarkdownNavigationTarget(id: entry.url.path)
+            return
+        }
+
+        #if os(macOS)
+        NSWorkspace.shared.open(entry.url)
+        #endif
     }
 
     private func commitRename() {
