@@ -287,6 +287,50 @@
     var diagramJobs = new Set();
     var mermaidReady = false;
     function prepareRenderedBlock(node) {
+        var listNumbers = new Map();
+        node.querySelectorAll('h1,h2,h3,h4,h5,h6,p,blockquote,li,pre,.md-preserved-numbered').forEach(function (block) {
+            var tag = block.localName;
+            if (/^h[1-6]$/.test(tag)) block.dataset.mdLayout = tag[1];
+            else if (tag === 'blockquote') block.dataset.mdLayout = '12';
+            else if (tag === 'li') {
+                var list = block.parentElement;
+                var depth = 0;
+                for (var parent = list; parent && parent !== node; parent = parent.parentElement) {
+                    if (parent.matches('ol,ul')) depth++;
+                }
+                block.dataset.mdLayout = 6 + Math.min(5, Math.max(1, depth));
+                var task = block.querySelector(':scope > input[type=checkbox], :scope > p > input[type=checkbox]');
+                var label = ['•', '◦', '▪'][Math.max(0, depth - 1) % 3];
+                if (list.localName === 'ol') {
+                    var number = block.hasAttribute('value') ? block.value : (listNumbers.get(list) ?? list.start);
+                    listNumbers.set(list, number + (list.reversed ? -1 : 1));
+                    label = String(number) + '.';
+                }
+                block.dataset.mdMarker = task ? '' : label;
+                block.style.setProperty('--md-marker-width', (task ? 0 : Math.max(3, label.length + 1) * .65) + 'em');
+                block.style.setProperty('--md-marker-indent', 'calc(var(--md-indent, 0px) + ' + (Math.max(0, depth - 1) * 2) + 'ch)');
+            } else if (!block.closest('li,blockquote')) block.dataset.mdLayout = '7';
+        });
+        var usesLocalImages = ensureRoot().dataset.localImages === 'true';
+        var imageSource = function (path) {
+            return path && !/^[a-z][a-z0-9+.-]*:/i.test(path)
+                ? 'ateaching-md-image://relative/?path=' + encodeURIComponent(path) : path;
+        };
+        node.querySelectorAll('img').forEach(function (img) {
+            var suffix = img.nextSibling;
+            var width = suffix?.nodeType === Node.TEXT_NODE && /^\{width=(\d+)\}/.exec(suffix.data);
+            if (width) {
+                img.width = Math.min(2400, Math.max(1, Number(width[1])));
+                suffix.deleteData(0, width[0].length);
+            }
+            if (!usesLocalImages) return;
+            var source = img.getAttribute('src');
+            var candidates = img.getAttribute('srcset');
+            if (source) img.setAttribute('src', imageSource(source));
+            if (candidates) img.setAttribute('srcset', candidates.split(',').map(function (candidate) {
+                return candidate.trim().replace(/^\S+/, imageSource);
+            }).join(', '));
+        });
         node.querySelectorAll('table').forEach(function (table) {
             if (table.parentElement.classList.contains('md-table-scroll')) return;
             var wrapper = document.createElement('div');

@@ -8,6 +8,7 @@ import katex from "katex"
 import "katex/dist/katex.min.css"
 import "katex/contrib/mhchem"
 import "../../ATeaching/MarkdownAssets/markdown-content.js"
+import "../../ATeaching/MarkdownAssets/markdown-shared.css"
 import "./editor.css"
 import {installScrollThumb} from "./scroll-thumb.js"
 
@@ -947,9 +948,10 @@ window.immersive = {
     }
     sendScroll()
   },
-  style(properties, dark, lineNumbers = true) {
+  style(properties, dark, lineNumbers = true, headingBands = false) {
     document.documentElement.classList.toggle("hide-line-numbers", !lineNumbers)
     document.documentElement.classList.toggle("dark", dark)
+    document.documentElement.classList.toggle("lesson-heading-bands", headingBands)
     const nextGeometry = JSON.stringify(Object.entries(properties).filter(([key]) =>
       key.startsWith("--layout-") || key.endsWith("-size") || key.endsWith("-font")))
     const anchor = editor && geometry !== nextGeometry ? editor.scrollSnapshot() : null

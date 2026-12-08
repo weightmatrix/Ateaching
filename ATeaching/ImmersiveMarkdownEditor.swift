@@ -122,7 +122,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
         func makeWebView() -> WKWebView {
             let configuration = WKWebViewConfiguration()
             configuration.websiteDataStore = .nonPersistent()
-            configuration.setURLSchemeHandler(ImmersiveMarkdownImageLoader(documentURL: parent.documentURL),
+            configuration.setURLSchemeHandler(MarkdownLocalImageLoader(documentURL: parent.documentURL),
                                               forURLScheme: "ateaching-md-image")
             configuration.userContentController.add(self, name: "immersive")
             #if os(macOS)
@@ -194,19 +194,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 lastQuickInputSettings = parent.quickInputSettings
             }
             if parent.style != lastStyle || parent.dark != lastDark {
-                var properties = [String: String]()
-                var indent = 0.0
-                for (index, layout) in parent.style.immersiveLayouts.enumerated() {
-                    indent += layout.indentStep
-                    let level = index + 1
-                    properties["--layout-\(level)-before"] = "\(layout.before)px"
-                    properties["--layout-\(level)-after"] = "\(layout.after)px"
-                    properties["--layout-\(level)-height"] = "\(layout.lineHeight)"
-                    properties["--layout-\(level)-indent"] = "\(indent)px"
-                }
-                let marker = MarkdownColorRecord(color: parent.style.listMarkerColor, semanticColor: nil)
-                let rgb = [marker.red, marker.green, marker.blue].map { Int((min(1, max(0, $0)) * 255).rounded()) }
-                properties["--list-marker-color"] = "rgb(\(rgb[0]), \(rgb[1]), \(rgb[2]))"
+                var properties = parent.style.webLayoutProperties
                 setStyle(parent.style.body, for: "body", properties: &properties)
                 for (index, role) in MarkdownStyleRole.bodyLevels.enumerated().dropFirst() {
                     setStyle(parent.style.style(for: role), for: "body\(index + 1)", properties: &properties)
@@ -215,9 +203,10 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 for level in 1...6 {
                     setStyle(parent.style.headingStyle(level: level), for: "h\(level)", properties: &properties)
                 }
-                send("window.immersive.style(properties, dark, lineNumbers)", [
+                send("window.immersive.style(properties, dark, lineNumbers, headingBands)", [
                     "properties": properties, "dark": parent.dark,
-                    "lineNumbers": parent.style.immersiveShowsLineNumbers
+                    "lineNumbers": parent.style.immersiveShowsLineNumbers,
+                    "headingBands": parent.style.showsLessonHeadingBands
                 ])
                 lastStyle = parent.style
                 lastDark = parent.dark
@@ -243,10 +232,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
         }
 
         private func setStyle(_ role: MarkdownRoleStyle, for name: String, properties: inout [String: String]) {
-            let font = role.fontName.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"",
-                                                                                                      with: "\\\"")
-            properties["--\(name)-font"] = role.fontName == appleSystemMonospacedFontName
-                ? "ui-monospace, monospace" : "\"\(font)\", monospace"
+            properties["--\(name)-font"] = markdownWebCSSFontFamily(role.fontName)
             properties["--\(name)-size"] = "\(role.fontSize)px"
             guard role.semanticColor != .adaptiveBlackWhite,
                   let components = role.renderedColor.cgColor?.components else { return }
@@ -475,15 +461,24 @@ private final class ImmersiveMenuAction: NSObject {
 }
 #endif
 
-private final class ImmersiveMarkdownImageLoader: NSObject, WKURLSchemeHandler {
+final class MarkdownLocalImageLoader: NSObject, WKURLSchemeHandler {
     private let directory: URL
     private var requests: [ObjectIdentifier: Task<Void, Never>] = [:]
 
     private let sharedImages: URL?
+    private let labRoot: URL?
 
-    init(documentURL: URL) {
-        self.directory = documentURL.deletingLastPathComponent()
-        sharedImages = (try? ArchiveStorage.ensureWorkspace())?
+    convenience init(documentURL: URL) {
+        self.init(directory: documentURL.deletingLastPathComponent())
+    }
+
+    init(directory: URL) {
+        self.directory = directory
+        let lab = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("李知本·授课/Markdown试验", isDirectory: true).standardizedFileURL
+        let isLab = lab.map { directory.standardizedFileURL.path.hasPrefix($0.path + "/") } ?? false
+        labRoot = isLab ? lab : nil
+        sharedImages = (isLab ? nil : try? ArchiveStorage.ensureWorkspace())?
             .appendingPathComponent(ArchiveStorage.systemFolderName, isDirectory: true)
             .appendingPathComponent("Markdown图片", isDirectory: true)
     }
@@ -497,10 +492,14 @@ private final class ImmersiveMarkdownImageLoader: NSObject, WKURLSchemeHandler {
         }
         let directory = self.directory
         let sharedImages = self.sharedImages
+        let labRoot = self.labRoot
         let key = ObjectIdentifier(urlSchemeTask as AnyObject)
         requests[key] = Task { @MainActor [weak self] in
             let payload = await Task.detached(priority: .utility) {
-                Self.readImage(path: path.removingPercentEncoding ?? path, directory: directory, sharedImages: sharedImages)
+                Self.readImage(
+                    path: path.removingPercentEncoding ?? path, directory: directory,
+                    allowedRoots: [sharedImages, labRoot].compactMap { $0 }
+                )
             }.value
             guard !Task.isCancelled, let self, self.requests.removeValue(forKey: key) != nil else { return }
             guard let (data, type) = payload else {
@@ -518,17 +517,21 @@ private final class ImmersiveMarkdownImageLoader: NSObject, WKURLSchemeHandler {
         requests.removeValue(forKey: ObjectIdentifier(urlSchemeTask as AnyObject))?.cancel()
     }
 
-    nonisolated private static func readImage(path: String, directory: URL, sharedImages: URL?) -> (Data, String)? {
+    nonisolated private static func readImage(path: String, directory: URL, allowedRoots: [URL]) -> (Data, String)? {
         let root = directory.resolvingSymlinksInPath().standardizedFileURL
-        let url = root.appendingPathComponent(path).resolvingSymlinksInPath().standardizedFileURL
-        let workspaceImages = sharedImages?.resolvingSymlinksInPath().standardizedFileURL
+        let candidate = NSString(string: path).isAbsolutePath
+            ? URL(fileURLWithPath: path) : root.appendingPathComponent(path)
+        let url = candidate.resolvingSymlinksInPath().standardizedFileURL
+        guard ([root] + allowedRoots).contains(where: {
+            url.pathComponents.starts(with: $0.resolvingSymlinksInPath().standardizedFileURL.pathComponents)
+        }) else { return nil }
+        let didAccess = directory.startAccessingSecurityScopedResource()
+        defer { if didAccess { directory.stopAccessingSecurityScopedResource() } }
         let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-        guard url.pathComponents.starts(with: root.pathComponents) ||
-                workspaceImages.map({ url.pathComponents.starts(with: $0.pathComponents) }) == true,
-              values?.isRegularFile == true, let size = values?.fileSize, size <= 32 * 1024 * 1024,
+        guard values?.isRegularFile == true, let size = values?.fileSize, size <= 32 * 1024 * 1024,
               let type = UTType(filenameExtension: url.pathExtension), type.conforms(to: .image),
               type != .svg, let mime = type.preferredMIMEType,
-              let data = try? Data(contentsOf: url) else { return nil }
+              let data = try? Data(contentsOf: url), data.count <= 32 * 1024 * 1024 else { return nil }
         return (data, mime)
     }
 }

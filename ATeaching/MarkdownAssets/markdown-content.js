@@ -166,6 +166,7 @@
     }
 
     function renderToken(element, token, katex) {
+        element.classList.add("formula");
         katex.render(token.latex, element, {
             displayMode: token.display, trust: false, strict: "ignore",
             throwOnError: false, maxExpand: 300, maxSize: 20

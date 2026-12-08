@@ -1,0 +1,97 @@
+:root {
+  --paper: #fff; --ink: #222; --muted: #697078; --line: #d5d9df; --shade: #eef1f5;
+  --md-box-radius: 8px; --md-box-inset: 8px;
+  --md-cell-padding: .2em min(.6em, 1%);
+  --md-table-row-background: color-mix(in srgb, var(--paper), var(--shade) 35%);
+}
+:root.dark {
+  --paper: #1e1e1e; --ink: #eee; --muted: #a6aeb7; --line: #51565c; --shade: #30343a;
+}
+:is(.cm-editor, #md-root) :is(.md-highlight, mark) {
+  background: #F0C847; border-radius: 8px; padding: 0 .2em; color: inherit;
+}
+:is(.cm-editor, #md-root) :is(.md-code, code) {
+  font-family: monospace; background: var(--shade); border-radius: 4px;
+}
+:is(.cm-editor, #md-root) :is(.formula, .math-inline, .math-display) {
+  display: inline-block; padding-inline: .15em; text-indent: 0;
+}
+:is(.cm-editor, #md-root) .katex-display { margin: .25em 0; }
+:is(.cm-editor .md-image, .cm-editor .md-html-preview img, #md-root img) {
+  max-width: 100%; max-height: 32rem; height: auto; vertical-align: middle;
+}
+
+#md-root {
+  --heading-weight: 650;
+  padding: 12px 12px 3rem;
+  line-height: var(--layout-7-height, 1.62);
+  overflow-wrap: anywhere;
+}
+#md-root [data-md-layout] {
+  margin-block: 0;
+  padding-block: var(--md-before, 0px) var(--md-after, 0px);
+  line-height: var(--md-height, var(--layout-7-height, 1.62));
+}
+#md-root :is(h1,h2,h3,h4,h5,h6,p,.md-preserved-numbered) {
+  margin-block: 0;
+  margin-inline-start: var(--md-indent, 0px);
+}
+#md-root :is(h1,h2,h3,h4,h5,h6,th) { font-weight: var(--heading-weight); }
+.lesson-heading-bands :is(#md-root :is(h1,h2,h3), .cm-editor :is(.md-h1,.md-h2,.md-h3)) {
+  background: color-mix(in srgb, currentColor 16%, transparent);
+  border-radius: 5px;
+}
+#md-root blockquote {
+  margin: 0 0 0 var(--md-indent, 0px);
+  border-inline-start: 2px solid var(--list-marker-color, #d9474b);
+  padding-inline-start: 13px;
+}
+#md-root blockquote p { margin: 0; padding: 0; line-height: inherit; }
+#md-root :is(ul,ol) { margin: 0; padding-inline-start: 0; }
+#md-root li {
+  display: block;
+  position: relative;
+  padding-inline-start: calc(var(--md-marker-indent, 0px) + var(--md-marker-width, 1.95em));
+  tab-size: 4;
+}
+#md-root li::before {
+  content: attr(data-md-marker);
+  position: absolute;
+  inset-inline-start: var(--md-marker-indent, 0px);
+  color: var(--list-marker-color, #d9474b);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+#md-root ol > li::before { font-weight: 600; }
+#md-root li > :is(p,ul,ol) { margin: 0; padding-block: 0; }
+#md-root li > :is(ul,ol) { margin-inline-start: calc(-1 * var(--md-marker-width, 1.95em) - var(--md-marker-indent, 0px)); }
+#md-root .md-preserved-marker { color: var(--list-marker-color, #d9474b); }
+
+#md-root .md-table-scroll {
+  margin-inline: var(--md-box-inset);
+  border-radius: var(--md-box-radius);
+  overflow: hidden;
+}
+#md-root table { width: 100%; table-layout: fixed; border-spacing: 0; }
+#md-root td, #md-root th {
+  padding: var(--md-cell-padding);
+  vertical-align: top;
+  overflow-wrap: anywhere;
+  border-block-end: 1px solid var(--line);
+}
+#md-root :is(td,th):not(:last-child) { border-inline-end: 1px solid var(--line); }
+#md-root th { background: var(--shade); }
+#md-root td { background: var(--md-table-row-background); }
+#md-root table img, #md-root table .formula { max-inline-size: 100%; }
+#md-root table .formula { overflow-x: auto; vertical-align: middle; }
+#md-root pre {
+  margin: 0 var(--md-box-inset);
+  margin-inline-start: calc(var(--md-box-inset) + var(--md-indent, 0px));
+  padding-inline: 12px;
+  border-radius: var(--md-box-radius);
+  overflow-x: auto;
+  background: var(--shade);
+}
+#md-root th { text-align: left; }
+#md-root :is(td,th)[align="center"] { text-align: center; }
+#md-root :is(td,th)[align="right"] { text-align: right; }

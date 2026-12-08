@@ -79,6 +79,7 @@ import WebKit
                 try await checkActiveListAlignment()
                 try await checkListFormulaAlignment()
                 try await checkHighlightStyle()
+                try await checkLessonHeadingBands()
                 try await checkEmptyListCaret()
                 try await checkHierarchyTabAndMarkerColor()
                 try await checkHTMLAndQuickInput()
@@ -250,6 +251,23 @@ import WebKit
             exit(16)
         }
         print("PASS: both highlight syntaxes match the Web highlight style")
+    }
+
+    private func checkLessonHeadingBands() async throws {
+        let result = try await view.callAsyncJavaScript("""
+        window.immersive.open('# 一级\\n\\n## 二级\\n\\n### 三级\\n\\n#### 四级', 13, 0);
+        const headings = [...document.querySelectorAll('.md-heading')];
+        const clear = 'rgba(0, 0, 0, 0)';
+        window.immersive.style({}, false, true, false);
+        const ordinary = headings.every(line => getComputedStyle(line).backgroundColor === clear);
+        window.immersive.style({}, false, true, true);
+        return [ordinary, ...headings.map(line => getComputedStyle(line).backgroundColor !== clear)];
+        """, contentWorld: .page)
+        guard (result as? [Bool]) == [true, true, true, true, false] else {
+            print("Lesson heading bands:", result ?? "nil")
+            exit(17)
+        }
+        print("PASS: heading bands apply to H1–H3 only when classroom style is enabled")
     }
 
     private func checkListFormulaAlignment() async throws {

@@ -175,8 +175,17 @@ nonisolated enum NormalMarkdownSyntax {
                 }
             }
             if let r = range(node) {
-                if node is Link || node is Image {
-                    resolvedLinks.append((r, node.format()))
+                if (node is Link || node is Image), NSMaxRange(r) <= nsSource.length {
+                    let raw = nsSource.substring(with: r)
+                    // Keep inline destinations verbatim, including angle brackets around file names with spaces.
+                    if !raw.contains("](") {
+                        if var image = node as? Image {
+                            image.source = image.source?.replacingOccurrences(of: " ", with: "%20")
+                            resolvedLinks.append((r, image.format()))
+                        } else {
+                            resolvedLinks.append((r, node.format()))
+                        }
+                    }
                 }
                 if node is CodeBlock { result.literalRanges.append(r); return }
                 // HTML keeps the app's existing image-width/inline-tag extensions.

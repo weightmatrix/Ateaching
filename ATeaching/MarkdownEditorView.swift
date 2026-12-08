@@ -430,6 +430,25 @@ struct MarkdownDocumentStyle: Hashable {
     }
 }
 
+extension MarkdownDocumentStyle {
+    var webLayoutProperties: [String: String] {
+        var properties: [String: String] = [:]
+        var indent = 0.0
+        for (index, layout) in immersiveLayouts.enumerated() {
+            indent += layout.indentStep
+            let key = "--layout-\(index + 1)-"
+            properties[key + "before"] = "\(layout.before)px"
+            properties[key + "after"] = "\(layout.after)px"
+            properties[key + "height"] = "\(layout.lineHeight)"
+            properties[key + "indent"] = "\(indent)px"
+        }
+        let marker = MarkdownColorRecord(color: listMarkerColor, semanticColor: nil)
+        let rgb = [marker.red, marker.green, marker.blue].map { Int((min(1, max(0, $0)) * 255).rounded()) }
+        properties["--list-marker-color"] = "rgb(\(rgb[0]), \(rgb[1]), \(rgb[2]))"
+        return properties
+    }
+}
+
 // MARK: - 源码模式样式 - v2 - 统一源码模式标题为紫色等宽并与正文同字号
 extension MarkdownDocumentStyle {
     static var sourceStandard: MarkdownDocumentStyle {
@@ -1057,7 +1076,8 @@ struct MarkdownEditorView: View {
                     MarkdownWebRenderModeView(
                         markdownText: markdownText,
                         preferredScheme: preferredScheme,
-                        documentStyle: documentStyle
+                        documentStyle: documentStyle,
+                        workingDirectoryURL: fileURL.deletingLastPathComponent()
                     )
                 }
 
@@ -3113,7 +3133,8 @@ struct MarkdownDualRenderModeView: View {
             MarkdownWebRenderModeView(
                 markdownText: markdownSource.text,
                 preferredScheme: preferredScheme,
-                documentStyle: documentStyle
+                documentStyle: documentStyle,
+                workingDirectoryURL: workingDirectoryURL
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -3197,6 +3218,7 @@ struct MarkdownWebRenderModeView: View {
     let markdownText: String
     let preferredScheme: ColorScheme?
     let documentStyle: MarkdownDocumentStyle
+    let workingDirectoryURL: URL?
     #if os(macOS)
     @Environment(\.markdownViewportBridge) private var viewportBridge
     #endif
@@ -3204,11 +3226,13 @@ struct MarkdownWebRenderModeView: View {
     init(
         markdownText: String,
         preferredScheme: ColorScheme?,
-        documentStyle: MarkdownDocumentStyle
+        documentStyle: MarkdownDocumentStyle,
+        workingDirectoryURL: URL?
     ) {
         self.markdownText = markdownText
         self.preferredScheme = preferredScheme
         self.documentStyle = documentStyle
+        self.workingDirectoryURL = workingDirectoryURL
     }
 
     var body: some View {
@@ -3217,6 +3241,7 @@ struct MarkdownWebRenderModeView: View {
             markdownText: markdownText,
             preferredScheme: preferredScheme ?? colorScheme,
             documentStyle: documentStyle,
+            workingDirectoryURL: workingDirectoryURL,
             scrollSyncBridge: viewportBridge
         )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -3226,6 +3251,7 @@ struct MarkdownWebRenderModeView: View {
             markdownText: markdownText,
             preferredScheme: preferredScheme ?? colorScheme,
             documentStyle: documentStyle,
+            workingDirectoryURL: workingDirectoryURL,
             scrollSyncBridge: nil
         )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -4344,6 +4370,7 @@ struct MarkdownWebView {
     let markdownText: String
     let preferredScheme: ColorScheme?
     let documentStyle: MarkdownDocumentStyle
+    let workingDirectoryURL: URL?
     let scrollSyncBridge: MarkdownDualScrollSyncBridge?
 }
 
@@ -4354,7 +4381,7 @@ extension MarkdownWebView: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> WKWebView {
-        let webView = context.coordinator.makeWebView()
+        let webView = context.coordinator.makeWebView(workingDirectoryURL: workingDirectoryURL)
         webView.setValue(false, forKey: "drawsBackground")
         context.coordinator.update(
             webView: webView,
@@ -4389,7 +4416,7 @@ extension MarkdownWebView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> WKWebView {
-        let webView = context.coordinator.makeWebView()
+        let webView = context.coordinator.makeWebView(workingDirectoryURL: workingDirectoryURL)
         webView.isOpaque = false
         webView.backgroundColor = .clear
         webView.scrollView.backgroundColor = .clear
@@ -4450,8 +4477,15 @@ final class MarkdownWebRenderCoordinator: NSObject {
     }
     #endif
 
-    func makeWebView() -> WKWebView {
+    private var usesLocalImages = false
+    func makeWebView(workingDirectoryURL: URL?) -> WKWebView {
         let configuration = WKWebViewConfiguration()
+        if let workingDirectoryURL {
+            configuration.setURLSchemeHandler(
+                MarkdownLocalImageLoader(directory: workingDirectoryURL), forURLScheme: "ateaching-md-image"
+            )
+            usesLocalImages = true
+        }
         #if os(macOS)
         configuration.userContentController.add(self, name: "markdownScrollSync")
         configuration.userContentController.add(self, name: "markdownScrollTrace")
@@ -4503,7 +4537,7 @@ final class MarkdownWebRenderCoordinator: NSObject {
             lastSource = ""
             webView.navigationDelegate = self
             webView.loadHTMLString(
-                markdownWebBootstrapHTML(style: style, preferredScheme: preferredScheme),
+                markdownWebBootstrapHTML(style: style, preferredScheme: preferredScheme, usesLocalImages: usesLocalImages),
                 baseURL: Bundle.main.resourceURL
             )
             MarkdownEditorPerformanceProbe.end(
@@ -4635,105 +4669,51 @@ extension MarkdownWebRenderCoordinator: WKScriptMessageHandler {
 #endif
 
 // MARK: - Web壳页面生成 - v4 - 生成固定HTML壳并补充高亮样式规范
-func markdownWebBootstrapHTML(style: MarkdownDocumentStyle, preferredScheme: ColorScheme?) -> String {
-    let background = preferredScheme == .dark ? "#121212" : "#FFFFFF"
-    let foreground = markdownWebRoleColor(style.body, preferredScheme: preferredScheme)
-    let commentColor = markdownWebRoleColor(style.comment, preferredScheme: preferredScheme)
-    let h1Color = markdownWebRoleColor(style.h1, preferredScheme: preferredScheme)
-    let h2Color = markdownWebRoleColor(style.h2, preferredScheme: preferredScheme)
-    let h3Color = markdownWebRoleColor(style.h3, preferredScheme: preferredScheme)
-    let h4Color = markdownWebRoleColor(style.h4, preferredScheme: preferredScheme)
-    let h5Color = markdownWebRoleColor(style.h5, preferredScheme: preferredScheme)
-    let h6Color = markdownWebRoleColor(style.h6, preferredScheme: preferredScheme)
-    let codeBackground = preferredScheme == .dark ? "#232323" : "#F4F4F4"
-    let codeColor = preferredScheme == .dark ? "#F3F3F3" : "#222222"
-    let headingIndent: (Int) -> Double = { level in
-        style.progressivelyIndentHeadings ? Double(max(0, level - 1)) * style.progressiveIndentStep : 0
-    }
-
+func markdownWebBootstrapHTML(
+    style: MarkdownDocumentStyle, preferredScheme: ColorScheme?, usesLocalImages: Bool = false
+) -> String {
+    let classes = [
+        preferredScheme == .dark ? "dark" : "",
+        style.showsLessonHeadingBands ? "lesson-heading-bands" : ""
+    ].joined(separator: " ")
+    let properties = style.webLayoutProperties.sorted { $0.key < $1.key }
+        .map { "\($0.key):\($0.value)" }.joined(separator: ";")
+    let layouts = MarkdownStyleRole.layoutRoles.enumerated().map { index, role -> String in
+        let level = index + 1
+        let typography = style.style(for: role)
+        let font = markdownWebCSSFontFamily(typography.fontName)
+        let color = markdownWebRoleColor(typography, preferredScheme: preferredScheme)
+        return """
+        #md-root [data-md-layout="\(level)"] {
+          --md-before: var(--layout-\(level)-before, 0px);
+          --md-after: var(--layout-\(level)-after, 0px);
+          --md-height: var(--layout-\(level)-height, 1.62);
+          --md-indent: var(--layout-\(level)-indent, 0px);
+          font-family: \(font); font-size: \(typography.fontSize)px; color: \(color);
+        }
+        """
+    }.joined(separator: "\n")
+    let sharedCSS = markdownWebAssetURL(fileName: "markdown-shared.css")
+        .flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
     return """
     <!doctype html>
-    <html>
+    <html class="\(classes)">
     <head>
       <meta charset="utf-8" />
       <meta name="viewport" content="width=device-width, initial-scale=1.0" />
       <style>
-      :root { color-scheme: \(preferredScheme == .dark ? "dark" : "light"); }
-      body { margin: 0; padding: 0; background: \(background); }
+      \(sharedCSS)
+      :root { \(properties); color-scheme: \(preferredScheme == .dark ? "dark" : "light"); }
+      body { margin: 0; padding: 0; background: var(--paper); }
       #md-root {
-        padding: 18px;
-        line-height: 1.65;
-        word-break: break-word;
-        white-space: normal;
         font-family: \(markdownWebCSSFontFamily(style.body.fontName));
         font-size: \(style.body.fontSize)px;
-        color: \(foreground);
+        color: \(markdownWebRoleColor(style.body, preferredScheme: preferredScheme));
       }
-      #md-root h1 { font-family: \(markdownWebCSSFontFamily(style.h1.fontName)); font-size: \(style.h1.fontSize)px; color: \(h1Color); margin-left: \(headingIndent(1))px; }
-      #md-root h2 { font-family: \(markdownWebCSSFontFamily(style.h2.fontName)); font-size: \(style.h2.fontSize)px; color: \(h2Color); margin-left: \(headingIndent(2))px; }
-      #md-root h3 { font-family: \(markdownWebCSSFontFamily(style.h3.fontName)); font-size: \(style.h3.fontSize)px; color: \(h3Color); margin-left: \(headingIndent(3))px; }
-      #md-root h4 { font-family: \(markdownWebCSSFontFamily(style.h4.fontName)); font-size: \(style.h4.fontSize)px; color: \(h4Color); margin-left: \(headingIndent(4))px; }
-      #md-root h5 { font-family: \(markdownWebCSSFontFamily(style.h5.fontName)); font-size: \(style.h5.fontSize)px; color: \(h5Color); margin-left: \(headingIndent(5))px; }
-      #md-root h6 { font-family: \(markdownWebCSSFontFamily(style.h6.fontName)); font-size: \(style.h6.fontSize)px; color: \(h6Color); margin-left: \(headingIndent(6))px; }
-      \(style.showsLessonHeadingBands ? "#md-root :is(h1,h2,h3) { background: color-mix(in srgb, currentColor 16%, transparent); border-radius: 5px; padding: 4px 9px; }" : "")
-      #md-root blockquote {
-        margin: 8px 0;
-        padding-left: 10px;
-        border-left: 3px solid rgba(128,128,128,0.45);
-        font-family: \(markdownWebCSSFontFamily(style.comment.fontName));
-        font-size: \(style.comment.fontSize)px;
-        color: \(commentColor);
-      }
-      #md-root .md-table-scroll { overflow-x: auto; margin: 0.75em 0; }
-      #md-root table { border-collapse: collapse; width: max-content; min-width: 100%; }
-      #md-root th, #md-root td { border: 1px solid rgba(128,128,128,0.48); padding: 0.35em 0.65em; vertical-align: top; }
-      #md-root th, #md-root tbody tr:nth-child(even) { background: rgba(128,128,128,0.10); }
+      \(layouts)
       #md-root input[type=checkbox] { margin-inline-end: 0.4em; }
       #md-root .md-mermaid { overflow-x: auto; }
       #md-root .md-mermaid svg { display: block; max-width: 100%; height: auto; }
-      #md-root pre {
-        padding: 10px;
-        border-radius: 8px;
-        overflow-x: auto;
-        background: \(codeBackground);
-      }
-      #md-root code {
-        padding: 2px 4px;
-        border-radius: 4px;
-        background: \(codeBackground);
-        color: \(codeColor);
-      }
-      #md-root .math-inline,
-      #md-root .math-display {
-        font-size: 1em;
-      }
-      #md-root img { max-width: 100%; height: auto; }
-      #md-root > section > p,
-      #md-root > section > ul,
-      #md-root > section > ol,
-      #md-root > section > pre,
-      #md-root > section > table,
-      #md-root > section > blockquote,
-      #md-root .md-preserved-numbered { margin-left: \(headingIndent(7))px; }
-      #md-root .md-preserved-numbered {
-        margin: 0.25em 0;
-        white-space: normal;
-      }
-      #md-root .md-preserved-marker {
-        display: inline-block;
-        min-width: 2.2em;
-        color: inherit;
-      }
-      #md-root mark {
-        background: #F0C847;
-        border-radius: 8px;
-        padding: 0 0.2em;
-        color: inherit;
-      }
-      #md-root strong,
-      #md-root b {
-        font-weight: 700;
-      }
       </style>
       \(markdownWebInlineKaTeXStyleTag())
       \(markdownWebInlineScriptTag(fileName: "katex.min.js"))
@@ -4743,26 +4723,19 @@ func markdownWebBootstrapHTML(style: MarkdownDocumentStyle, preferredScheme: Col
       \(markdownWebInlineScriptTag(fileName: "markdown-content.js"))
       \(markdownWebInlineScriptTag(fileName: "markdown-renderer.js"))
     </head>
-    <body><div id="md-root"></div></body>
+    <body><div id="md-root" data-local-images="\(usesLocalImages)"></div></body>
     </html>
     """
 }
 
 // MARK: - Web样式签名 - v1 - 生成样式配置签名用于判断是否需要重建壳页面
 func markdownWebStyleSignature(_ style: MarkdownDocumentStyle) -> String {
-    [
-        "progressivelyIndentHeadings=\(style.progressivelyIndentHeadings)",
-        "lessonHeadingBands=\(style.showsLessonHeadingBands)",
-        "progressiveIndentStep=\(style.progressiveIndentStep)",
-        style.h1.fontName, "\(style.h1.fontSize)", markdownWebRoleColorSignature(style.h1),
-        style.h2.fontName, "\(style.h2.fontSize)", markdownWebRoleColorSignature(style.h2),
-        style.h3.fontName, "\(style.h3.fontSize)", markdownWebRoleColorSignature(style.h3),
-        style.h4.fontName, "\(style.h4.fontSize)", markdownWebRoleColorSignature(style.h4),
-        style.h5.fontName, "\(style.h5.fontSize)", markdownWebRoleColorSignature(style.h5),
-        style.h6.fontName, "\(style.h6.fontSize)", markdownWebRoleColorSignature(style.h6),
-        style.body.fontName, "\(style.body.fontSize)", markdownWebRoleColorSignature(style.body),
-        style.comment.fontName, "\(style.comment.fontSize)", markdownWebRoleColorSignature(style.comment)
-    ].joined(separator: "|")
+    let layout = style.webLayoutProperties.sorted { $0.key < $1.key }.map { $0.key + "=" + $0.value }
+    let roles = MarkdownStyleRole.layoutRoles.flatMap { role in
+        let typography = style.style(for: role)
+        return [typography.fontName, String(typography.fontSize), markdownWebRoleColorSignature(typography)]
+    }
+    return ([String(style.showsLessonHeadingBands)] + layout + roles).joined(separator: "|")
 }
 
 // MARK: - Web块渲染器 - v2 - 基于块级缓存与邻接重算生成Markdown块列表
@@ -4907,13 +4880,15 @@ nonisolated func markdownWebInlineKaTeXStyleTag() -> String {
 
 func markdownWebCSSFontFamily(_ fontName: String) -> String {
     if fontName == appleSystemMonospacedFontName {
-        return "\"SF Mono\", Menlo, Monaco, \"Courier New\", monospace"
+        return "ui-monospace, monospace"
     }
 
     let escaped = fontName
         .replacingOccurrences(of: "\\", with: "\\\\")
         .replacingOccurrences(of: "\"", with: "\\\"")
-    return "\"\(escaped)\", -apple-system, \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", sans-serif"
+        .replacingOccurrences(of: "<", with: "\\3c ")
+        .replacingOccurrences(of: "\n", with: "\\a ")
+    return "\"\(escaped)\", monospace"
 }
 
 func markdownWebColorHex(_ color: Color) -> String {
