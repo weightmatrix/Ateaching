@@ -1035,6 +1035,8 @@ struct MarkdownEditorView: View {
     #if os(iOS)
     @State private var documentStyleRefreshToken = 0
     #endif
+    @State private var protectedH3ToastMessage: String?
+    @State private var protectedH3ToastTask: Task<Void, Never>?
     @State private var searchGeneration = 0
     @State private var syntaxHeadings: [MarkdownHeading] = []
     @StateObject private var textKit2CommitBridge: MarkdownTextKit2CommitBridge
@@ -1078,14 +1080,38 @@ struct MarkdownEditorView: View {
             quickInputSettings: quickInputSettings, style: documentStyle,
             activeSearchRange: activeSearchRange, commitBridge: textKit2CommitBridge,
             documentURL: fileURL, initialLine: viewportBridge.sourceLine ?? 0,
+            protectedH3Lines: isLessonLab ? (lessonDocument?.protectedH3EditorLines(in: markdownSource.text) ?? []) : [],
+            onProtectedH3TabBlocked: showProtectedH3TabBlockedToast,
             onScroll: { viewportBridge.publish(source: .web, sourceLine: $0, epoch: epoch) }
         )
+        .overlay(alignment: .top) {
+            if let message = protectedH3ToastMessage {
+                Text(message)
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(.regularMaterial, in: Capsule())
+                    .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+                    .padding(.top, 12)
+                    .onTapGesture {
+                        protectedH3ToastTask?.cancel()
+                        withAnimation(.easeIn(duration: 0.15)) {
+                            protectedH3ToastMessage = nil
+                        }
+                    }
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
         #else
         return ImmersiveMarkdownEditor(
             source: $markdownSource, targetOffset: $targetUTF16Offset,
             quickInputSettings: quickInputSettings, style: documentStyle,
             activeSearchRange: activeSearchRange, commitBridge: textKit2CommitBridge,
-            documentURL: fileURL, initialLine: 0, onScroll: { _ in }
+            documentURL: fileURL, initialLine: 0,
+            protectedH3Lines: isLessonLab ? (lessonDocument?.protectedH3EditorLines(in: markdownSource.text) ?? []) : [],
+            onProtectedH3TabBlocked: showProtectedH3TabBlockedToast,
+            onScroll: { _ in }
         )
         #endif
     }
@@ -1587,6 +1613,22 @@ struct MarkdownEditorView: View {
             return .dual
         }
         return mode
+    }
+
+    private func showProtectedH3TabBlockedToast() {
+        protectedH3ToastTask?.cancel()
+        withAnimation(.easeOut(duration: 0.18)) {
+            protectedH3ToastMessage = "选区包含受保护的 H3 题目节点，无法批量调整层级"
+        }
+        protectedH3ToastTask = Task {
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                withAnimation(.easeIn(duration: 0.2)) {
+                    protectedH3ToastMessage = nil
+                }
+            }
+        }
     }
 
     private var documentStyle: MarkdownDocumentStyle {

@@ -28,13 +28,42 @@ function changeHierarchy(text, shift) {
   return {old: indent.length, prefix: shift ? "###### " : indent + "- "}
 }
 
-export function hierarchyTab(shift) {
+export function hierarchyTab(shift, options = {}) {
   return view => {
     if (view.composing || view.state.readOnly) return false
     const {state} = view
     const {from, to, empty} = state.selection.main
     const first = state.doc.lineAt(from)
     const last = state.doc.lineAt(Math.max(from, to - 1))
+    const isProtected = options.isProtectedH3Line
+    if (isProtected) {
+      if (empty && isProtected(first.number)) {
+        if (shift) {
+          const insert = "## \n"
+          view.dispatch({
+            changes: {from: first.from, to: first.from, insert},
+            selection: {anchor: first.from + 3},
+            userEvent: "input.hierarchy", scrollIntoView: true
+          })
+        } else {
+          const insert = "\n#### "
+          view.dispatch({
+            changes: {from: first.to, to: first.to, insert},
+            selection: {anchor: first.to + insert.length},
+            userEvent: "input.hierarchy", scrollIntoView: true
+          })
+        }
+        return true
+      }
+      if (!empty) {
+        for (let row = first.number; row <= last.number; row++) {
+          if (isProtected(row)) {
+            options.onProtectedBatchBlocked?.()
+            return true
+          }
+        }
+      }
+    }
     const changes = []
     let caret = from
     let numberedMove

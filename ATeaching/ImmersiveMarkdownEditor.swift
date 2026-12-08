@@ -16,6 +16,8 @@ struct ImmersiveMarkdownEditor: View {
     let commitBridge: MarkdownTextKit2CommitBridge
     let documentURL: URL
     let initialLine: Int
+    var protectedH3Lines: Set<Int> = []
+    var onProtectedH3TabBlocked: (() -> Void)? = nil
     var onScroll: (Int) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -29,7 +31,9 @@ struct ImmersiveMarkdownEditor: View {
             ImmersiveMarkdownSurface(
                 source: $source, targetOffset: $targetOffset, quickInputSettings: quickInputSettings, style: style, dark: colorScheme == .dark,
                 activeSearchRange: activeSearchRange, commitBridge: commitBridge,
-                documentURL: documentURL, initialLine: initialLine, onScroll: onScroll, onFailure: { failed = true }
+                documentURL: documentURL, initialLine: initialLine,
+                protectedH3Lines: protectedH3Lines, onProtectedH3TabBlocked: onProtectedH3TabBlocked,
+                onScroll: onScroll, onFailure: { failed = true }
             )
         }
     }
@@ -82,6 +86,8 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
     let commitBridge: MarkdownTextKit2CommitBridge
     let documentURL: URL
     let initialLine: Int
+    let protectedH3Lines: Set<Int>
+    let onProtectedH3TabBlocked: (() -> Void)?
     let onScroll: (Int) -> Void
     let onFailure: () -> Void
 
@@ -109,6 +115,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
         private var lastQuickInputSettings: MarkdownQuickInputSettings?
         private var lastStyle: MarkdownDocumentStyle?
         private var lastDark: Bool?
+        private var lastProtectedH3Lines: Set<Int>?
         private var lastSearchRange: NSRange?
         private var lastTarget: Int?
         private var timeout: Task<Void, Never>?
@@ -211,6 +218,10 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 lastStyle = parent.style
                 lastDark = parent.dark
             }
+            if parent.protectedH3Lines != lastProtectedH3Lines {
+                send("window.immersive.setProtectedH3Lines(lines)", ["lines": Array(parent.protectedH3Lines)])
+                lastProtectedH3Lines = parent.protectedH3Lines
+            }
             let range = parent.activeSearchRange
             let start = range?.location ?? -1
             let end = range.map(NSMaxRange) ?? -1
@@ -270,6 +281,10 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 return
             }
             guard didOpen, data["epoch"] as? Int == epoch else { return }
+            if kind == "protectedH3TabBlocked" {
+                parent.onProtectedH3TabBlocked?()
+                return
+            }
             #if os(macOS)
             if kind == "menu" { showMenu(data) }
             if kind == "pasteImage" { _ = pasteNativeImage() }

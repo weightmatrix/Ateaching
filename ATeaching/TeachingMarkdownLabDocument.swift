@@ -54,6 +54,32 @@ nonisolated struct TeachingMarkdownLabDocument {
         return visible as String
     }
 
+    /// 1-based line numbers of protected (registered) H3 headings in `editorText`.
+    var protectedH3EditorLines: Set<Int> {
+        let nsSource = source as NSString
+        var lines = Set<Int>()
+        var hiddenBefore = 0
+        for package in packages {
+            if package.id != nil {
+                let prefix = nsSource.substring(with: NSRange(location: 0, length: package.headingLine.location))
+                let sourceLine = prefix.reduce(into: 1) { if $1 == "\n" { $0 += 1 } }
+                lines.insert(max(1, sourceLine - hiddenBefore))
+            }
+            if package.metadataLine != nil {
+                hiddenBefore += 1
+            }
+        }
+        return lines
+    }
+
+    func protectedH3EditorLines(in currentEditorText: String) -> Set<Int> {
+        if currentEditorText == editorText { return protectedH3EditorLines }
+        if let updated = try? storingEditorText(currentEditorText) {
+            return updated.protectedH3EditorLines
+        }
+        return protectedH3EditorLines
+    }
+
     /// Reattach identities only when the heading or package can be matched unambiguously.
     func storingEditorText(_ text: String) throws -> Self {
         if text == editorText { return self }

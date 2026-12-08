@@ -165,6 +165,7 @@ const protectImageLinks = EditorState.transactionFilter.of(tr => {
 const updateSearch = StateEffect.define()
 const refreshLevelHighlights = StateEffect.define()
 let highlightedLevels = new Set()
+let protectedH3Lines = new Set()
 const nativeSearch = StateField.define({
   create: () => Decoration.none,
   update(value, tr) {
@@ -890,7 +891,20 @@ window.immersive = {
         basicSetup,
         highlightSpecialChars({specialChars: /[\u0000-\u0008\u000a-\u001f\u007f-\u009f\u00ad\u061c\u200e\u200f\u2028\u2029\u202d\u202e\u2066\u2067\u2069\ufeff\ufff9-\ufffc]/gu}),
         markdown({extensions: [GFM, formula, teachingInline, {remove: ["IndentedCode"]}]}),
-        EditorView.lineWrapping, headingsFold, keymap.of([{key: "Tab", run: hierarchyTab(false), shift: hierarchyTab(true)}, ...foldKeymap]),
+        EditorView.lineWrapping, headingsFold, keymap.of([
+          {
+            key: "Tab",
+            run: hierarchyTab(false, {
+              isProtectedH3Line: row => protectedH3Lines.has(row),
+              onProtectedBatchBlocked: () => send({kind: "protectedH3TabBlocked", epoch: currentEpoch})
+            }),
+            shift: hierarchyTab(true, {
+              isProtectedH3Line: row => protectedH3Lines.has(row),
+              onProtectedBatchBlocked: () => send({kind: "protectedH3TabBlocked", epoch: currentEpoch})
+            })
+          },
+          ...foldKeymap
+        ]),
         nativeSearch, preview, followLink, quickInput, protectImageLinks, stableMouseSelection,
         EditorView.domEventObservers({
           scroll: scheduleScroll,
@@ -995,6 +1009,7 @@ window.immersive = {
       effects
     })
   },
-  highlight(from, to) { editor?.dispatch({effects: updateSearch.of([from, to])}) }
+  highlight(from, to) { editor?.dispatch({effects: updateSearch.of([from, to])}) },
+  setProtectedH3Lines(lines) { protectedH3Lines = new Set(Array.isArray(lines) ? lines : []) }
 }
 send({kind: "ready"})
