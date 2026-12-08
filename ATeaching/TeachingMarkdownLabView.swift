@@ -1335,10 +1335,80 @@ enum TeachingMarkdownLabStorage {
         return url
     }
 
+    /// 一个文件夹才是一个教案，一个 .md 文件只是一个章。
+    /// 若 chapterURL 位于 `系统/教案/<教案名>/<章>.md`，返回教案文件夹；否则返回 nil（扁平文件兼容）。
+    static func lessonPlanFolder(for chapterURL: URL) -> URL? {
+        guard let root = try? LessonPlanStorage.lessonPlanRootURL().standardizedFileURL else {
+            return nil
+        }
+        let parent = chapterURL.standardizedFileURL.deletingLastPathComponent()
+        if parent.path != root.path, parent.path.hasPrefix(root.path + "/") {
+            return parent
+        }
+        return nil
+    }
+
+    static func lessonPlanName(for chapterURL: URL) -> String {
+        if let folder = lessonPlanFolder(for: chapterURL) {
+            return folder.lastPathComponent
+        }
+        return chapterURL.deletingPathExtension().lastPathComponent
+    }
+
+    static func sourcePath(for chapterURL: URL) -> String {
+        if let folder = lessonPlanFolder(for: chapterURL) {
+            return "教案/\(folder.lastPathComponent)/\(chapterURL.lastPathComponent)"
+        }
+        return "教案/\(chapterURL.lastPathComponent)"
+    }
+
+    static func chapterFiles(in lessonFolderURL: URL) -> [URL] {
+        guard let items = try? FileManager.default.contentsOfDirectory(
+            at: lessonFolderURL,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return []
+        }
+        return items
+            .filter { url in
+                let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                return !isDir && url.pathExtension.lowercased() == "md"
+            }
+            .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+    }
+
     static func lessonPlanChecklistTemplateURL(for planURL: URL) -> URL {
+        if let folder = lessonPlanFolder(for: planURL) {
+            return folder.appendingPathComponent("\(folder.lastPathComponent)·完成清单模板.csv")
+        }
         let baseName = planURL.deletingPathExtension().lastPathComponent
         return planURL.deletingLastPathComponent()
             .appendingPathComponent("\(baseName)·完成清单模板.csv")
+    }
+
+    /// 按教案文件夹聚合该教案下所有 .md 章文件，生成唯一一份教案完成清单模板。
+    @discardableResult
+    static func syncLessonPlanChecklistTemplate(for lessonFolderURL: URL) throws -> [ChecklistTemplateRow] {
+        let chapters = chapterFiles(in: lessonFolderURL)
+        let lessonName = lessonFolderURL.lastPathComponent
+        var allRows: [ChecklistTemplateRow] = []
+        for chapterURL in chapters {
+            guard let doc = try? readDocument(chapterURL) else { continue }
+            let path = sourcePath(for: chapterURL)
+            allRows.append(contentsOf: doc.checklistRows(sourcePath: path, completedIDs: []))
+        }
+        let templateURL = lessonFolderURL.appendingPathComponent("\(lessonName)·完成清单模板.csv")
+        let existingMeta = (try? ArchiveStorage.readChecklistDocument(fileURL: templateURL))?.1
+        let meta = existingMeta ?? ChecklistDocumentMeta(
+            id: UUID().uuidString,
+            title: "\(lessonName)·完成清单模板",
+            templateID: lessonName,
+            createdAt: ISO8601DateFormatter().string(from: Date()),
+            type: "workbook"
+        )
+        try ArchiveStorage.writeChecklistDocument(fileURL: templateURL, rows: allRows, meta: meta)
+        return allRows
     }
 
     @discardableResult
@@ -1346,9 +1416,12 @@ enum TeachingMarkdownLabStorage {
         document: TeachingMarkdownLabDocument,
         planURL: URL
     ) throws -> [ChecklistTemplateRow] {
+        if let folder = lessonPlanFolder(for: planURL) {
+            return try syncLessonPlanChecklistTemplate(for: folder)
+        }
         let templateURL = lessonPlanChecklistTemplateURL(for: planURL)
-        let sourcePath = "教案/\(planURL.lastPathComponent)"
-        let rows = document.checklistRows(sourcePath: sourcePath, completedIDs: [])
+        let path = sourcePath(for: planURL)
+        let rows = document.checklistRows(sourcePath: path, completedIDs: [])
         let existingMeta = (try? ArchiveStorage.readChecklistDocument(fileURL: templateURL))?.1
         let meta = existingMeta ?? ChecklistDocumentMeta(
             id: UUID().uuidString,
@@ -1648,14 +1721,20 @@ extension TeachingMarkdownLabStorage {
         if let root = try? LessonPlanStorage.lessonPlanRootURL(),
            let items = try? FileManager.default.contentsOfDirectory(
                at: root,
-               includingPropertiesForKeys: nil,
+               includingPropertiesForKeys: [.isDirectoryKey],
                options: [.skipsHiddenFiles]
            ) {
-            let mdFiles = items
-                .filter { $0.pathExtension.lowercased() == "md" }
-                .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
-            if !mdFiles.isEmpty {
-                return mdFiles
+            var chapters: [URL] = []
+            for item in items.sorted(by: { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }) {
+                let isDir = (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                if isDir {
+                    chapters.append(contentsOf: chapterFiles(in: item))
+                } else if item.pathExtension.lowercased() == "md" {
+                    chapters.append(item)
+                }
+            }
+            if !chapters.isEmpty {
+                return chapters
             }
         }
         return try lessonPlans()
@@ -1674,8 +1753,12 @@ extension TeachingMarkdownLabStorage {
         return url
     }
 
-    static func completionChecklistURL(in folder: URL, studentName: String) -> URL {
-        folder.appendingPathComponent("完成情况清单·\(studentName).csv")
+    static func completionChecklistURL(in folder: URL, studentName: String, planURL: URL? = nil) -> URL {
+        if let planURL {
+            let lessonName = lessonPlanName(for: planURL)
+            return folder.appendingPathComponent("教案_\(lessonName)_完成情况_\(studentName).csv")
+        }
+        return folder.appendingPathComponent("完成情况清单·\(studentName).csv")
     }
 
     static func todayClassInfoURL(in folder: URL, on date: Date = Date()) -> URL {
@@ -1714,13 +1797,11 @@ extension TeachingMarkdownLabStorage {
 
     static func syncStudentCompletionChecklist(in folder: URL, studentName: String, planURL: URL) throws {
         let notebookURL = try notebook(in: folder, studentName: studentName)
-        let sourcePath = "教案/\(planURL.lastPathComponent)"
         let planDoc = try readDocument(planURL)
         let notebookDoc = try readDocument(notebookURL)
         let templateRows = try syncLessonPlanChecklistTemplate(document: planDoc, planURL: planURL)
-        let completedUUIDs = Set(notebookDoc.packages.compactMap {
-            $0.source?.path == sourcePath ? $0.source?.id.uuidString : nil
-        })
+        let lessonName = lessonPlanName(for: planURL)
+        let completedUUIDs = Set(notebookDoc.packages.compactMap { $0.source?.id.uuidString })
         let completionRows = templateRows.map { row -> ChecklistTemplateRow in
             var next = row
             if row.level == 3, !row.sourceID.isEmpty {
@@ -1730,12 +1811,12 @@ extension TeachingMarkdownLabStorage {
             }
             return next
         }
-        let checklistURL = completionChecklistURL(in: folder, studentName: studentName)
+        let checklistURL = completionChecklistURL(in: folder, studentName: studentName, planURL: planURL)
         let existingMeta = (try? ArchiveStorage.readChecklistDocument(fileURL: checklistURL))?.1
         let meta = existingMeta ?? ChecklistDocumentMeta(
             id: UUID().uuidString,
-            title: "完成情况清单·\(studentName)",
-            templateID: planURL.lastPathComponent,
+            title: "教案_\(lessonName)_完成情况_\(studentName)",
+            templateID: lessonName,
             createdAt: ISO8601DateFormatter().string(from: Date()),
             type: "tablelist"
         )
@@ -1776,12 +1857,13 @@ extension TeachingMarkdownLabStorage {
             }
             return next
         }
-        let checklistURL = completionChecklistURL(in: folder, studentName: studentName)
+        let checklistURL = completionChecklistURL(in: folder, studentName: studentName, planURL: planURL)
+        let lessonName = lessonPlanName(for: planURL)
         let existingMeta = (try? ArchiveStorage.readChecklistDocument(fileURL: checklistURL))?.1
         let meta = existingMeta ?? ChecklistDocumentMeta(
             id: UUID().uuidString,
-            title: "完成情况清单·\(studentName)",
-            templateID: planURL.lastPathComponent,
+            title: "教案_\(lessonName)_完成情况_\(studentName)",
+            templateID: lessonName,
             createdAt: ISO8601DateFormatter().string(from: Date()),
             type: "tablelist"
         )

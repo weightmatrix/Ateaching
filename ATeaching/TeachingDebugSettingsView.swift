@@ -604,13 +604,18 @@ nonisolated enum TeachingNodeToMarkdownMigrationService {
         var h3PackageCount = 0
         var copiedAssetCount = 0
         var skippedOrFailedItems: [String] = []
+        var touchedLessonFolders: Set<URL> = []
 
         guard let enumerator = fm.enumerator(
             at: sourceRoot,
             includingPropertiesForKeys: [.isDirectoryKey],
             options: [.skipsHiddenFiles]
         ) else {
-            return LessonPlanMigrationReport(
+            for folder in touchedLessonFolders.sorted(by: { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }) {
+            _ = try? TeachingMarkdownLabStorage.syncLessonPlanChecklistTemplate(for: folder)
+        }
+
+        return LessonPlanMigrationReport(
                 sourceRootURL: sourceRoot,
                 targetRootURL: targetRoot,
                 convertedPlanCount: 0,
@@ -636,7 +641,9 @@ nonisolated enum TeachingNodeToMarkdownMigrationService {
                     let destURL = targetRoot.appendingPathComponent(relativeMD, isDirectory: false)
                     try fm.createDirectory(at: destURL.deletingLastPathComponent(), withIntermediateDirectories: true)
                     try Data(converted.markdown.utf8).write(to: destURL, options: .atomic)
-                    if let labDoc = try? TeachingMarkdownLabDocument(source: converted.markdown) {
+                    if let folder = TeachingMarkdownLabStorage.lessonPlanFolder(for: destURL) {
+                        touchedLessonFolders.insert(folder)
+                    } else if let labDoc = try? TeachingMarkdownLabDocument(source: converted.markdown) {
                         _ = try? TeachingMarkdownLabStorage.syncLessonPlanChecklistTemplate(document: labDoc, planURL: destURL)
                     }
                     convertedPlanCount += 1
@@ -657,6 +664,10 @@ nonisolated enum TeachingNodeToMarkdownMigrationService {
                     skippedOrFailedItems.append("复制失败（\(relativePath)）：\(error.localizedDescription)")
                 }
             }
+        }
+
+        for folder in touchedLessonFolders.sorted(by: { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }) {
+            _ = try? TeachingMarkdownLabStorage.syncLessonPlanChecklistTemplate(for: folder)
         }
 
         return LessonPlanMigrationReport(
