@@ -10,31 +10,50 @@ final class NodeMarkdownDrawingBoardWindow: NSObject, NSWindowDelegate {
     private let onClose: (URL?) -> Void
     private var result: URL?
 
-    init(onClose: @escaping (URL?) -> Void) {
+    init(initialSceneURL: URL? = nil, onClose: @escaping (URL?) -> Void) {
         self.onClose = onClose
         window = NSWindow(
-            contentRect: CGRect(x: 0, y: 0, width: 980, height: 620),
-            styleMask: [.titled, .closable, .resizable],
+            contentRect: CGRect(x: 0, y: 0, width: 1180, height: 760),
+            styleMask: [.titled, .closable, .resizable, .miniaturizable],
             backing: .buffered,
             defer: false
         )
         super.init()
         window.title = "画图"
+        window.minSize = NSSize(width: 760, height: 520)
+        window.isMovable = true
         window.isReleasedWhenClosed = false
         window.collectionBehavior = [.fullScreenNone]
         window.delegate = self
-        window.contentViewController = NSHostingController(rootView: NodeMarkdownDrawingBoardSheet(
-            onComplete: { [weak self] url in
-                guard let self else { return }
-                result = url
-                window.close()
-            }
-        ))
+
+        let settings = DrawingBoardSettingsStore.load()
+        let completion: (URL?) -> Void = { [weak self] url in
+            guard let self else { return }
+            self.result = url
+            self.window.close()
+        }
+
+        switch settings.engine {
+        case .excalidraw, .drawio:
+            // draw.io 引擎切换接口已预留，当前默认使用 Excalidraw 离线物理画板
+            window.contentViewController = NSHostingController(
+                rootView: ExcalidrawDrawingBoardSheet(initialSceneURL: initialSceneURL, onComplete: completion)
+            )
+        case .native:
+            window.contentViewController = NSHostingController(
+                rootView: NodeMarkdownDrawingBoardSheet(onComplete: completion)
+            )
+        }
     }
 
     func present() {
         if let screen = NSApp.keyWindow?.screen ?? NSScreen.main {
-            window.setFrame(screen.visibleFrame, display: false)
+            let visible = screen.visibleFrame
+            let targetWidth = min(1440, max(920, floor(visible.width * 0.84)))
+            let targetHeight = min(920, max(620, floor(visible.height * 0.84)))
+            let originX = visible.origin.x + floor((visible.width - targetWidth) * 0.5)
+            let originY = visible.origin.y + floor((visible.height - targetHeight) * 0.5)
+            window.setFrame(NSRect(x: originX, y: originY, width: targetWidth, height: targetHeight), display: false)
         }
         window.makeKeyAndOrderFront(nil)
     }

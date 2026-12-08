@@ -1,0 +1,3 @@
+Third-Party Open Source Notices (Commercial Use Permitted)
+- @excalidraw/excalidraw: MIT License
+- react / react-dom: MIT License

@@ -3,8 +3,26 @@ import SwiftUI
 #if os(macOS)
 import AppKit
 
-// MARK: - 画图设置存储 - v1 - 持久化画笔橡皮文字吸附虚线等默认状态
+// MARK: - 画图引擎协议 - v1 - 支持 Excalidraw 并预留 draw.io 切换接口
+enum DrawingBoardEngine: String, Codable, CaseIterable, Identifiable {
+    case excalidraw
+    case drawio
+    case native
+
+    var id: Self { self }
+
+    var displayName: String {
+        switch self {
+        case .excalidraw: "Excalidraw（物理画图）"
+        case .drawio: "draw.io（预留）"
+        case .native: "内置手绘板"
+        }
+    }
+}
+
+// MARK: - 画图设置存储 - v2 - 持久化画图引擎与画笔橡皮文字吸附虚线等默认状态
 struct DrawingBoardSettings: Codable, Equatable {
+    var engineRawValue: String = DrawingBoardEngine.excalidraw.rawValue
     var strokeColor: DrawingBoardColorRecord = DrawingBoardColorRecord(color: .black)
     var lineWidth: Double = 3
     var eraserModeRawValue: String = EraserMode.stroke.rawValue
@@ -14,8 +32,52 @@ struct DrawingBoardSettings: Codable, Equatable {
     var isSnapEnabled: Bool = true
     var dashedShapeMode: Bool = false
 
+    var engine: DrawingBoardEngine {
+        get { DrawingBoardEngine(rawValue: engineRawValue) ?? .excalidraw }
+        set { engineRawValue = newValue.rawValue }
+    }
+
     var eraserMode: EraserMode {
         EraserMode(rawValue: eraserModeRawValue) ?? .stroke
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case engineRawValue, strokeColor, lineWidth, eraserModeRawValue, eraserSize, textFontSize, textFontName, isSnapEnabled, dashedShapeMode
+    }
+
+    init(
+        engineRawValue: String = DrawingBoardEngine.excalidraw.rawValue,
+        strokeColor: DrawingBoardColorRecord = DrawingBoardColorRecord(color: .black),
+        lineWidth: Double = 3,
+        eraserModeRawValue: String = EraserMode.stroke.rawValue,
+        eraserSize: Double = 24,
+        textFontSize: Double = 18,
+        textFontName: String = "Helvetica Neue",
+        isSnapEnabled: Bool = true,
+        dashedShapeMode: Bool = false
+    ) {
+        self.engineRawValue = engineRawValue
+        self.strokeColor = strokeColor
+        self.lineWidth = lineWidth
+        self.eraserModeRawValue = eraserModeRawValue
+        self.eraserSize = eraserSize
+        self.textFontSize = textFontSize
+        self.textFontName = textFontName
+        self.isSnapEnabled = isSnapEnabled
+        self.dashedShapeMode = dashedShapeMode
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        engineRawValue = try c.decodeIfPresent(String.self, forKey: .engineRawValue) ?? DrawingBoardEngine.excalidraw.rawValue
+        strokeColor = try c.decodeIfPresent(DrawingBoardColorRecord.self, forKey: .strokeColor) ?? DrawingBoardColorRecord(color: .black)
+        lineWidth = try c.decodeIfPresent(Double.self, forKey: .lineWidth) ?? 3
+        eraserModeRawValue = try c.decodeIfPresent(String.self, forKey: .eraserModeRawValue) ?? EraserMode.stroke.rawValue
+        eraserSize = try c.decodeIfPresent(Double.self, forKey: .eraserSize) ?? 24
+        textFontSize = try c.decodeIfPresent(Double.self, forKey: .textFontSize) ?? 18
+        textFontName = try c.decodeIfPresent(String.self, forKey: .textFontName) ?? "Helvetica Neue"
+        isSnapEnabled = try c.decodeIfPresent(Bool.self, forKey: .isSnapEnabled) ?? true
+        dashedShapeMode = try c.decodeIfPresent(Bool.self, forKey: .dashedShapeMode) ?? false
     }
 }
 
