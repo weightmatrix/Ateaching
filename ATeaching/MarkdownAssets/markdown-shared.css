@@ -38,10 +38,24 @@
 }
 #md-root th { font-weight: var(--heading-weight); }
 :is(#md-root [data-md-layout], .cm-editor .md-level-layout) {
-  background-color: var(--md-band, transparent);
-  border-radius: var(--md-level-radius, 5px);
+  position: relative;
+  isolation: isolate;
   font-weight: var(--md-weight, 400);
   text-decoration-line: var(--md-decoration, none);
+}
+:is(#md-root [data-md-layout], .cm-editor .md-level-layout)::after {
+  --md-band-gap: max(0px, calc((var(--md-height, 1.62) * 1em - 1.2em) / 2));
+  content: var(--md-band, none);
+  position: absolute;
+  z-index: -1;
+  inset-inline: 0;
+  inset-block: calc(var(--md-before, 0px) + var(--md-band-gap))
+               calc(var(--md-after, 0px) + var(--md-band-gap));
+  border-radius: 1em / 50%;
+  background: linear-gradient(to right,
+    color-mix(in srgb, currentColor 28%, transparent),
+    color-mix(in srgb, currentColor 14%, transparent));
+  pointer-events: none;
 }
 .md-level-inline { background-color: var(--md-level-highlight, transparent); border-radius: 4px; }
 #md-root blockquote {
@@ -88,8 +102,6 @@
 #md-root table img, #md-root table .formula { max-inline-size: 100%; }
 #md-root table .formula { overflow-x: auto; vertical-align: middle; }
 #md-root pre {
-  --md-block-base: var(--shade);
-  --md-level-radius: var(--md-box-radius);
   margin: 0 var(--md-box-inset);
   margin-inline-start: calc(var(--md-box-inset) + var(--md-indent, 0px));
   padding-inline: 12px;

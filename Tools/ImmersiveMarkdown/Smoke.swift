@@ -257,24 +257,30 @@ import WebKit
         let result = try await view.callAsyncJavaScript("""
         window.immersive.open('# 一级\\n\\n## 二级\\n\\n### 三级\\n\\n#### 四级', 13, 0);
         const headings = [...document.querySelectorAll('.md-heading')];
-        const clear = 'rgba(0, 0, 0, 0)';
+        const band = line => getComputedStyle(line, '::after');
         window.immersive.style({}, false, true);
-        const ordinary = headings.every(line => getComputedStyle(line).backgroundColor === clear);
+        const ordinary = headings.every(line => band(line).content === 'none');
         window.immersive.style({
-          '--layout-2-band': 'rgb(30, 40, 50)',
+          '--layout-2-band': String.fromCharCode(34, 34),
+          '--layout-2-height': '3',
+          '--layout-2-before': '20px',
+          '--layout-2-after': '30px',
           '--layout-2-weight': '400',
           '--layout-3-decoration': 'underline',
           '--layout-4-highlight': '#F0C847'
         }, false, true);
         return [
           ordinary,
-          ...headings.map(line => getComputedStyle(line).backgroundColor !== clear),
+          ...headings.map(line => band(line).content !== 'none'),
+          band(headings[1]).backgroundImage.startsWith('linear-gradient('),
+          band(headings[1]).borderTopLeftRadius.endsWith('50%'),
+          Math.abs(parseFloat(band(headings[1]).height) / parseFloat(getComputedStyle(headings[1]).fontSize) - 1.2) < 0.02,
           getComputedStyle(headings[1]).fontWeight === '400',
           getComputedStyle(headings[2]).textDecorationLine === 'underline',
           getComputedStyle(headings[3].querySelector('.md-level-inline')).backgroundColor === 'rgb(240, 200, 71)'
         ];
         """, contentWorld: .page)
-        guard (result as? [Bool]) == [true, false, true, false, false, true, true, true] else {
+        guard (result as? [Bool]) == [true, false, true, false, false, true, true, true, true, true, true] else {
             print("Level effects:", result ?? "nil")
             exit(17)
         }

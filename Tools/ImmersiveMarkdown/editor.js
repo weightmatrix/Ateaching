@@ -465,7 +465,7 @@ const preview = ViewPlugin.fromClass(class {
         laidOut.add(position)
         const key = "--layout-" + level + "-"
         const style = "--md-indent:var(" + key + "indent,0px);--md-height:var(" + key + "height,1.62)" +
-          ";--md-band:var(" + key + "band,transparent);--md-weight:var(" + key + "weight," + (level <= 6 ? "650" : "400") + ")" +
+          ";--md-band:var(" + key + "band,none);--md-weight:var(" + key + "weight," + (level <= 6 ? "650" : "400") + ")" +
           ";--md-decoration:var(" + key + "decoration,none);--md-level-highlight:var(" + key + "highlight,transparent)" +
           (number === first ? ";--md-before:var(" + key + "before,0px)" : "") +
           (number === last ? ";--md-after:var(" + key + "after,0px)" : "")

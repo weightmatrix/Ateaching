@@ -458,8 +458,7 @@ extension MarkdownDocumentStyle {
             properties[key + "indent"] = "\(indent)px"
             guard MarkdownStyleRole.layoutRoles.indices.contains(index) else { continue }
             let role = renderedRole(MarkdownStyleRole.layoutRoles[index])
-            properties[key + "band"] = role.backgroundBand == true
-                ? "color-mix(in srgb, currentColor 16%, transparent)" : "var(--md-block-base, transparent)"
+            properties[key + "band"] = role.backgroundBand == true ? "\"\"" : "none"
             properties[key + "weight"] = role.bold == true ? "650" : "400"
             properties[key + "decoration"] = role.underline == true ? "underline" : "none"
             properties[key + "highlight"] = role.highlight == true ? "#F0C847" : "transparent"
@@ -2330,26 +2329,38 @@ private struct MarkdownStyleRowView: View {
             }
 
             LabeledContent("颜色") {
-                Menu {
-                    ForEach(paletteItems) { palette in
-                        Button {
-                            style.color = palette.color
-                            style.semanticColor = palette.semanticColor
-                        } label: {
-                            Label(palette.title, systemImage: isSelected(palette) ? "checkmark" : "circle.fill")
-                                .symbolRenderingMode(.palette)
-                                .foregroundStyle(palette.color)
+                HStack(spacing: 8) {
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 4) {
+                            ForEach(paletteItems) { palette in
+                                Button {
+                                    style.color = palette.color
+                                    style.semanticColor = palette.semanticColor
+                                } label: {
+                                    Circle().fill(palette.color)
+                                        .frame(width: 17, height: 17)
+                                        .padding(4)
+                                        .overlay {
+                                            if isSelected(palette) {
+                                                Circle().strokeBorder(palette.color, lineWidth: 2)
+                                            }
+                                        }
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(palette.title)
+                                .accessibilityAddTraits(isSelected(palette) ? .isSelected : [])
+                            }
                         }
                     }
-                    Divider()
-                    Button("自选颜色…", systemImage: "eyedropper", action: onTapCustomColor)
-                } label: {
-                    HStack(spacing: 8) {
-                        Circle().fill(style.renderedColor).frame(width: 14, height: 14)
-                        Text(paletteItems.first(where: isSelected)?.title ?? "自选颜色")
+                    .scrollIndicators(.hidden)
+
+                    Button(action: onTapCustomColor) {
+                        Image(systemName: "eyedropper")
+                            .foregroundStyle(style.renderedColor)
                     }
+                    .accessibilityLabel("自选颜色")
                 }
-                .accessibilityLabel("颜色")
             }
 
             HStack(spacing: 6) {
@@ -4768,7 +4779,7 @@ func markdownWebBootstrapHTML(
           --md-after: var(--layout-\(level)-after, 0px);
           --md-height: var(--layout-\(level)-height, 1.62);
           --md-indent: var(--layout-\(level)-indent, 0px);
-          --md-band: var(--layout-\(level)-band, transparent);
+          --md-band: var(--layout-\(level)-band, none);
           --md-weight: var(--layout-\(level)-weight, 400);
           --md-decoration: var(--layout-\(level)-decoration, none);
           --md-level-highlight: var(--layout-\(level)-highlight, transparent);
@@ -6211,6 +6222,7 @@ final class MarkdownTextKit2PlainTextView: NSTextView {
               let manager = textLayoutManager, let content = manager.textContentManager,
               let viewport = manager.textViewportLayoutController.viewportRange,
               let storage = textStorage else { return }
+        var gradients: [MarkdownStyleRole: NSGradient] = [:]
         let origin = textContainerOrigin
         manager.enumerateTextLayoutFragments(from: viewport.location, options: []) { fragment in
             let frame = fragment.layoutFragmentFrame.offsetBy(dx: origin.x, dy: origin.y)
@@ -6223,9 +6235,25 @@ final class MarkdownTextKit2PlainTextView: NSTextView {
             let heading = semanticSnapshot?.headingLevel(at: line.location) ?? parseHeadingLevelForStyling(in: rawLine)
             let role = markdownFormattingRole(heading: heading, line: rawLine, literal: false)
             guard style.roleHasBand(role) else { return true }
-            let band = NSRect(x: origin.x, y: frame.minY, width: max(0, bounds.width - 2 * origin.x), height: frame.height)
-            NSColor(style.style(for: role).renderedColor).withAlphaComponent(0.16).setFill()
-            NSBezierPath(roundedRect: band, xRadius: 5, yRadius: 5).fill()
+            guard let first = fragment.textLineFragments.first,
+                  let last = fragment.textLineFragments.last else { return true }
+            let roleStyle = style.style(for: role)
+            let fontSize = CGFloat(roleStyle.fontSize)
+            let height = fontSize * 1.2
+            let band = NSRect(
+                x: origin.x,
+                y: frame.minY + first.typographicBounds.midY - height / 2,
+                width: max(0, bounds.width - 2 * origin.x),
+                height: last.typographicBounds.midY - first.typographicBounds.midY + height
+            )
+            guard band.intersects(rect) else { return true }
+            if gradients[role] == nil {
+                let color = NodeMarkdownRenderContract.backgroundColor(from: NSColor(roleStyle.renderedColor))
+                gradients[role] = NSGradient(starting: color.withAlphaComponent(0.28), ending: color.withAlphaComponent(0.14))
+            }
+            let radii = NodeMarkdownRenderContract.backgroundBarCornerRadii(fontSize: fontSize, barHeight: band.height)
+            let path = NSBezierPath(roundedRect: band, xRadius: radii.width, yRadius: radii.height)
+            gradients[role]?.draw(in: path, angle: 0)
             return true
         }
     }
