@@ -571,6 +571,7 @@ final class MarkdownLocalImageLoader: NSObject, WKURLSchemeHandler {
     private var requests: [ObjectIdentifier: Task<Void, Never>] = [:]
 
     private let sharedImages: URL?
+    private let lessonPlanRoot: URL?
     private let labRoot: URL?
 
     convenience init(documentURL: URL) {
@@ -583,9 +584,16 @@ final class MarkdownLocalImageLoader: NSObject, WKURLSchemeHandler {
             .appendingPathComponent("李知本·授课/Markdown试验", isDirectory: true).standardizedFileURL
         let isLab = lab.map { directory.standardizedFileURL.path.hasPrefix($0.path + "/") } ?? false
         labRoot = isLab ? lab : nil
-        sharedImages = (isLab ? nil : try? ArchiveStorage.ensureWorkspace())?
-            .appendingPathComponent(ArchiveStorage.systemFolderName, isDirectory: true)
-            .appendingPathComponent("Markdown图片", isDirectory: true)
+        let workspace = isLab ? nil : try? ArchiveStorage.ensureWorkspace()
+        let system = workspace?.appendingPathComponent(ArchiveStorage.systemFolderName, isDirectory: true)
+        sharedImages = system?.appendingPathComponent("Markdown图片", isDirectory: true)
+        if let workspace, directory.resolvingSymlinksInPath().standardizedFileURL.pathComponents.starts(
+            with: workspace.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+        ) {
+            lessonPlanRoot = system?.appendingPathComponent(ArchiveStorage.teachingPlanFolderName, isDirectory: true)
+        } else {
+            lessonPlanRoot = nil
+        }
     }
 
     func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
@@ -598,12 +606,14 @@ final class MarkdownLocalImageLoader: NSObject, WKURLSchemeHandler {
         let directory = self.directory
         let sharedImages = self.sharedImages
         let labRoot = self.labRoot
+        let lessonPlanRoot = self.lessonPlanRoot
         let key = ObjectIdentifier(urlSchemeTask as AnyObject)
         requests[key] = Task { @MainActor [weak self] in
             let payload = await Task.detached(priority: .utility) {
                 Self.readImage(
                     path: path.removingPercentEncoding ?? path, directory: directory,
-                    allowedRoots: [sharedImages, labRoot].compactMap { $0 }
+                    allowedRoots: [sharedImages, labRoot].compactMap { $0 },
+                    lessonPlanRoot: lessonPlanRoot
                 )
             }.value
             guard !Task.isCancelled, let self, self.requests.removeValue(forKey: key) != nil else { return }
@@ -622,14 +632,27 @@ final class MarkdownLocalImageLoader: NSObject, WKURLSchemeHandler {
         requests.removeValue(forKey: ObjectIdentifier(urlSchemeTask as AnyObject))?.cancel()
     }
 
-    nonisolated private static func readImage(path: String, directory: URL, allowedRoots: [URL]) -> (Data, String)? {
+    nonisolated static func readImage(
+        path: String,
+        directory: URL,
+        allowedRoots: [URL],
+        lessonPlanRoot: URL?
+    ) -> (Data, String)? {
         let root = directory.resolvingSymlinksInPath().standardizedFileURL
         let candidate = NSString(string: path).isAbsolutePath
             ? URL(fileURLWithPath: path) : root.appendingPathComponent(path)
         let url = candidate.resolvingSymlinksInPath().standardizedFileURL
-        guard ([root] + allowedRoots).contains(where: {
+        let isInAllowedRoot = ([root] + allowedRoots).contains {
             url.pathComponents.starts(with: $0.resolvingSymlinksInPath().standardizedFileURL.pathComponents)
-        }) else { return nil }
+        }
+        let lessonComponents = lessonPlanRoot?.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+        let isLessonPicture = lessonComponents.map { components in
+            url.pathComponents.starts(with: components)
+                && url.pathComponents.dropFirst(components.count).dropLast().contains {
+                    $0.caseInsensitiveCompare("Pic") == .orderedSame
+                }
+        } ?? false
+        guard isInAllowedRoot || isLessonPicture else { return nil }
         let didAccess = directory.startAccessingSecurityScopedResource()
         defer { if didAccess { directory.stopAccessingSecurityScopedResource() } }
         let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
