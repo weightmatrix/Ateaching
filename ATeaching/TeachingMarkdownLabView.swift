@@ -2659,8 +2659,11 @@ struct TeachingMarkdownCourseView: View {
                     in: folder,
                     studentName: student.name,
                     planURL: activePlan,
-                    createClassInfo: createClassInfo
+                    createClassInfo: false
                 )
+            }
+            if createClassInfo {
+                _ = try? TeachingCourseWorkflowService.classInfoFileURL(student: student, on: Date())
             }
             try Task.checkCancellation()
             guard TeachingClassSessionCenter.shared.session == nil else {
@@ -2806,11 +2809,7 @@ struct TeachingMarkdownCourseView: View {
                     studentName: student.name,
                     planURL: selection.plan
                 )
-                try? TeachingMarkdownLabStorage.appendTitlesToTodayClassInfo(
-                    insertedTitles,
-                    in: folder,
-                    studentName: student.name
-                )
+                _ = try? TeachingCourseWorkflowService.classInfoFileURL(student: student, on: Date())
             }
             updateStatus = "已插入 \(ids.count) 题并同步完成清单与上课信息。"
         })
@@ -2947,12 +2946,12 @@ struct TeachingMarkdownCourseView: View {
 
     private func openTodayClassInfo() {
         do {
-            let folder = try TeachingMarkdownLabStorage.realStudentFolder(for: student)
-            let todayCSV = try TeachingMarkdownLabStorage.ensureTodayClassInfo(in: folder, studentName: student.name)
-            let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-            studentInfoCSVURL = files.first {
-                let name = $0.lastPathComponent
-                return name.lowercased().hasSuffix(".csv") && name.contains("学生信息")
+            let todayCSV = try TeachingCourseWorkflowService.classInfoFileURL(student: student, on: Date())
+            let infoURL = try? TeachingCourseWorkflowService.studentInfoFileURL(student: student)
+            if let infoURL, FileManager.default.fileExists(atPath: infoURL.path) {
+                studentInfoCSVURL = infoURL
+            } else {
+                studentInfoCSVURL = nil
             }
             reflectionShowStudentInfo = false
             reflectionCSVURL = todayCSV
