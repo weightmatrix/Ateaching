@@ -35,6 +35,23 @@ struct ATeachingApp: App {
         .defaultLaunchBehavior(.suppressed)
         .handlesExternalEvents(matching: [])
 
+        WindowGroup(id: "markdown-editor", for: String.self) { $filePath in
+            if let filePath {
+                MarkdownEditorView(fileURL: URL(fileURLWithPath: filePath))
+                    .environment(\.font, .system(size: 14, weight: .regular))
+                    .modifier(TeachingSkinAppearance())
+            } else {
+                Text("未选择Markdown文件")
+            }
+        }
+        .defaultSize(width: 1080, height: 760)
+        .restorationBehavior(.disabled)
+        .defaultLaunchBehavior(.suppressed)
+        .handlesExternalEvents(matching: [])
+        .commands {
+            CommandGroup(replacing: .systemServices) { }
+        }
+
         WindowGroup(id: "nodemarkdown-editor", for: String.self) { $filePath in
             if let filePath {
                 NodeMarkdownEditorView(fileURL: URL(fileURLWithPath: filePath))

@@ -2946,9 +2946,11 @@ nonisolated enum TeachingCourseWorkflowService {
     }
 
     private nonisolated static func lessonPlanRootURL() throws -> URL {
-        try ArchiveStorage.ensureWorkspace()
+        let folder = try ArchiveStorage.ensureWorkspace()
             .appendingPathComponent(ArchiveStorage.systemFolderName, isDirectory: true)
-            .appendingPathComponent(ArchiveStorage.teachingPlanFolderName, isDirectory: true)
+            .appendingPathComponent("node教案", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
     }
 
     private static func lessonPlanTemplateRootURL() throws -> URL {

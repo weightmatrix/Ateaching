@@ -20,6 +20,10 @@ struct LessonPlanManagementView: View {
         let id: String
     }
 
+    private struct MarkdownNavigationTarget: Identifiable, Hashable {
+        let id: String
+    }
+
     #if os(macOS)
     @Environment(\.openWindow) private var openWindow
     #endif
@@ -35,6 +39,7 @@ struct LessonPlanManagementView: View {
     @State private var showCreateChapterAlert = false
     @State private var chapterName = ""
     @State private var nodeNavigationTarget: NodeNavigationTarget?
+    @State private var markdownNavigationTarget: MarkdownNavigationTarget?
     @State private var renameTarget: ArchiveEntry?
     @State private var renameName = ""
     @State private var showRenameInput = false
@@ -149,6 +154,9 @@ struct LessonPlanManagementView: View {
         }
         .navigationDestination(item: $nodeNavigationTarget) { target in
             NodeMarkdownEditorView(fileURL: URL(fileURLWithPath: target.id))
+        }
+        .navigationDestination(item: $markdownNavigationTarget) { target in
+            MarkdownEditorView(fileURL: URL(fileURLWithPath: target.id))
         }
         .onChange(of: externalCreateToken) { _, _ in
             guard !showTopActionButtons else { return }
@@ -298,11 +306,19 @@ struct LessonPlanManagementView: View {
 
         recordRecentLessonFolder(entry.url.deletingLastPathComponent().lastPathComponent)
 
-        #if os(macOS)
-        openWindow(id: "nodemarkdown-editor", value: entry.url.path)
-        #else
-        nodeNavigationTarget = NodeNavigationTarget(id: entry.url.path)
-        #endif
+        if entry.url.pathExtension.lowercased() == "md" {
+            #if os(macOS)
+            openWindow(id: "markdown-editor", value: entry.url.path)
+            #else
+            markdownNavigationTarget = MarkdownNavigationTarget(id: entry.url.path)
+            #endif
+        } else {
+            #if os(macOS)
+            openWindow(id: "nodemarkdown-editor", value: entry.url.path)
+            #else
+            nodeNavigationTarget = NodeNavigationTarget(id: entry.url.path)
+            #endif
+        }
     }
 
     private func goUpOneLevel() {
