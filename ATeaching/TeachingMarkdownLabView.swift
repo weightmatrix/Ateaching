@@ -2286,26 +2286,21 @@ struct TeachingMarkdownCourseView: View {
                             Button("随堂", systemImage: "list.bullet.rectangle") {
                                 Task { await chooseLessonPackages(for: notebook) }
                             }
-                            .appGlassButtonStyle()
                             .disabled(isLoadingLessonPackages)
                             Button("更新", systemImage: "arrow.clockwise") { previewUpdate(notebook) }
-                                .appGlassButtonStyle()
                             Button("上课信息", systemImage: "doc.text") { openTodayClassInfo() }
-                                .appGlassButtonStyle()
                             if lastInsertBackup?.notebook == notebook {
                                 Button("撤销插入", systemImage: "arrow.uturn.backward") { undoLastInsertion() }
-                                    .appGlassButtonStyle()
                             }
                             Button("退出", systemImage: "rectangle.portrait.and.arrow.right") {
                                 exitClass(notebook)
                             }
-                            .appGlassButtonStyle()
                             Button(isFinishing ? "正在导出…" : "下课", systemImage: "stop.fill") {
                                 finishClass(notebook)
                             }
-                            .appGlassButtonStyle()
                             .disabled(isFinishing)
                         }
+                        .buttonStyle(.borderless)
                         .disabled(isFinishing)
                     )
                 )

@@ -1095,6 +1095,7 @@ struct MarkdownEditorView: View {
     private let deletesLessonPackageOnHeadingRemoval: Bool
     private let courseAppearance: Binding<MarkdownCourseAppearance>?
     private let lessonTrailingActions: AnyView?
+    private var usesLessonControls: Bool { courseAppearance != nil || isLessonLab }
     private var courseColorScheme: NodeMarkdownPreferredScheme? { courseAppearance?.wrappedValue.colorScheme }
     private var courseBackground: MarkdownColorRecord? { courseAppearance?.wrappedValue.background }
     private var documentSettingsTitle: String { courseAppearance == nil ? "文档样式" : "文档设置" }
@@ -1256,7 +1257,7 @@ struct MarkdownEditorView: View {
                 } label: {
                     Label("批注", systemImage: "pencil.tip").teachingToolbarHitTarget()
                 }
-                .appGlassButtonStyle(lessonInkTool == .pen ? .prominent : .regular)
+                .foregroundStyle(lessonInkTool == .pen ? Color.accentColor : Color.primary)
                 .help("批注")
 
                 Menu {
@@ -1279,7 +1280,6 @@ struct MarkdownEditorView: View {
                         .frame(width: 14, height: 14)
                         .teachingToolbarHitTarget()
                 }
-                .appGlassButtonStyle()
                 .help("笔迹颜色（12色）")
 
                 Menu {
@@ -1297,7 +1297,6 @@ struct MarkdownEditorView: View {
                 } label: {
                     Label("笔迹粗细", systemImage: "lineweight").teachingToolbarHitTarget()
                 }
-                .appGlassButtonStyle()
                 .help("笔迹粗细")
 
                 Button {
@@ -1305,7 +1304,7 @@ struct MarkdownEditorView: View {
                 } label: {
                     Label("橡皮", systemImage: "eraser").teachingToolbarHitTarget()
                 }
-                .appGlassButtonStyle(lessonInkTool == .eraser ? .prominent : .regular)
+                .foregroundStyle(lessonInkTool == .eraser ? Color.accentColor : Color.primary)
                 .help("橡皮")
 
                 Button {
@@ -1313,7 +1312,6 @@ struct MarkdownEditorView: View {
                 } label: {
                     Label("清除批注", systemImage: "trash").teachingToolbarHitTarget()
                 }
-                .appGlassButtonStyle()
                 .help("清除批注")
 
                 Button {
@@ -1328,10 +1326,12 @@ struct MarkdownEditorView: View {
                     Label(showsLessonWhiteboard ? "关闭白板" : "白板", systemImage: "rectangle.and.pencil.and.ellipsis")
                         .teachingToolbarHitTarget()
                 }
-                .appGlassButtonStyle(showsLessonWhiteboard ? .prominent : .regular)
+                .foregroundStyle(showsLessonWhiteboard ? Color.accentColor : Color.primary)
                 .help(showsLessonWhiteboard ? "关闭白板" : "白板")
             }
             .labelStyle(.iconOnly)
+            .buttonStyle(.plain)
+            .menuStyle(.borderlessButton)
 
             Spacer(minLength: 8)
 
@@ -1384,14 +1384,12 @@ struct MarkdownEditorView: View {
                         Button("取消") {
                             cancelPendingMotherH3Delete()
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .buttonStyle(.borderless)
                         Button("确认删除", role: .destructive) {
                             confirmPendingMotherH3Delete(pending)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.red)
-                        .controlSize(.small)
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(.red)
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
@@ -1822,21 +1820,16 @@ struct MarkdownEditorView: View {
                 .sharedBackgroundVisibility(.hidden)
             }
             #endif
-            if usesCompactToolbar {
+            if usesLessonControls {
+                ToolbarItem(placement: .primaryAction) {
+                    lessonDocumentToolbar
+                }
+                .sharedBackgroundVisibility(.hidden)
+            } else if usesCompactToolbar {
                 ToolbarItemGroup(placement: .primaryAction) {
                     searchButton
                     tocButton
-                    Menu {
-                        if courseColorScheme == nil {
-                            Button("深浅切换", systemImage: colorSchemeIcon, action: toggleColorScheme)
-                        }
-                        Button(documentSettingsTitle, systemImage: "textformat") { showStyleSheet = true }
-                        modeMenu
-                        exportMenu
-                    } label: {
-                        Image(systemName: "ellipsis")
-                    }
-                    .accessibilityLabel("文档操作")
+                    compactDocumentMenu
                     saveButton
                 }
             } else {
@@ -1847,6 +1840,10 @@ struct MarkdownEditorView: View {
                     glassToolbar
                 }
                 .sharedBackgroundVisibility(.hidden)
+            }
+        } else if usesLessonControls {
+            ToolbarItem(placement: .primaryAction) {
+                lessonDocumentToolbar
             }
         } else {
             ToolbarItemGroup(placement: .primaryAction) {
@@ -1859,6 +1856,41 @@ struct MarkdownEditorView: View {
                 saveButton.appGlassButtonStyle(.prominent)
             }
         }
+    }
+
+    private var lessonDocumentToolbar: some View {
+        HStack(spacing: 4) {
+            searchButton
+            if usesCompactToolbar {
+                tocButton
+                compactDocumentMenu
+            } else {
+                if courseColorScheme == nil { colorSchemeButton }
+                styleButton
+                tocButton
+                modeMenu
+                exportMenu
+            }
+            saveButton
+                .foregroundStyle(saveState == .failed ? Color.red : Color.accentColor)
+        }
+        .buttonStyle(MarkdownToolbarButtonStyle())
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+    }
+
+    private var compactDocumentMenu: some View {
+        Menu {
+            if courseColorScheme == nil {
+                Button("深浅切换", systemImage: colorSchemeIcon, action: toggleColorScheme)
+            }
+            Button(documentSettingsTitle, systemImage: "textformat") { showStyleSheet = true }
+            modeMenu
+            exportMenu
+        } label: {
+            Image(systemName: "ellipsis")
+        }
+        .accessibilityLabel("文档操作")
     }
 
     private var usesCompactToolbar: Bool {
@@ -2140,7 +2172,7 @@ struct MarkdownEditorView: View {
                     } label: {
                         Image(systemName: "chevron.up")
                     }
-                    .appGlassButtonStyle()
+                    .markdownSearchButtonStyle(borderless: usesLessonControls)
                     .disabled(searchResults.isEmpty)
                     .help("上一个")
                     Button {
@@ -2148,7 +2180,7 @@ struct MarkdownEditorView: View {
                     } label: {
                         Image(systemName: "chevron.down")
                     }
-                    .appGlassButtonStyle()
+                    .markdownSearchButtonStyle(borderless: usesLessonControls)
                     .disabled(searchResults.isEmpty)
                     .help("下一个")
                     Spacer()
@@ -2158,7 +2190,7 @@ struct MarkdownEditorView: View {
                         Image(systemName: "magnifyingglass")
                     }
                     .keyboardShortcut(.return, modifiers: [])
-                    .appGlassButtonStyle(.prominent)
+                    .markdownSearchButtonStyle(borderless: usesLessonControls, prominent: true)
                     .disabled(searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .help("搜索")
                 }
@@ -2200,6 +2232,7 @@ struct MarkdownEditorView: View {
         .popover(isPresented: $showTOCPopover, arrowEdge: .bottom) {
             MarkdownTOCPanelView(
                 headings: headings,
+                lessonStyle: usesLessonControls ? documentStyle : nil,
                 maxLevel: $tocMaxLevel
             ) { selected in
                 targetUTF16Offset = selected.utf16Offset
@@ -2669,6 +2702,7 @@ private struct MarkdownToolbarButtonStyle: ButtonStyle {
 private struct MarkdownToolbarButtonFace: View {
     let configuration: ButtonStyle.Configuration
     @State private var hovering = false
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         configuration.label
@@ -2676,6 +2710,7 @@ private struct MarkdownToolbarButtonFace: View {
             .frame(width: 34, height: 32)
             .background(.primary.opacity(configuration.isPressed ? 0.15 : hovering ? 0.08 : 0), in: Circle())
             .contentShape(Circle())
+            .opacity(isEnabled ? 1 : 0.4)
             .onHover { hovering = $0 }
     }
 }
@@ -3168,6 +3203,15 @@ struct MarkdownPopupBackdrop: View {
 }
 
 extension View {
+    @ViewBuilder
+    fileprivate func markdownSearchButtonStyle(borderless: Bool, prominent: Bool = false) -> some View {
+        if borderless {
+            buttonStyle(MarkdownToolbarButtonStyle())
+        } else {
+            appGlassButtonStyle(prominent ? .prominent : .regular)
+        }
+    }
+
     func markdownGlassButton(prominent: Bool = false) -> some View {
         appGlassButtonStyle(prominent ? .prominent : .regular)
     }
@@ -3681,12 +3725,37 @@ func markdownFindSearchRanges(in text: NSString, query: String) -> [NSRange] {
 // MARK: - TOC面板视图 - v1 - 显示标题层级过滤与跳转列表
 struct MarkdownTOCPanelView: View {
     let headings: [MarkdownHeading]
+    let lessonStyle: MarkdownDocumentStyle?
     @Binding var maxLevel: Int
     let onSelect: (MarkdownHeading) -> Void
 
+    @ScaledMetric(relativeTo: .body) private var bodySize = 13.0
+    @ScaledMetric(relativeTo: .body) private var levelSizeStep = 1.0
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Stepper("显示到 H\(maxLevel)", value: $maxLevel, in: 1...6)
+            if lessonStyle != nil {
+                HStack(spacing: 4) {
+                    Text("显示到 H\(maxLevel)")
+                    Button {
+                        maxLevel -= 1
+                    } label: {
+                        Image(systemName: "chevron.down")
+                    }
+                    .disabled(maxLevel <= 1)
+                    .accessibilityLabel("减少目录层级")
+                    Button {
+                        maxLevel += 1
+                    } label: {
+                        Image(systemName: "chevron.up")
+                    }
+                    .disabled(maxLevel >= 6)
+                    .accessibilityLabel("增加目录层级")
+                }
+                .buttonStyle(MarkdownToolbarButtonStyle())
+            } else {
+                Stepper("显示到 H\(maxLevel)", value: $maxLevel, in: 1...6)
+            }
             Divider()
             if headings.isEmpty {
                 Text("当前无标题")
@@ -3696,8 +3765,18 @@ struct MarkdownTOCPanelView: View {
                     Button {
                         onSelect(heading)
                     } label: {
-                        Text(String(repeating: "  ", count: max(0, heading.level - 1)) + heading.title)
-                            .lineLimit(1)
+                        if let lessonStyle {
+                            Text(heading.title)
+                                .lineLimit(1)
+                                .font(.system(size: bodySize + Double(7 - heading.level) * levelSizeStep))
+                                .foregroundStyle(lessonStyle.headingStyle(level: heading.level).renderedColor)
+                                .padding(.leading, CGFloat(max(0, heading.level - 1)) * 7)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                        } else {
+                            Text(String(repeating: "  ", count: max(0, heading.level - 1)) + heading.title)
+                                .lineLimit(1)
+                        }
                     }
                     .buttonStyle(.plain)
                 }
