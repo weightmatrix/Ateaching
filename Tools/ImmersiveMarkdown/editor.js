@@ -432,7 +432,7 @@ function listPrefixOrdinal(state, list, item) {
 const preview = ViewPlugin.fromClass(class {
   constructor(view) { this.decorations = this.compute(view) }
   update(update) {
-    if (update.docChanged || update.selectionSet || update.viewportChanged ||
+    if (update.docChanged || update.selectionSet || update.viewportChanged || update.focusChanged ||
         syntaxTree(update.startState) !== syntaxTree(update.state) ||
         update.transactions.some(transaction => transaction.effects.some(effect => effect.is(refreshPreviewDecorations))) ||
         update.view.composing !== this.composing) {
@@ -442,11 +442,11 @@ const preview = ViewPlugin.fromClass(class {
   compute(view) {
     this.composing = view.composing
     const {state} = view
-    const activeLines = state.selection.ranges.map(range => {
+    const activeLines = view.hasFocus ? state.selection.ranges.map(range => {
       const first = state.doc.lineAt(range.from)
       const last = state.doc.lineAt(range.to)
       return {from: first.from, to: last.to}
-    })
+    }) : []
     const editing = (from, to) => activeLines.some(line => from <= line.to && to >= line.from)
     const result = []
     const seen = new Set()
