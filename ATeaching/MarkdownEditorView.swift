@@ -368,7 +368,7 @@ struct MarkdownLevelLayout: Codable, Hashable {
 }
 
 enum MarkdownNumberingFormat: String, Codable, CaseIterable, Identifiable {
-    case none, arabic, chinese, financial, greek, roman
+    case none, arabic, chinese, financial, greek, roman, heavenlyStems
 
     var id: Self { self }
 
@@ -380,6 +380,7 @@ enum MarkdownNumberingFormat: String, Codable, CaseIterable, Identifiable {
         case .financial: "壹、贰、叁"
         case .greek: "α, β, γ"
         case .roman: "I, II, III"
+        case .heavenlyStems: "甲、乙、丙、丁"
         }
     }
 }
@@ -1093,6 +1094,7 @@ struct MarkdownEditorView: View {
     private let sourceEdit: SourceEdit?
     @State private var lessonDocument: TeachingMarkdownLabDocument?
     private static let renderModeDefaultsKey = "MarkdownEditor.lastRenderMode"
+    private static let courseRenderModeDefaultsKey = "TeachingMarkdown.courseRenderMode"
 
     @Environment(\.dismiss) private var dismiss
     #if os(iOS)
@@ -1112,6 +1114,11 @@ struct MarkdownEditorView: View {
     @State private var pendingSaveAfterExternalChangeChoice = false
 
     @State private var renderMode: MarkdownRenderMode = .dual
+    @State private var lessonInkTool: TeachingAnnotationTool?
+    @State private var showsLessonWhiteboard = false
+    @State private var lessonInkClearToken = 0
+    @AppStorage(TeachingAnnotationInk.colorKey) private var lessonInkColor = Data()
+    @AppStorage(TeachingAnnotationInk.widthKey) private var lessonInkWidth = TeachingAnnotationInk.defaultWidth
     @Environment(\.colorScheme) private var currentColorScheme
     @State private var localPreferredScheme: ColorScheme?
     private var preferredScheme: ColorScheme? {
@@ -1181,7 +1188,7 @@ struct MarkdownEditorView: View {
         self.deletesLessonPackageOnHeadingRemoval = deletesLessonPackageOnHeadingRemoval
         self.courseAppearance = courseAppearance
         _textKit2CommitBridge = StateObject(wrappedValue: Self.makeCommitBridge(requestedAt: openRequestedAt))
-        let mode = Self.restoredRenderMode()
+        let mode = Self.restoredRenderMode(isCourse: courseAppearance != nil)
         _renderMode = State(initialValue: mode)
         #if os(macOS)
         _viewportBridge = StateObject(wrappedValue: MarkdownDualScrollSyncBridge(syncsPanes: mode == .dual))
@@ -1201,6 +1208,110 @@ struct MarkdownEditorView: View {
         }
     }
 
+    private var isLessonInkActive: Bool {
+        lessonInkTool != nil || showsLessonWhiteboard
+    }
+
+    private var lessonInk: MarkdownLessonInk? {
+        guard courseAppearance != nil else { return nil }
+        let record = MarkdownColorRecord(color: TeachingAnnotationInk.color(from: lessonInkColor), semanticColor: nil)
+        let rgb = [record.red, record.green, record.blue].map { Int((min(1, max(0, $0)) * 255).rounded()) }
+        let range = TeachingAnnotationInk.widthRange
+        let width = lessonInkWidth.isFinite ? min(range.upperBound, max(range.lowerBound, lessonInkWidth))
+            : TeachingAnnotationInk.defaultWidth
+        return MarkdownLessonInk(
+            tool: lessonInkTool, whiteboard: showsLessonWhiteboard, clearToken: lessonInkClearToken,
+            color: "rgb(\(rgb[0]),\(rgb[1]),\(rgb[2]))", width: width
+        )
+    }
+
+    private var lessonInkToolbar: some View {
+        HStack(spacing: 8) {
+            Button {
+                toggleLessonInkTool(.pen)
+            } label: {
+                Label("批注", systemImage: "pencil.tip").teachingToolbarHitTarget()
+            }
+            .foregroundStyle(lessonInkTool == .pen ? Color.accentColor : Color.primary)
+            .help("批注")
+
+            ColorPicker("笔迹颜色", selection: Binding(
+                get: { TeachingAnnotationInk.color(from: lessonInkColor) },
+                set: { lessonInkColor = TeachingAnnotationInk.encode($0) }
+            ), supportsOpacity: false)
+            .labelsHidden()
+            .help("笔迹颜色")
+
+            Menu {
+                ForEach([1, 2, 3, 4, 6, 8, 12, 16], id: \.self) { width in
+                    Button {
+                        lessonInkWidth = Double(width)
+                    } label: {
+                        if lessonInkWidth == Double(width) {
+                            Label("\(width) 点", systemImage: "checkmark")
+                        } else {
+                            Text("\(width) 点")
+                        }
+                    }
+                }
+            } label: {
+                Label("笔迹粗细", systemImage: "lineweight").teachingToolbarHitTarget()
+            }
+            .help("笔迹粗细")
+
+            Button {
+                toggleLessonInkTool(.eraser)
+            } label: {
+                Label("橡皮", systemImage: "eraser").teachingToolbarHitTarget()
+            }
+            .foregroundStyle(lessonInkTool == .eraser ? Color.accentColor : Color.primary)
+            .help("橡皮")
+
+            Button {
+                lessonInkClearToken += 1
+            } label: {
+                Label("清除批注", systemImage: "trash").teachingToolbarHitTarget()
+            }
+            .help("清除批注")
+
+            Button {
+                if showsLessonWhiteboard {
+                    stopLessonInk()
+                } else {
+                    selectRenderMode(.immersive)
+                    showsLessonWhiteboard = true
+                    lessonInkTool = .pen
+                }
+            } label: {
+                Label(showsLessonWhiteboard ? "关闭白板" : "白板", systemImage: "rectangle.and.pencil.and.ellipsis")
+                    .teachingToolbarHitTarget()
+            }
+            .foregroundStyle(showsLessonWhiteboard ? Color.accentColor : Color.primary)
+            .help(showsLessonWhiteboard ? "关闭白板" : "白板")
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.plain)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10)
+    }
+
+    private func toggleLessonInkTool(_ tool: TeachingAnnotationTool) {
+        if lessonInkTool == tool {
+            lessonInkTool = nil
+        } else {
+            selectRenderMode(.immersive)
+            lessonInkTool = tool
+        }
+    }
+
+    private func stopLessonInk() {
+        lessonInkTool = nil
+        showsLessonWhiteboard = false
+    }
+
     private var immersiveEditor: some View {
         #if os(macOS)
         let epoch = viewportBridge.modeEpoch
@@ -1210,6 +1321,7 @@ struct MarkdownEditorView: View {
             colorScheme: preferredScheme ?? currentColorScheme,
             activeSearchRange: activeSearchRange, commitBridge: textKit2CommitBridge,
             documentURL: fileURL, initialLine: viewportBridge.sourceLine ?? 0,
+            lessonInk: lessonInk, onLessonInkEscape: stopLessonInk,
             isLessonLab: isLessonLab,
             isLessonPlanMother: isLessonLab && !deletesLessonPackageOnHeadingRemoval,
             protectedH3Lines: isLessonLab ? (lessonDocument?.protectedH3EditorLines(in: markdownSource.text) ?? []) : [],
@@ -1268,6 +1380,7 @@ struct MarkdownEditorView: View {
             colorScheme: preferredScheme ?? currentColorScheme,
             activeSearchRange: activeSearchRange, commitBridge: textKit2CommitBridge,
             documentURL: fileURL, initialLine: 0,
+            lessonInk: lessonInk, onLessonInkEscape: stopLessonInk,
             protectedH3Lines: isLessonLab ? (lessonDocument?.protectedH3EditorLines(in: markdownSource.text) ?? []) : [],
             onProtectedH3TabBlocked: showProtectedH3TabBlockedToast,
             onScroll: { _ in }
@@ -1390,6 +1503,9 @@ struct MarkdownEditorView: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: 14))
         .padding([.horizontal, .bottom], 7)
+        .safeAreaInset(edge: .top, spacing: 4) {
+            if courseAppearance != nil { lessonInkToolbar }
+        }
         .background { editorBackdrop.ignoresSafeArea(.container) }
         .navigationTitle(documentTitle)
         #if os(macOS)
@@ -1519,7 +1635,8 @@ struct MarkdownEditorView: View {
         }
         .onChange(of: renderMode) { _, newValue in
             textKit2CommitBridge.commitPendingText()
-            UserDefaults.standard.set(newValue.rawValue, forKey: Self.renderModeDefaultsKey)
+            let key = courseAppearance == nil ? Self.renderModeDefaultsKey : Self.courseRenderModeDefaultsKey
+            UserDefaults.standard.set(newValue.rawValue, forKey: key)
         }
         .onChange(of: settingsCenter.documentStyle) { _, _ in
             guard !isLessonLab else { return }
@@ -1785,8 +1902,9 @@ struct MarkdownEditorView: View {
         }
     }
 
-    private static func restoredRenderMode() -> MarkdownRenderMode {
-        guard let rawValue = UserDefaults.standard.string(forKey: renderModeDefaultsKey),
+    private static func restoredRenderMode(isCourse: Bool) -> MarkdownRenderMode {
+        let courseMode = isCourse ? UserDefaults.standard.string(forKey: courseRenderModeDefaultsKey) : nil
+        guard let rawValue = courseMode ?? UserDefaults.standard.string(forKey: renderModeDefaultsKey),
               let mode = MarkdownRenderMode(rawValue: rawValue),
               MarkdownRenderMode.visibleCases.contains(mode) else {
             return .dual
@@ -2037,13 +2155,7 @@ struct MarkdownEditorView: View {
         Menu {
             ForEach(MarkdownRenderMode.visibleCases) { mode in
                 Button {
-                    guard renderMode != mode else { return }
-                    textKit2CommitBridge.commitPendingText()
-                    #if os(macOS)
-                    viewportBridge.switchMode(syncsPanes: mode == .dual)
-                    targetUTF16Offset = nil
-                    #endif
-                    renderMode = mode
+                    selectRenderMode(mode)
                 } label: {
                     HStack {
                         Text(mode.menuTitle)
@@ -2058,6 +2170,17 @@ struct MarkdownEditorView: View {
         }
         .accessibilityLabel("渲染模式")
         .help("渲染模式")
+        .disabled(isLessonInkActive)
+    }
+
+    private func selectRenderMode(_ mode: MarkdownRenderMode) {
+        guard renderMode != mode else { return }
+        textKit2CommitBridge.commitPendingText()
+        #if os(macOS)
+        viewportBridge.switchMode(syncsPanes: mode == .dual)
+        targetUTF16Offset = nil
+        #endif
+        renderMode = mode
     }
 
     private var exportMenu: some View {

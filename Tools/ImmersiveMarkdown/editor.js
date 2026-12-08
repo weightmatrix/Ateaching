@@ -1,5 +1,5 @@
 import {EditorView, Decoration, ViewPlugin, WidgetType, highlightSpecialChars, keymap} from "@codemirror/view"
-import {EditorSelection, EditorState, StateEffect, StateField, Transaction} from "@codemirror/state"
+import {Compartment, EditorSelection, EditorState, StateEffect, StateField, Transaction} from "@codemirror/state"
 import {foldService, foldKeymap, foldedRanges, unfoldEffect, ensureSyntaxTree, syntaxTree} from "@codemirror/language"
 import {markdown} from "@codemirror/lang-markdown"
 import {GFM} from "@lezer/markdown"
@@ -11,6 +11,7 @@ import "../../ATeaching/MarkdownAssets/markdown-content.js"
 import "../../ATeaching/MarkdownAssets/markdown-shared.css"
 import "./editor.css"
 import {installScrollThumb} from "./scroll-thumb.js"
+import {createLessonInk} from "./lesson-ink.js"
 
 const {fragment, mathAt, renderMathText, levelPrefixLabel, levelPrefixUsesOrdinal} = window.markdownContent
 
@@ -877,6 +878,12 @@ const followLink = EditorView.domEventHandlers({
 const host = window.webkit?.messageHandlers?.immersive
 const send = payload => host?.postMessage(payload)
 const remote = Transaction.remote
+const lessonInkEditing = new Compartment()
+const lessonInk = createLessonInk(() => send({kind: "lessonInkEscape", epoch}))
+function lessonInkInputExtensions(blocked) {
+  return [EditorState.readOnly.of(blocked), EditorView.editable.of(!blocked)]
+}
+
 let editor
 let epoch = 0
 let lastScrollLine
@@ -986,8 +993,17 @@ const stableMouseSelection = EditorView.mouseSelectionStyle.of((view, event) => 
 let clickDiagnostics
 window.immersive = {
   quickInput: configureQuickInput,
+  setLessonInk(settings) {
+    const wasBlocked = lessonInk.blocksEditing()
+    lessonInk.configure(settings)
+    const blocked = lessonInk.blocksEditing()
+    if (editor && blocked !== wasBlocked) {
+      if (blocked) editor.contentDOM.blur()
+      editor.dispatch({effects: lessonInkEditing.reconfigure(lessonInkInputExtensions(blocked))})
+    }
+  },
   requestMenu(x, y) {
-    if (!editor) return
+    if (!editor || lessonInk.blocksEditing()) return
     const target = captureInsertionTarget()
     const {doc, selection} = editor.state
     const text = selection.ranges.map(range => doc.sliceString(range.from, range.to)).join("\n")
@@ -1042,7 +1058,7 @@ window.immersive = {
       userEvent: text ? "input.paste" : "delete.cut"})
   },
   requestImagePaste() {
-    if (editor && host) send({kind: "pasteImage", ...captureInsertionTarget()})
+    if (editor && host && !lessonInk.blocksEditing()) send({kind: "pasteImage", ...captureInsertionTarget()})
   },
   insertAtTarget(text, sourceEpoch, token, image, mainOnly = false) {
     if (menuSelection?.token !== token) return
@@ -1055,6 +1071,7 @@ window.immersive = {
     lastScrollLine = undefined
     menuSelection = undefined
     removeScrollThumb?.()
+    lessonInk.detach()
     editor?.destroy()
     clickDiagnostics = null
     editor = new EditorView({
@@ -1062,6 +1079,7 @@ window.immersive = {
       parent: document.querySelector("main"),
       extensions: [
         EditorState.lineSeparator.of("\n"),
+        lessonInkEditing.of(lessonInkInputExtensions(lessonInk.blocksEditing())),
         basicSetup,
         highlightSpecialChars({specialChars: /[\u0000-\u0008\u000a-\u001f\u007f-\u009f\u00ad\u061c\u200e\u200f\u2028\u2029\u202d\u202e\u2066\u2067\u2069\ufeff\ufff9-\ufffc]/gu}),
         markdown({extensions: [GFM, formula, teachingInline, {remove: ["IndentedCode"]}]}),
@@ -1120,8 +1138,15 @@ window.immersive = {
         window.immersive.requestMenu(event.clientX, event.clientY)
       }, true)
     }
+    lessonInk.attach(editor.scrollDOM)
+    editor.dom.addEventListener("keydown", event => {
+      if (event.key === "Escape" && lessonInk.blocksEditing()) {
+        event.preventDefault()
+        lessonInk.onEscape()
+      }
+    }, true)
     editor.dom.addEventListener("paste", event => {
-      if (!host) return
+      if (!host || lessonInk.blocksEditing()) return
       const item = [...(event.clipboardData?.items ?? [])].find(item => item.type.startsWith("image/"))
       const pasted = !item && requiresH3ForImages ? event.clipboardData?.getData("text/plain") : ""
       if (!item && !/!\[|<img\b/i.test(pasted || "")) return

@@ -280,8 +280,7 @@
         return text || digits[0];
     }
 
-    function greekOrdinal(number) {
-        const alphabet = "αβγδεζηθικλμνξοπρστυφχψω";
+    function alphabeticOrdinal(number, alphabet) {
         let text = "";
         while (number > 0) {
             number--;
@@ -313,8 +312,9 @@
         case "arabic": number = String(ordinal); break;
         case "chinese": number = chineseOrdinal(ordinal, false); break;
         case "financial": number = chineseOrdinal(ordinal, true); break;
-        case "greek": number = greekOrdinal(ordinal); break;
+        case "greek": number = alphabeticOrdinal(ordinal, "αβγδεζηθικλμνξοπρστυφχψω"); break;
         case "roman": number = romanOrdinal(ordinal); break;
+        case "heavenlyStems": number = alphabeticOrdinal(ordinal, "甲乙丙丁戊己庚辛壬癸"); break;
         }
         return prefix + number + suffix;
     }

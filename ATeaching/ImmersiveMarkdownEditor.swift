@@ -7,6 +7,23 @@ import AppKit
 import UIKit
 #endif
 
+struct MarkdownLessonInk: Equatable {
+    var tool: TeachingAnnotationTool?
+    var whiteboard: Bool
+    var clearToken: Int
+    var color: String
+    var width: Double
+
+    var blocksEditing: Bool { tool != nil || whiteboard }
+
+    var scriptSettings: [String: Any] {
+        [
+            "tool": tool.map { ($0 == .pen ? "pen" : "eraser") as Any } ?? NSNull(),
+            "whiteboard": whiteboard, "clearToken": clearToken, "color": color, "width": width
+        ]
+    }
+}
+
 struct ImmersiveMarkdownEditor: View {
     @Binding var source: MarkdownEditorSource
     @Binding var targetOffset: Int?
@@ -17,6 +34,8 @@ struct ImmersiveMarkdownEditor: View {
     let commitBridge: MarkdownTextKit2CommitBridge
     let documentURL: URL
     let initialLine: Int
+    var lessonInk: MarkdownLessonInk?
+    var onLessonInkEscape: () -> Void = {}
     var isLessonLab: Bool = false
     var isLessonPlanMother: Bool = false
     var protectedH3Lines: Set<Int> = []
@@ -36,6 +55,7 @@ struct ImmersiveMarkdownEditor: View {
                 source: $source, targetOffset: $targetOffset, quickInputSettings: quickInputSettings, style: style, dark: colorScheme == .dark,
                 activeSearchRange: activeSearchRange, commitBridge: commitBridge,
                 documentURL: documentURL, initialLine: initialLine, imageInsertionPolicy: imageInsertionPolicy,
+                lessonInk: lessonInk, onLessonInkEscape: onLessonInkEscape,
                 isLessonLab: isLessonLab, isLessonPlanMother: isLessonPlanMother,
                 protectedH3Lines: protectedH3Lines, onProtectedH3TabBlocked: onProtectedH3TabBlocked,
                 onRequestMotherDeleteLine: onRequestMotherDeleteLine,
@@ -93,6 +113,8 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
     let documentURL: URL
     let initialLine: Int
     let imageInsertionPolicy: TeachingMarkdownImagePolicy?
+    let lessonInk: MarkdownLessonInk?
+    let onLessonInkEscape: () -> Void
     let isLessonLab: Bool
     let isLessonPlanMother: Bool
     let protectedH3Lines: Set<Int>
@@ -133,6 +155,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
         private var editableSource = NSMutableString()
         private var lastQuickInputSettings: MarkdownQuickInputSettings?
         private var lastStyle: MarkdownDocumentStyle?
+        private var lastLessonInk: MarkdownLessonInk?
         private var lastDark: Bool?
         private var lastProtectedH3Lines: Set<Int>?
         private var lastSearchRange: NSRange?
@@ -243,6 +266,11 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 lastStyle = parent.style
                 lastDark = parent.dark
             }
+            if parent.lessonInk != lastLessonInk {
+                let settings: Any = parent.lessonInk.map { $0.scriptSettings as Any } ?? NSNull()
+                send("window.immersive.setLessonInk(settings)", ["settings": settings])
+                lastLessonInk = parent.lessonInk
+            }
             if parent.protectedH3Lines != lastProtectedH3Lines {
                 send("window.immersive.setProtectedH3Lines(lines)", ["lines": Array(parent.protectedH3Lines)])
                 lastProtectedH3Lines = parent.protectedH3Lines
@@ -306,6 +334,10 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 return
             }
             guard didOpen, data["epoch"] as? Int == epoch else { return }
+            if kind == "lessonInkEscape" {
+                parent.onLessonInkEscape()
+                return
+            }
             if kind == "protectedH3TabBlocked" {
                 parent.onProtectedH3TabBlocked?()
                 return
@@ -438,6 +470,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
         #if os(macOS)
         private func requestNativeImagePaste() -> Bool {
             guard ready, didOpen, NodeMarkdownImageAssetService.hasPastedImage() else { return false }
+            if parent.lessonInk?.blocksEditing == true { return true }
             send("window.immersive.requestImagePaste()", [:])
             return true
         }
