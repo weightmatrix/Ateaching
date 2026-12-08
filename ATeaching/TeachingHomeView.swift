@@ -818,7 +818,7 @@ struct TeachingHomeView: View {
     }
 
     private func coursePage(for student: TeachingStudentItem) -> some View {
-        TeachingCoursePageView(
+        TeachingMarkdownCourseView(
             student: student,
             initialMode: selectedCourseInitialMode,
             isEmbedded: true,

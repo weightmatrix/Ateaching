@@ -9,6 +9,9 @@ struct TeachingMarkdownLabView: View {
     @Binding var classroom: TeachingMarkdownLabClassroom
     @State private var showingLessonPlan = false
     @State private var lessonPlan: URL?
+    @State private var availableLessonPlans: [URL] = []
+    @State private var showingNewPlanAlert = false
+    @State private var newPlanName = ""
     @State private var errorMessage: String?
     @State private var lessonSelection: LessonSelection?
     @State private var notebookEdit: MarkdownEditorView.SourceEdit?
@@ -20,10 +23,16 @@ struct TeachingMarkdownLabView: View {
     @State private var isLoadingLessonPackages = false
     @State private var isFinishing = false
     @State private var exportedPDF: URL?
+    @State private var consistencyIssues: [TeachingMarkdownLabStorage.ConsistencyIssue] = []
+    @State private var showingConsistencySheet = false
+    @State private var studentFiles: [URL] = []
+    @State private var renamingFile: URL?
+    @State private var renameDraft = ""
 
     private struct LessonSelection: Identifiable {
         let id = UUID()
         let plan: URL
+        let availablePlans: [URL]
         let notebook: URL
         let document: TeachingMarkdownLabDocument
         let sourcePath: String
@@ -32,6 +41,7 @@ struct TeachingMarkdownLabView: View {
     private struct UpdatePresentation: Identifiable {
         let id = UUID()
         let update: TeachingMarkdownLabDocument.Update
+        let availablePlans: [URL]
     }
 
     var body: some View {
@@ -42,8 +52,24 @@ struct TeachingMarkdownLabView: View {
                 Button("教案", systemImage: "book.closed", action: openLessonPlan)
                     .tint(showingLessonPlan ? .accentColor : .secondary)
                 Spacer()
-                if showingLessonPlan, let lessonPlan {
-                    Button("更新", systemImage: "arrow.clockwise") { registerPlanDrafts(lessonPlan) }
+                if showingLessonPlan, let currentPlan = lessonPlan {
+                    if !availableLessonPlans.isEmpty {
+                        Picker("教案", selection: Binding(
+                            get: { currentPlan },
+                            set: { lessonPlan = $0 }
+                        )) {
+                            ForEach(availableLessonPlans, id: \.self) { url in
+                                Text(url.deletingPathExtension().lastPathComponent).tag(url)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(maxWidth: 200)
+                    }
+                    Button("新建教案", systemImage: "plus") {
+                        newPlanName = ""
+                        showingNewPlanAlert = true
+                    }
+                    Button("更新", systemImage: "arrow.clockwise") { registerPlanDrafts(currentPlan) }
                 }
                 if let notebook = classroom.notebook, !showingLessonPlan {
                     Button(isFinishing ? "正在导出…" : "下课", systemImage: "stop.fill") { finishClass(notebook) }
@@ -81,8 +107,22 @@ struct TeachingMarkdownLabView: View {
         .preference(key: MainWindowSubpages.self, value: [pageTitle])
         .sheet(item: $lessonSelection) { selection in
             TeachingMarkdownLabLessonPicker(
+                currentPlan: selection.plan,
+                availablePlans: selection.availablePlans,
                 rows: selection.document.checklistRows(sourcePath: selection.sourcePath, completedIDs: selection.completed),
                 canUndoLastInsert: lastInsertBackup?.notebook == selection.notebook,
+                onSelectPlan: { nextPlan in
+                    Task { await chooseLessonPackages(for: selection.notebook, plan: nextPlan) }
+                },
+                onMovePackage: { sourceID, targetPlan, afterHeading in
+                    moveLessonPackage(
+                        sourceID: sourceID,
+                        fromPlan: selection.plan,
+                        toPlan: targetPlan,
+                        afterHeadingTitle: afterHeading,
+                        notebook: selection.notebook
+                    )
+                },
                 onInsert: { ids in
                     lessonSelection = nil
                     requestInsertion(ids, selection: selection)
@@ -98,10 +138,74 @@ struct TeachingMarkdownLabView: View {
             )
         }
         .sheet(item: $pendingUpdate) { presentation in
-            TeachingMarkdownLabUpdatePicker(items: presentation.update.items) { selected in
+            TeachingMarkdownLabUpdatePicker(
+                items: presentation.update.items,
+                currentPlanURL: presentation.update.planURL,
+                availablePlans: presentation.availablePlans
+            ) { selected, targetPlanURL, afterHeadingTitle, resolutions in
                 pendingUpdate = nil
-                applyUpdate(presentation.update, selected: selected)
+                applyUpdate(
+                    presentation.update,
+                    selected: selected,
+                    targetPlanURL: targetPlanURL,
+                    afterHeadingTitle: afterHeadingTitle,
+                    resolutions: resolutions
+                )
             }
+        }
+        .sheet(isPresented: $showingConsistencySheet) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("一致性检查结果").font(.headline)
+                    Spacer()
+                    Button("完成") { showingConsistencySheet = false }
+                }
+                if consistencyIssues.isEmpty {
+                    ContentUnavailableView("未发现一致性问题", systemImage: "checkmark.seal")
+                } else {
+                    List(consistencyIssues) { issue in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text(issue.kind.rawValue)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.orange)
+                                Text(issue.title).font(.body.weight(.medium))
+                            }
+                            Text(issue.detail)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                HStack {
+                    Spacer()
+                    if !consistencyIssues.isEmpty, let student = classroom.student {
+                        Button("一键修复") {
+                            fixConsistency(for: student)
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                }
+            }
+            .padding()
+            .frame(minWidth: 440, minHeight: 320)
+        }
+        .alert("重命名文件", isPresented: Binding(
+            get: { renamingFile != nil },
+            set: { if !$0 { renamingFile = nil } }
+        )) {
+            TextField("新文件名", text: $renameDraft)
+            Button("取消", role: .cancel) { renamingFile = nil }
+            Button("确定") { commitRename() }
+        } message: {
+            Text("输入新的文件名（保留扩展名）。")
+        }
+        .alert("新建教案", isPresented: $showingNewPlanAlert) {
+            TextField("教案名称", text: $newPlanName)
+            Button("取消", role: .cancel) {}
+            Button("创建") { createNewLessonPlan() }
+        } message: {
+            Text("在「教案」目录下创建新的 Markdown 教案。")
         }
         .sheet(isPresented: Binding(
             get: { classInfoSheetURL != nil },
@@ -148,6 +252,9 @@ struct TeachingMarkdownLabView: View {
                 Text("学生\(student) · \(classroom.notebook == nil ? "上课" : "随堂笔记")")
                     .font(.headline)
                 Spacer()
+                Button("一致性检查", systemImage: "checkmark.shield") {
+                    runConsistencyCheck(for: student)
+                }
                 if let notebook = classroom.notebook {
                     Button("随堂", systemImage: "list.bullet.rectangle") {
                         Task { await chooseLessonPackages(for: notebook) }
@@ -175,13 +282,80 @@ struct TeachingMarkdownLabView: View {
                 )
                 .id(notebook)
             } else {
-                Button("开课", systemImage: "play.fill") { startClass(for: student) }
-                    .padding(.horizontal)
+                HStack(spacing: 12) {
+                    Button("开课", systemImage: "play.fill") { startClass(for: student) }
+                    Button("刷新并编辑笔记", systemImage: "doc.text.magnifyingglass") {
+                        refreshAndEditNotebook(for: student)
+                    }
+                }
+                .padding(.horizontal)
                 if let exportedPDF {
                     ShareLink(item: exportedPDF) {
                         Label("分享随堂笔记 PDF", systemImage: "square.and.arrow.up")
                     }
                     .padding(.horizontal)
+                }
+                Divider()
+                    .padding(.horizontal)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("学生文件").font(.subheadline.weight(.semibold))
+                        Spacer()
+                        Button("刷新", systemImage: "arrow.clockwise") {
+                            reloadStudentFiles(for: student)
+                        }
+                        .controlSize(.small)
+                    }
+                    .padding(.horizontal)
+                    if studentFiles.isEmpty {
+                        Text("暂无文件")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal)
+                    } else {
+                        List(studentFiles, id: \.self) { fileURL in
+                            let isDir = (try? fileURL.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                            let isMarkdown = fileURL.pathExtension.lowercased() == "md"
+                            HStack {
+                                Button {
+                                    if isMarkdown {
+                                        classInfoSheetURL = fileURL
+                                    } else {
+                                        NSWorkspace.shared.open(fileURL)
+                                    }
+                                } label: {
+                                    Label(
+                                        fileURL.lastPathComponent,
+                                        systemImage: isDir ? "folder" : (isMarkdown ? "doc.text" : "doc")
+                                    )
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+
+                                Button("重命名") {
+                                    renamingFile = fileURL
+                                    renameDraft = fileURL.lastPathComponent
+                                }
+                                .buttonStyle(.borderless)
+                                .controlSize(.small)
+
+                                Button("删除", role: .destructive) {
+                                    trashStudentFile(fileURL, student: student)
+                                }
+                                .buttonStyle(.borderless)
+                                .controlSize(.small)
+                            }
+                        }
+                        .scrollContentBackground(.hidden)
+                    }
+                }
+                .onAppear { reloadStudentFiles(for: student) }
+                .onChange(of: classroom.student) { _, next in
+                    if let next { reloadStudentFiles(for: next) }
+                }
+                .onChange(of: classroom.notebook) { _, next in
+                    if next == nil { reloadStudentFiles(for: student) }
                 }
             }
         }
@@ -194,8 +368,28 @@ struct TeachingMarkdownLabView: View {
 
     private func openLessonPlan() {
         do {
-            lessonPlan = try TeachingMarkdownLabStorage.lessonPlan()
+            let plans = try TeachingMarkdownLabStorage.lessonPlans()
+            availableLessonPlans = plans
+            if let current = lessonPlan, plans.contains(current) {
+                lessonPlan = current
+            } else if let first = plans.first {
+                lessonPlan = first
+            } else {
+                lessonPlan = try TeachingMarkdownLabStorage.lessonPlan()
+            }
             showingLessonPlan = true
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func createNewLessonPlan() {
+        do {
+            let created = try TeachingMarkdownLabStorage.createLessonPlan(named: newPlanName)
+            availableLessonPlans = try TeachingMarkdownLabStorage.lessonPlans()
+            lessonPlan = created
+            showingLessonPlan = true
+            updateStatus = "已新建教案「\(created.deletingPathExtension().lastPathComponent)」。"
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -217,12 +411,88 @@ struct TeachingMarkdownLabView: View {
         }
     }
 
-    private func chooseLessonPackages(for notebook: URL) async {
+    private func refreshAndEditNotebook(for student: Int) {
+        do {
+            notebookEdit = nil
+            exportedPDF = nil
+            let result = try TeachingMarkdownLabStorage.prepareForTeaching(for: student, createClassInfo: false)
+            classroom.notebook = result.notebook
+            var parts = ["完成清单 \(result.completedCount) 项"]
+            if result.updatedCount > 0 { parts.append("同步 \(result.updatedCount) 题") }
+            if result.removedCount > 0 { parts.append("清理已删母本 \(result.removedCount) 题") }
+            updateStatus = "已刷新并打开随堂笔记：" + parts.joined(separator: "，") + "。"
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func runConsistencyCheck(for student: Int) {
+        do {
+            consistencyIssues = try TeachingMarkdownLabStorage.checkConsistency(for: student)
+            showingConsistencySheet = true
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func fixConsistency(for student: Int) {
+        do {
+            let fixed = try TeachingMarkdownLabStorage.fixConsistency(for: student)
+            consistencyIssues = try TeachingMarkdownLabStorage.checkConsistency(for: student)
+            reloadStudentFiles(for: student)
+            updateStatus = "一致性修复完成：处理 \(fixed) 项问题。"
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func reloadStudentFiles(for student: Int) {
+        studentFiles = (try? TeachingMarkdownLabStorage.studentFiles(for: student)) ?? []
+    }
+
+    private func commitRename() {
+        guard let sourceURL = renamingFile else { return }
+        let trimmed = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        renamingFile = nil
+        guard !trimmed.isEmpty, trimmed != sourceURL.lastPathComponent else { return }
+        let targetURL = sourceURL.deletingLastPathComponent().appendingPathComponent(trimmed)
+        do {
+            try FileManager.default.moveItem(at: sourceURL, to: targetURL)
+            if let student = classroom.student { reloadStudentFiles(for: student) }
+            updateStatus = "已重命名为「\(trimmed)」。"
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func trashStudentFile(_ url: URL, student: Int) {
+        do {
+            try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+            reloadStudentFiles(for: student)
+            updateStatus = "已将「\(url.lastPathComponent)」移入废纸篓。"
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func chooseLessonPackages(for notebook: URL, plan explicitPlan: URL? = nil) async {
         guard !isLoadingLessonPackages else { return }
         isLoadingLessonPackages = true
         defer { isLoadingLessonPackages = false }
         do {
-            let plan = try TeachingMarkdownLabStorage.lessonPlan()
+            let plans = try TeachingMarkdownLabStorage.lessonPlans()
+            availableLessonPlans = plans
+            let plan: URL
+            if let explicitPlan {
+                plan = explicitPlan
+            } else if let current = lessonPlan {
+                plan = current
+            } else if let first = plans.first {
+                plan = first
+            } else {
+                plan = try TeachingMarkdownLabStorage.lessonPlan()
+            }
+            lessonPlan = plan
             let sourcePath = "教案/\(plan.lastPathComponent)"
             let (document, completed) = try await Task.detached(priority: .userInitiated) {
                 let data = try TeachingCloudFileAccess.read(plan)
@@ -237,11 +507,35 @@ struct TeachingMarkdownLabView: View {
             guard classroom.notebook == notebook, !showingLessonPlan else { return }
             lessonSelection = LessonSelection(
                 plan: plan,
+                availablePlans: plans,
                 notebook: notebook,
                 document: document,
                 sourcePath: sourcePath,
                 completed: completed
             )
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func moveLessonPackage(
+        sourceID: UUID,
+        fromPlan: URL,
+        toPlan: URL,
+        afterHeadingTitle: String?,
+        notebook: URL
+    ) {
+        guard let student = classroom.student else { return }
+        do {
+            try TeachingMarkdownLabStorage.moveLessonPackage(
+                sourceID: sourceID,
+                fromPlan: fromPlan,
+                toPlan: toPlan,
+                afterHeadingTitle: afterHeadingTitle,
+                student: student
+            )
+            updateStatus = "已将题目移至「\(toPlan.deletingPathExtension().lastPathComponent)」并同步清单。"
+            Task { await chooseLessonPackages(for: notebook, plan: fromPlan) }
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -262,26 +556,73 @@ struct TeachingMarkdownLabView: View {
 
     private func previewUpdate(_ notebook: URL) {
         notebookEdit = MarkdownEditorView.SourceEdit(apply: { $0 }, onError: { errorMessage = $0.localizedDescription }, afterSave: { _ in
-            let plan = try TeachingMarkdownLabStorage.lessonPlan()
+            let plans = try TeachingMarkdownLabStorage.lessonPlans()
+            availableLessonPlans = plans
+            let plan: URL
+            if let current = lessonPlan {
+                plan = current
+            } else if let first = plans.first {
+                plan = first
+            } else {
+                plan = try TeachingMarkdownLabStorage.lessonPlan()
+            }
             let update = try TeachingMarkdownLabDocument.Update(
                 notebook: TeachingMarkdownLabStorage.readDocument(notebook),
                 plan: TeachingMarkdownLabStorage.readDocument(plan), notebookURL: notebook, planURL: plan
             )
-            pendingUpdate = UpdatePresentation(update: update)
+            pendingUpdate = UpdatePresentation(update: update, availablePlans: plans)
         })
     }
 
-    private func applyUpdate(_ update: TeachingMarkdownLabDocument.Update, selected: Set<Int>) {
+    private func applyUpdate(
+        _ update: TeachingMarkdownLabDocument.Update,
+        selected: Set<Int>,
+        targetPlanURL: URL,
+        afterHeadingTitle: String?,
+        resolutions: [Int: TeachingMarkdownLabDocument.Update.ConflictResolution]
+    ) {
         let student = classroom.student
         notebookEdit = MarkdownEditorView.SourceEdit(apply: { $0 }, onError: { errorMessage = $0.localizedDescription }, afterSave: { _ in
-            let result = try update.applying(newItems: selected)
-            try TeachingMarkdownLabStorage.commitUpdate(update, notebook: result.notebook, plan: result.plan)
-            let updatedPlan = try TeachingMarkdownLabDocument(source: result.plan)
-            try TeachingMarkdownLabStorage.syncLessonPlanChecklistTemplate(document: updatedPlan, planURL: update.planURL)
-            if let student {
-                try TeachingMarkdownLabStorage.syncStudentCompletionChecklist(for: student)
+            let samePlan = targetPlanURL.standardizedFileURL == update.planURL.standardizedFileURL
+            if samePlan {
+                let result = try update.applying(
+                    newItems: selected,
+                    afterHeadingTitle: afterHeadingTitle,
+                    resolutions: resolutions
+                )
+                try TeachingMarkdownLabStorage.commitUpdate(update, notebook: result.notebook, plan: result.plan)
+                let updatedPlan = try TeachingMarkdownLabDocument(source: result.plan)
+                try TeachingMarkdownLabStorage.syncLessonPlanChecklistTemplate(document: updatedPlan, planURL: update.planURL)
+                if let student {
+                    try TeachingMarkdownLabStorage.syncStudentCompletionChecklist(for: student, planURL: update.planURL)
+                }
+                updateStatus = "已回写 \(result.updated) 题，新入库 \(result.inserted) 题。"
+            } else {
+                let targetPlanDoc = try TeachingMarkdownLabStorage.readDocument(targetPlanURL)
+                let result = try update.applying(
+                    newItems: selected,
+                    targetPlan: targetPlanDoc,
+                    targetPlanURL: targetPlanURL,
+                    afterHeadingTitle: afterHeadingTitle,
+                    resolutions: resolutions
+                )
+                try TeachingMarkdownLabStorage.commitUpdate(update, notebook: result.notebook, plan: result.plan)
+                if result.targetPlan != targetPlanDoc.source {
+                    try TeachingMarkdownLabStorage.writeAssignedIDs(
+                        Data(result.targetPlan.utf8),
+                        replacing: Data(targetPlanDoc.source.utf8),
+                        in: targetPlanURL
+                    )
+                }
+                let updatedPlan = try TeachingMarkdownLabDocument(source: result.plan)
+                try TeachingMarkdownLabStorage.syncLessonPlanChecklistTemplate(document: updatedPlan, planURL: update.planURL)
+                let updatedTargetPlan = try TeachingMarkdownLabDocument(source: result.targetPlan)
+                try TeachingMarkdownLabStorage.syncLessonPlanChecklistTemplate(document: updatedTargetPlan, planURL: targetPlanURL)
+                if let student {
+                    try TeachingMarkdownLabStorage.syncStudentCompletionChecklist(for: student, planURL: targetPlanURL)
+                }
+                updateStatus = "已回写 \(result.updated) 题，新入库 \(result.inserted) 题至「\(targetPlanURL.deletingPathExtension().lastPathComponent)」。"
             }
-            updateStatus = "已回写 \(result.updated) 题，新入库 \(result.inserted) 题。"
         }, reloadAfterSave: true)
     }
 
@@ -405,9 +746,28 @@ struct TeachingMarkdownLabView: View {
 
 private struct TeachingMarkdownLabUpdatePicker: View {
     let items: [TeachingMarkdownLabDocument.Update.Item]
-    let onApply: (Set<Int>) -> Void
+    let currentPlanURL: URL
+    let availablePlans: [URL]
+    let onApply: (Set<Int>, URL, String?, [Int: TeachingMarkdownLabDocument.Update.ConflictResolution]) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var selected = Set<Int>()
+    @State private var resolutions: [Int: TeachingMarkdownLabDocument.Update.ConflictResolution] = [:]
+    @State private var targetPlanURL: URL
+    @State private var selectedHeadingTitle: String = ""
+    @State private var targetHeadings: [(level: Int, title: String)] = []
+
+    init(
+        items: [TeachingMarkdownLabDocument.Update.Item],
+        currentPlanURL: URL,
+        availablePlans: [URL],
+        onApply: @escaping (Set<Int>, URL, String?, [Int: TeachingMarkdownLabDocument.Update.ConflictResolution]) -> Void
+    ) {
+        self.items = items
+        self.currentPlanURL = currentPlanURL
+        self.availablePlans = availablePlans
+        self.onApply = onApply
+        _targetPlanURL = State(initialValue: currentPlanURL)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -415,11 +775,44 @@ private struct TeachingMarkdownLabUpdatePicker: View {
             if items.isEmpty {
                 ContentUnavailableView("没有待回写或入库的题", systemImage: "checkmark.circle")
             } else {
-                List {
-                    Section("回写到原题") {
-                        ForEach(items.filter { !$0.isNew }) { Text($0.title) }
+                if items.contains(where: \.isNew) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if !availablePlans.isEmpty {
+                            Picker("目标教案", selection: $targetPlanURL) {
+                                ForEach(availablePlans, id: \.self) { url in
+                                    Text(url.deletingPathExtension().lastPathComponent).tag(url)
+                                }
+                            }
+                        }
+                        Picker("入库落点", selection: $selectedHeadingTitle) {
+                            Text("教案末尾").tag("")
+                            ForEach(Array(targetHeadings.enumerated()), id: \.offset) { _, heading in
+                                Text("\(heading.level == 1 ? "# " : "## ")\(heading.title) 之后")
+                                    .tag(heading.title)
+                            }
+                        }
                     }
-                    Section("新增到当前教案末尾") {
+                }
+                List {
+                    Section("回写到原题（冲突策略）") {
+                        ForEach(items.filter { !$0.isNew }) { item in
+                            HStack {
+                                Text(item.title)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Picker("策略", selection: Binding(
+                                    get: { resolutions[item.id] ?? .useNotebook },
+                                    set: { resolutions[item.id] = $0 }
+                                )) {
+                                    ForEach(TeachingMarkdownLabDocument.Update.ConflictResolution.allCases) { strategy in
+                                        Text(strategy.rawValue).tag(strategy)
+                                    }
+                                }
+                                .labelsHidden()
+                                .frame(width: 110)
+                            }
+                        }
+                    }
+                    Section("新增入库") {
                         ForEach(items.filter(\.isNew)) { item in
                             Toggle(item.title, isOn: Binding(
                                 get: { selected.contains(item.id) },
@@ -432,29 +825,66 @@ private struct TeachingMarkdownLabUpdatePicker: View {
             HStack {
                 Spacer()
                 Button("取消", role: .cancel) { dismiss() }
-                Button("执行更新") { onApply(selected) }
-                    .disabled(selected.isEmpty && !items.contains { !$0.isNew })
+                Button("执行更新") {
+                    let heading = selectedHeadingTitle.isEmpty ? nil : selectedHeadingTitle
+                    onApply(selected, targetPlanURL, heading, resolutions)
+                }
+                .disabled(selected.isEmpty && !items.contains { !$0.isNew })
             }
         }
-        .onAppear { selected = Set(items.filter(\.isNew).map(\.id)) }
+        .onAppear {
+            selected = Set(items.filter(\.isNew).map(\.id))
+            loadTargetHeadings(for: targetPlanURL)
+        }
+        .onChange(of: targetPlanURL) { _, nextPlan in
+            selectedHeadingTitle = ""
+            loadTargetHeadings(for: nextPlan)
+        }
         .padding()
-        .frame(minWidth: 350, minHeight: 300)
+        .frame(minWidth: 420, minHeight: 360)
+    }
+
+    private func loadTargetHeadings(for url: URL) {
+        targetHeadings = (try? TeachingMarkdownLabStorage.readDocument(url).sectionHeadings) ?? []
     }
 }
 
 private struct TeachingMarkdownLabLessonPicker: View {
+    let currentPlan: URL
+    let availablePlans: [URL]
     let rows: [ChecklistTemplateRow]
     let canUndoLastInsert: Bool
+    let onSelectPlan: (URL) -> Void
+    let onMovePackage: (UUID, URL, String?) -> Void
     let onInsert: ([UUID]) -> Void
     let onRemoveCompleted: (UUID) -> Void
     let onUndoLastInsert: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var selected: [UUID] = []
 
+    private var otherPlans: [URL] {
+        availablePlans.filter { $0.standardizedFileURL != currentPlan.standardizedFileURL }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("教案完成清单").font(.headline)
+                if availablePlans.count > 1 {
+                    Picker("教案", selection: Binding(
+                        get: { currentPlan },
+                        set: { nextPlan in
+                            selected.removeAll()
+                            onSelectPlan(nextPlan)
+                        }
+                    )) {
+                        ForEach(availablePlans, id: \.self) { url in
+                            Text(url.deletingPathExtension().lastPathComponent).tag(url)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: 180)
+                }
                 Spacer()
                 if canUndoLastInsert {
                     Button("撤销上次插入", systemImage: "arrow.uturn.backward") {
@@ -498,6 +928,33 @@ private struct TeachingMarkdownLabLessonPicker: View {
                             .buttonStyle(.plain)
                             .disabled(isDone)
 
+                            if !otherPlans.isEmpty {
+                                Menu("移至") {
+                                    ForEach(otherPlans, id: \.self) { plan in
+                                        let headings = (try? TeachingMarkdownLabStorage.readDocument(plan).sectionHeadings) ?? []
+                                        if headings.isEmpty {
+                                            Button(plan.deletingPathExtension().lastPathComponent) {
+                                                onMovePackage(uuid, plan, nil)
+                                            }
+                                        } else {
+                                            Menu(plan.deletingPathExtension().lastPathComponent) {
+                                                Button("教案末尾") {
+                                                    onMovePackage(uuid, plan, nil)
+                                                }
+                                                Divider()
+                                                ForEach(Array(headings.enumerated()), id: \.offset) { _, heading in
+                                                    Button("\(heading.level == 1 ? "# " : "## ")\(heading.title) 之后") {
+                                                        onMovePackage(uuid, plan, heading.title)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                .menuStyle(.borderlessButton)
+                                .controlSize(.small)
+                            }
+
                             if isDone {
                                 Button("移除", role: .destructive) {
                                     onRemoveCompleted(uuid)
@@ -518,11 +975,143 @@ private struct TeachingMarkdownLabLessonPicker: View {
             }
         }
         .padding()
-        .frame(minWidth: 420, minHeight: 360)
+        .frame(minWidth: 460, minHeight: 380)
     }
 }
 
 enum TeachingMarkdownLabStorage {
+    struct ConsistencyIssue: Identifiable {
+        enum Kind: String {
+            case orphanPackage = "孤儿 H3 包"
+            case duplicateUUID = "重复 UUID"
+            case checklistMismatch = "清单状态不一致"
+        }
+
+        let id = UUID()
+        let kind: Kind
+        let title: String
+        let detail: String
+    }
+
+    static func studentFiles(for student: Int) throws -> [URL] {
+        let folder = try directory("随堂笔记/学生\(student)")
+        let items = try FileManager.default.contentsOfDirectory(
+            at: folder,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        )
+        return items.sorted {
+            $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
+        }
+    }
+
+    static func checkConsistency(for student: Int) throws -> [ConsistencyIssue] {
+        var issues: [ConsistencyIssue] = []
+        let notebookURL = try notebook(for: student)
+        let notebookDoc = try readDocument(notebookURL)
+        let plans = try lessonPlans()
+        var planIDsByPath: [String: Set<UUID>] = [:]
+        for planURL in plans {
+            let path = "教案/\(planURL.lastPathComponent)"
+            if let doc = try? readDocument(planURL) {
+                planIDsByPath[path] = Set(doc.packages.compactMap(\.id))
+            }
+        }
+
+        var seenUUIDs = Set<UUID>()
+        for pkg in notebookDoc.packages {
+            if let id = pkg.id, !seenUUIDs.insert(id).inserted {
+                issues.append(ConsistencyIssue(
+                    kind: .duplicateUUID,
+                    title: pkg.title.isEmpty ? "空标题" : pkg.title,
+                    detail: "随堂笔记中存在重复 UUID：\(id.uuidString)"
+                ))
+            }
+            if let src = pkg.source {
+                if let validIDs = planIDsByPath[src.path], validIDs.contains(src.id) {
+                    continue
+                }
+                issues.append(ConsistencyIssue(
+                    kind: .orphanPackage,
+                    title: pkg.title.isEmpty ? "空标题" : pkg.title,
+                    detail: "引用的母本 \(src.path) (\(src.id.uuidString)) 不存在"
+                ))
+            }
+        }
+
+        let checklistURL = try completionChecklistURL(for: student)
+        if FileManager.default.fileExists(atPath: checklistURL.path),
+           let (rows, _) = try? ArchiveStorage.readChecklistDocument(fileURL: checklistURL) {
+            let notebookLinks = Set(notebookDoc.packages.compactMap { pkg -> String? in
+                guard let src = pkg.source else { return nil }
+                return "\(src.path)#\(src.id.uuidString)"
+            })
+            for row in rows where row.level == 3 && !row.sourceID.isEmpty {
+                let key = "\(row.sourceFile)#\(row.sourceID)"
+                let inNotebook = notebookLinks.contains(key)
+                let markedDone = row.status == 1
+                if inNotebook != markedDone {
+                    issues.append(ConsistencyIssue(
+                        kind: .checklistMismatch,
+                        title: row.task,
+                        detail: markedDone ? "清单标记已完成，但随堂笔记中不存在" : "随堂笔记已包含，但清单未标记完成"
+                    ))
+                }
+            }
+        }
+
+        return issues
+    }
+
+    @discardableResult
+    static func fixConsistency(for student: Int) throws -> Int {
+        let issuesBefore = try checkConsistency(for: student)
+        let notebookURL = try notebook(for: student)
+        let notebookDoc = try readDocument(notebookURL)
+        let plans = try lessonPlans()
+        var planIDsByPath: [String: Set<UUID>] = [:]
+        for planURL in plans {
+            let path = "教案/\(planURL.lastPathComponent)"
+            if let doc = try? readDocument(planURL) {
+                planIDsByPath[path] = Set(doc.packages.compactMap(\.id))
+                try? syncLessonPlanChecklistTemplate(document: doc, planURL: planURL)
+            }
+        }
+
+        var seenUUIDs = Set<UUID>()
+        var rangesToRemove: [NSRange] = []
+        for pkg in notebookDoc.packages {
+            var shouldRemove = false
+            if let id = pkg.id, !seenUUIDs.insert(id).inserted {
+                shouldRemove = true
+            }
+            if let src = pkg.source {
+                if planIDsByPath[src.path]?.contains(src.id) != true {
+                    shouldRemove = true
+                }
+            }
+            if shouldRemove {
+                rangesToRemove.append(pkg.range)
+            }
+        }
+
+        if !rangesToRemove.isEmpty {
+            let output = NSMutableString(string: notebookDoc.source)
+            for range in rangesToRemove.sorted(by: { $0.location > $1.location }) {
+                output.deleteCharacters(in: range)
+            }
+            try writeAssignedIDs(
+                Data((output as String).utf8),
+                replacing: Data(notebookDoc.source.utf8),
+                in: notebookURL
+            )
+        }
+
+        let defaultPlan = plans.first
+        try syncStudentCompletionChecklist(for: student, planURL: defaultPlan)
+        return issuesBefore.count
+    }
+
     static func readDocument(_ url: URL) throws -> TeachingMarkdownLabDocument {
         try TeachingMarkdownLabDocument(source: String(contentsOf: url, encoding: .utf8))
     }
@@ -573,6 +1162,131 @@ enum TeachingMarkdownLabStorage {
         if let coordinationError { throw coordinationError }
         guard let result else { throw TeachingCloudFileAccess.AccessError.coordination }
         try result.get()
+    }
+
+    static func lessonPlans() throws -> [URL] {
+        let folder = try directory("教案")
+        let defaultURL = folder.appendingPathComponent("示例教案.md")
+        if !FileManager.default.fileExists(atPath: defaultURL.path) {
+            let sample = """
+            # 示例教案
+
+            ## 第一课
+
+            ### 例题
+
+            求方程 $2x + 1 = 7$ 的解。
+
+            | 项目 | 内容 |
+            | --- | --- |
+            | 知识点 | 一元一次方程 |
+
+            """
+            do {
+                let registeredSample = try TeachingMarkdownLabDocument(source: sample).assigningMissingIDs()
+                try Data(registeredSample.utf8).write(to: defaultURL, options: .withoutOverwriting)
+            } catch CocoaError.fileWriteFileExists {
+                // Another window has already created the sample.
+            }
+        }
+        let items = try FileManager.default.contentsOfDirectory(
+            at: folder,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        )
+        return items
+            .filter { $0.pathExtension.lowercased() == "md" }
+            .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+    }
+
+    static func createLessonPlan(named rawName: String) throws -> URL {
+        let folder = try directory("教案")
+        let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stripped = trimmed.lowercased().hasSuffix(".md")
+            ? String(trimmed.dropLast(3)).trimmingCharacters(in: .whitespacesAndNewlines)
+            : trimmed
+        let baseName = sanitizeExportFilename(stripped.isEmpty ? "新教案" : stripped)
+        let finalBase = baseName.isEmpty ? "新教案" : baseName
+        let url = folder.appendingPathComponent("\(finalBase).md")
+        if !FileManager.default.fileExists(atPath: url.path) {
+            let initial = "# \(finalBase)\n\n## 第一章\n\n"
+            try Data(initial.utf8).write(to: url, options: .withoutOverwriting)
+        }
+        let doc = try readDocument(url)
+        try syncLessonPlanChecklistTemplate(document: doc, planURL: url)
+        return url
+    }
+
+    static func moveLessonPackage(
+        sourceID: UUID,
+        fromPlan: URL,
+        toPlan: URL,
+        afterHeadingTitle: String?,
+        student: Int
+    ) throws {
+        let fromDoc = try readDocument(fromPlan)
+        let (newFromSource, rawPackage) = try fromDoc.removingPackage(id: sourceID)
+        let rebasedRaw = TeachingMarkdownLabDocument.rebasingInlineLinks(
+            in: rawPackage,
+            from: fromPlan,
+            to: toPlan
+        )
+        let samePlan = fromPlan.standardizedFileURL == toPlan.standardizedFileURL
+        let toDoc = samePlan ? try TeachingMarkdownLabDocument(source: newFromSource) : try readDocument(toPlan)
+        let newToSource = try toDoc.insertingRawPackage(rebasedRaw, afterHeadingTitle: afterHeadingTitle)
+
+        if samePlan {
+            try writeAssignedIDs(Data(newToSource.utf8), replacing: Data(fromDoc.source.utf8), in: fromPlan)
+        } else {
+            let oldFromData = Data(fromDoc.source.utf8)
+            let oldToData = Data(toDoc.source.utf8)
+            let newFromData = Data(newFromSource.utf8)
+            let newToData = Data(newToSource.utf8)
+            var coordinationError: NSError?
+            var result: Result<Void, Error>?
+            NSFileCoordinator().coordinate(
+                writingItemAt: toPlan, options: .forReplacing,
+                writingItemAt: fromPlan, options: .forReplacing, error: &coordinationError
+            ) { destURL, srcURL in
+                result = Result {
+                    guard try Data(contentsOf: destURL) == oldToData else {
+                        throw TeachingCloudFileAccess.AccessError.changed(destURL.lastPathComponent)
+                    }
+                    guard try Data(contentsOf: srcURL) == oldFromData else {
+                        throw TeachingCloudFileAccess.AccessError.changed(srcURL.lastPathComponent)
+                    }
+                    try newToData.write(to: destURL, options: .atomic)
+                    do {
+                        try newFromData.write(to: srcURL, options: .atomic)
+                    } catch {
+                        try oldToData.write(to: destURL, options: .atomic)
+                        throw error
+                    }
+                }
+            }
+            if let coordinationError { throw coordinationError }
+            guard let result else { throw TeachingCloudFileAccess.AccessError.coordination }
+            try result.get()
+        }
+
+        if !samePlan {
+            let notebookURL = try notebook(for: student)
+            let notebookDoc = try readDocument(notebookURL)
+            let fromPath = "教案/\(fromPlan.lastPathComponent)"
+            let toPath = "教案/\(toPlan.lastPathComponent)"
+            let relinked = try notebookDoc.relinkingSource(id: sourceID, fromPath: fromPath, toPath: toPath)
+            if relinked != notebookDoc.source {
+                try writeAssignedIDs(Data(relinked.utf8), replacing: Data(notebookDoc.source.utf8), in: notebookURL)
+            }
+        }
+
+        let updatedFromDoc = try readDocument(fromPlan)
+        try syncLessonPlanChecklistTemplate(document: updatedFromDoc, planURL: fromPlan)
+        if !samePlan {
+            let updatedToDoc = try readDocument(toPlan)
+            try syncLessonPlanChecklistTemplate(document: updatedToDoc, planURL: toPlan)
+        }
+        try syncStudentCompletionChecklist(for: student, planURL: toPlan)
     }
 
     static func lessonPlan() throws -> URL {
@@ -686,9 +1400,9 @@ enum TeachingMarkdownLabStorage {
         try Data(content.utf8).write(to: url, options: .atomic)
     }
 
-    static func syncStudentCompletionChecklist(for student: Int) throws {
+    static func syncStudentCompletionChecklist(for student: Int, planURL explicitPlanURL: URL? = nil) throws {
         let notebookURL = try notebook(for: student)
-        let planURL = try lessonPlan()
+        let planURL = try explicitPlanURL ?? lessonPlan()
         let sourcePath = "教案/\(planURL.lastPathComponent)"
         let planDoc = try readDocument(planURL)
         let notebookDoc = try readDocument(notebookURL)
@@ -888,5 +1602,1171 @@ enum TeachingMarkdownLabStorage {
             .appendingPathComponent(name, isDirectory: true)
         try manager.createDirectory(at: folder, withIntermediateDirectories: true)
         return folder
+    }
+}
+
+
+// MARK: - Folder-Level Transaction Lock
+
+actor TeachingMarkdownFolderLock {
+    static let shared = TeachingMarkdownFolderLock()
+    private var activeKeys = Set<String>()
+    private var waiters: [String: [CheckedContinuation<Void, Never>]] = [:]
+
+    func withLock<T>(folderURL: URL, operation: () throws -> T) async rethrows -> T {
+        let key = folderURL.standardizedFileURL.path
+        while activeKeys.contains(key) {
+            await withCheckedContinuation { continuation in
+                waiters[key, default: []].append(continuation)
+            }
+        }
+        activeKeys.insert(key)
+        defer {
+            activeKeys.remove(key)
+            if var queue = waiters[key], !queue.isEmpty {
+                let next = queue.removeFirst()
+                waiters[key] = queue.isEmpty ? nil : queue
+                next.resume()
+            }
+        }
+        return try operation()
+    }
+}
+
+// MARK: - Real Student Storage Extensions
+
+extension TeachingMarkdownLabStorage {
+    static func realStudentFolder(for student: TeachingStudentItem) throws -> URL {
+        let folder = try ArchiveStorage.ensureArchiveRoot()
+            .appendingPathComponent("学生", isDirectory: true)
+            .appendingPathComponent(student.name, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
+    static func realLessonPlans() throws -> [URL] {
+        if let root = try? LessonPlanStorage.lessonPlanRootURL(),
+           let items = try? FileManager.default.contentsOfDirectory(
+               at: root,
+               includingPropertiesForKeys: nil,
+               options: [.skipsHiddenFiles]
+           ) {
+            let mdFiles = items
+                .filter { $0.pathExtension.lowercased() == "md" }
+                .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+            if !mdFiles.isEmpty {
+                return mdFiles
+            }
+        }
+        return try lessonPlans()
+    }
+
+    static func notebook(in folder: URL, studentName: String) throws -> URL {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent("随堂笔记·\(studentName).md")
+        if !FileManager.default.fileExists(atPath: url.path) {
+            do {
+                try Data("# \(studentName) 随堂笔记\n\n".utf8).write(to: url, options: .withoutOverwriting)
+            } catch CocoaError.fileWriteFileExists {
+                // Already created.
+            }
+        }
+        return url
+    }
+
+    static func completionChecklistURL(in folder: URL, studentName: String) -> URL {
+        folder.appendingPathComponent("完成情况清单·\(studentName).csv")
+    }
+
+    static func todayClassInfoURL(in folder: URL, on date: Date = Date()) -> URL {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd"
+        formatter.timeZone = TimeZone(identifier: "Asia/Shanghai")
+        let stamp = formatter.string(from: date)
+        return folder.appendingPathComponent("上课信息·\(stamp).md")
+    }
+
+    @discardableResult
+    static func ensureTodayClassInfo(in folder: URL, studentName: String, on date: Date = Date()) throws -> URL {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let classInfoURL = todayClassInfoURL(in: folder, on: date)
+        if !FileManager.default.fileExists(atPath: classInfoURL.path) {
+            let stamp = classInfoURL.deletingPathExtension().lastPathComponent.replacingOccurrences(of: "上课信息·", with: "")
+            let header = "# \(studentName) 上课信息（\(stamp)）\n\n- 课程内容：\n"
+            do {
+                try Data(header.utf8).write(to: classInfoURL, options: .withoutOverwriting)
+            } catch CocoaError.fileWriteFileExists {
+                // Already created.
+            }
+        }
+        return classInfoURL
+    }
+
+    static func appendTitlesToTodayClassInfo(_ titles: [String], in folder: URL, studentName: String) throws {
+        guard !titles.isEmpty else { return }
+        let url = try ensureTodayClassInfo(in: folder, studentName: studentName)
+        var content = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        let additions = titles.map { "  - \($0)" }.joined(separator: "\n")
+        if !content.hasSuffix("\n") { content += "\n" }
+        content += additions + "\n"
+        try Data(content.utf8).write(to: url, options: .atomic)
+    }
+
+    static func syncStudentCompletionChecklist(in folder: URL, studentName: String, planURL: URL) throws {
+        let notebookURL = try notebook(in: folder, studentName: studentName)
+        let sourcePath = "教案/\(planURL.lastPathComponent)"
+        let planDoc = try readDocument(planURL)
+        let notebookDoc = try readDocument(notebookURL)
+        let templateRows = try syncLessonPlanChecklistTemplate(document: planDoc, planURL: planURL)
+        let completedUUIDs = Set(notebookDoc.packages.compactMap {
+            $0.source?.path == sourcePath ? $0.source?.id.uuidString : nil
+        })
+        let completionRows = templateRows.map { row -> ChecklistTemplateRow in
+            var next = row
+            if row.level == 3, !row.sourceID.isEmpty {
+                next.status = completedUUIDs.contains(row.sourceID) ? 1 : 0
+            } else {
+                next.status = 0
+            }
+            return next
+        }
+        let checklistURL = completionChecklistURL(in: folder, studentName: studentName)
+        let existingMeta = (try? ArchiveStorage.readChecklistDocument(fileURL: checklistURL))?.1
+        let meta = existingMeta ?? ChecklistDocumentMeta(
+            id: UUID().uuidString,
+            title: "完成情况清单·\(studentName)",
+            templateID: planURL.lastPathComponent,
+            createdAt: ISO8601DateFormatter().string(from: Date()),
+            type: "tablelist"
+        )
+        try ArchiveStorage.writeChecklistDocument(fileURL: checklistURL, rows: completionRows, meta: meta)
+    }
+
+    static func prepareForTeaching(
+        in folder: URL,
+        studentName: String,
+        planURL: URL,
+        createClassInfo: Bool = true
+    ) throws -> (notebook: URL, updatedCount: Int, removedCount: Int, completedCount: Int, classInfoCreated: Bool) {
+        let notebookURL = try notebook(in: folder, studentName: studentName)
+        let sourcePath = "教案/\(planURL.lastPathComponent)"
+        let planDoc = try readDocument(planURL)
+        let notebookDoc = try readDocument(notebookURL)
+
+        let templateRows = try syncLessonPlanChecklistTemplate(document: planDoc, planURL: planURL)
+
+        let (rebuiltDoc, updatedCount, removedCount) = try notebookDoc.rebuildingFromPlan(planDoc, sourcePath: sourcePath)
+        if rebuiltDoc.source != notebookDoc.source {
+            try writeAssignedIDs(
+                Data(rebuiltDoc.source.utf8),
+                replacing: Data(notebookDoc.source.utf8),
+                in: notebookURL
+            )
+        }
+
+        let completedUUIDs = Set(rebuiltDoc.packages.compactMap {
+            $0.source?.path == sourcePath ? $0.source?.id.uuidString : nil
+        })
+        let completionRows = templateRows.map { row -> ChecklistTemplateRow in
+            var next = row
+            if row.level == 3, !row.sourceID.isEmpty {
+                next.status = completedUUIDs.contains(row.sourceID) ? 1 : 0
+            } else {
+                next.status = 0
+            }
+            return next
+        }
+        let checklistURL = completionChecklistURL(in: folder, studentName: studentName)
+        let existingMeta = (try? ArchiveStorage.readChecklistDocument(fileURL: checklistURL))?.1
+        let meta = existingMeta ?? ChecklistDocumentMeta(
+            id: UUID().uuidString,
+            title: "完成情况清单·\(studentName)",
+            templateID: planURL.lastPathComponent,
+            createdAt: ISO8601DateFormatter().string(from: Date()),
+            type: "tablelist"
+        )
+        try ArchiveStorage.writeChecklistDocument(fileURL: checklistURL, rows: completionRows, meta: meta)
+
+        var classInfoCreated = false
+        if createClassInfo {
+            let classInfoURL = todayClassInfoURL(in: folder)
+            if !FileManager.default.fileExists(atPath: classInfoURL.path) {
+                let stamp = classInfoURL.deletingPathExtension().lastPathComponent.replacingOccurrences(of: "上课信息·", with: "")
+                let header = "# \(studentName) 上课信息（\(stamp)）\n\n- 课程内容：\n"
+                do {
+                    try Data(header.utf8).write(to: classInfoURL, options: .withoutOverwriting)
+                    classInfoCreated = true
+                } catch CocoaError.fileWriteFileExists {
+                    classInfoCreated = false
+                }
+            }
+        }
+
+        return (notebookURL, updatedCount, removedCount, completedUUIDs.count, classInfoCreated)
+    }
+
+    static func studentFiles(in folder: URL) throws -> [URL] {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let items = try FileManager.default.contentsOfDirectory(
+            at: folder,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        )
+        return items.sorted {
+            $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
+        }
+    }
+
+    static func checkConsistency(in folder: URL, studentName: String, plans: [URL]) throws -> [ConsistencyIssue] {
+        var issues: [ConsistencyIssue] = []
+        let notebookURL = try notebook(in: folder, studentName: studentName)
+        let notebookDoc = try readDocument(notebookURL)
+        var planIDsByPath: [String: Set<UUID>] = [:]
+        for planURL in plans {
+            let path = "教案/\(planURL.lastPathComponent)"
+            if let doc = try? readDocument(planURL) {
+                planIDsByPath[path] = Set(doc.packages.compactMap(\.id))
+            }
+        }
+
+        var seenUUIDs = Set<UUID>()
+        for pkg in notebookDoc.packages {
+            if let id = pkg.id, !seenUUIDs.insert(id).inserted {
+                issues.append(ConsistencyIssue(
+                    kind: .duplicateUUID,
+                    title: pkg.title.isEmpty ? "空标题" : pkg.title,
+                    detail: "随堂笔记中存在重复 UUID：\(id.uuidString)"
+                ))
+            }
+            if let src = pkg.source {
+                if let validIDs = planIDsByPath[src.path], validIDs.contains(src.id) {
+                    continue
+                }
+                issues.append(ConsistencyIssue(
+                    kind: .orphanPackage,
+                    title: pkg.title.isEmpty ? "空标题" : pkg.title,
+                    detail: "引用的母本 \(src.path) (\(src.id.uuidString)) 不存在"
+                ))
+            }
+        }
+
+        let checklistURL = completionChecklistURL(in: folder, studentName: studentName)
+        if FileManager.default.fileExists(atPath: checklistURL.path),
+           let (rows, _) = try? ArchiveStorage.readChecklistDocument(fileURL: checklistURL) {
+            let notebookLinks = Set(notebookDoc.packages.compactMap { pkg -> String? in
+                guard let src = pkg.source else { return nil }
+                return "\(src.path)#\(src.id.uuidString)"
+            })
+            for row in rows where row.level == 3 && !row.sourceID.isEmpty {
+                let key = "\(row.sourceFile)#\(row.sourceID)"
+                let inNotebook = notebookLinks.contains(key)
+                let markedDone = row.status == 1
+                if inNotebook != markedDone {
+                    issues.append(ConsistencyIssue(
+                        kind: .checklistMismatch,
+                        title: row.task,
+                        detail: markedDone ? "清单标记已完成，但随堂笔记中不存在" : "随堂笔记已包含，但清单未标记完成"
+                    ))
+                }
+            }
+        }
+
+        return issues
+    }
+
+    @discardableResult
+    static func fixConsistency(in folder: URL, studentName: String, plans: [URL]) throws -> Int {
+        let issuesBefore = try checkConsistency(in: folder, studentName: studentName, plans: plans)
+        let notebookURL = try notebook(in: folder, studentName: studentName)
+        let notebookDoc = try readDocument(notebookURL)
+        var planIDsByPath: [String: Set<UUID>] = [:]
+        for planURL in plans {
+            let path = "教案/\(planURL.lastPathComponent)"
+            if let doc = try? readDocument(planURL) {
+                planIDsByPath[path] = Set(doc.packages.compactMap(\.id))
+                try? syncLessonPlanChecklistTemplate(document: doc, planURL: planURL)
+            }
+        }
+
+        var seenUUIDs = Set<UUID>()
+        var rangesToRemove: [NSRange] = []
+        for pkg in notebookDoc.packages {
+            var shouldRemove = false
+            if let id = pkg.id, !seenUUIDs.insert(id).inserted {
+                shouldRemove = true
+            }
+            if let src = pkg.source {
+                if planIDsByPath[src.path]?.contains(src.id) != true {
+                    shouldRemove = true
+                }
+            }
+            if shouldRemove {
+                rangesToRemove.append(pkg.range)
+            }
+        }
+
+        if !rangesToRemove.isEmpty {
+            let output = NSMutableString(string: notebookDoc.source)
+            for range in rangesToRemove.sorted(by: { $0.location > $1.location }) {
+                output.deleteCharacters(in: range)
+            }
+            try writeAssignedIDs(
+                Data((output as String).utf8),
+                replacing: Data(notebookDoc.source.utf8),
+                in: notebookURL
+            )
+        }
+
+        if let defaultPlan = plans.first {
+            try syncStudentCompletionChecklist(in: folder, studentName: studentName, planURL: defaultPlan)
+        }
+        return issuesBefore.count
+    }
+
+    static func moveLessonPackage(
+        sourceID: UUID,
+        fromPlan: URL,
+        toPlan: URL,
+        afterHeadingTitle: String?,
+        studentFolder: URL,
+        studentName: String
+    ) throws {
+        let fromDoc = try readDocument(fromPlan)
+        let (newFromSource, rawPackage) = try fromDoc.removingPackage(id: sourceID)
+        let rebasedRaw = TeachingMarkdownLabDocument.rebasingInlineLinks(
+            in: rawPackage,
+            from: fromPlan,
+            to: toPlan
+        )
+        let samePlan = fromPlan.standardizedFileURL == toPlan.standardizedFileURL
+        let toDoc = samePlan ? try TeachingMarkdownLabDocument(source: newFromSource) : try readDocument(toPlan)
+        let newToSource = try toDoc.insertingRawPackage(rebasedRaw, afterHeadingTitle: afterHeadingTitle)
+
+        if samePlan {
+            try writeAssignedIDs(Data(newToSource.utf8), replacing: Data(fromDoc.source.utf8), in: fromPlan)
+        } else {
+            let oldFromData = Data(fromDoc.source.utf8)
+            let oldToData = Data(toDoc.source.utf8)
+            let newFromData = Data(newFromSource.utf8)
+            let newToData = Data(newToSource.utf8)
+            var coordinationError: NSError?
+            var result: Result<Void, Error>?
+            NSFileCoordinator().coordinate(
+                writingItemAt: toPlan, options: .forReplacing,
+                writingItemAt: fromPlan, options: .forReplacing, error: &coordinationError
+            ) { destURL, srcURL in
+                result = Result {
+                    guard try Data(contentsOf: destURL) == oldToData else {
+                        throw TeachingCloudFileAccess.AccessError.changed(destURL.lastPathComponent)
+                    }
+                    guard try Data(contentsOf: srcURL) == oldFromData else {
+                        throw TeachingCloudFileAccess.AccessError.changed(srcURL.lastPathComponent)
+                    }
+                    try newToData.write(to: destURL, options: .atomic)
+                    do {
+                        try newFromData.write(to: srcURL, options: .atomic)
+                    } catch {
+                        try oldToData.write(to: destURL, options: .atomic)
+                        throw error
+                    }
+                }
+            }
+            if let coordinationError { throw coordinationError }
+            guard let result else { throw TeachingCloudFileAccess.AccessError.coordination }
+            try result.get()
+        }
+
+        if !samePlan {
+            let notebookURL = try notebook(in: studentFolder, studentName: studentName)
+            let notebookDoc = try readDocument(notebookURL)
+            let fromPath = "教案/\(fromPlan.lastPathComponent)"
+            let toPath = "教案/\(toPlan.lastPathComponent)"
+            let relinked = try notebookDoc.relinkingSource(id: sourceID, fromPath: fromPath, toPath: toPath)
+            if relinked != notebookDoc.source {
+                try writeAssignedIDs(Data(relinked.utf8), replacing: Data(notebookDoc.source.utf8), in: notebookURL)
+            }
+        }
+
+        let updatedFromDoc = try readDocument(fromPlan)
+        try syncLessonPlanChecklistTemplate(document: updatedFromDoc, planURL: fromPlan)
+        if !samePlan {
+            let updatedToDoc = try readDocument(toPlan)
+            try syncLessonPlanChecklistTemplate(document: updatedToDoc, planURL: toPlan)
+        }
+        try syncStudentCompletionChecklist(in: studentFolder, studentName: studentName, planURL: toPlan)
+    }
+}
+
+// MARK: - Production Markdown Course View
+
+struct TeachingMarkdownCourseView: View {
+    let student: TeachingStudentItem
+    var initialMode: TeachingCoursePageView.CourseMode = .teaching
+    var isEmbedded: Bool = false
+    var onClose: (() -> Void)? = nil
+    var onStudentRenamed: ((UUID, String) -> Void)? = nil
+
+    @State private var notebookURL: URL?
+    @State private var currentPlanURL: URL?
+    @State private var availablePlans: [URL] = []
+    @State private var notebookEdit: MarkdownEditorView.SourceEdit?
+    @State private var lessonSelection: CourseLessonSelection?
+    @State private var pendingUpdate: CourseUpdatePresentation?
+    @State private var previewFileURL: URL?
+    @State private var lastInsertBackup: (notebook: URL, previousSource: String)?
+    @State private var updateStatus: String?
+    @State private var errorMessage: String?
+    @State private var isLoadingLessonPackages = false
+    @State private var isFinishing = false
+    @State private var exportedPDF: URL?
+    @State private var consistencyIssues: [TeachingMarkdownLabStorage.ConsistencyIssue] = []
+    @State private var showingConsistencySheet = false
+    @State private var studentFiles: [URL] = []
+    @State private var renamingFile: URL?
+    @State private var renameDraft = ""
+
+    private struct CourseLessonSelection: Identifiable {
+        let id = UUID()
+        let plan: URL
+        let availablePlans: [URL]
+        let notebook: URL
+        let document: TeachingMarkdownLabDocument
+        let sourcePath: String
+        let completed: Set<UUID>
+    }
+
+    private struct CourseUpdatePresentation: Identifiable {
+        let id = UUID()
+        let update: TeachingMarkdownLabDocument.Update
+        let availablePlans: [URL]
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                if let onClose, notebookURL == nil {
+                    Button("返回名单", systemImage: "chevron.left") { onClose() }
+                }
+                Text("\(student.name) · \(notebookURL == nil ? "上课准备" : "随堂笔记")")
+                    .font(.headline)
+                Spacer()
+                Button("一致性检查", systemImage: "checkmark.shield") {
+                    runConsistencyCheck()
+                }
+                if let notebook = notebookURL {
+                    Button("随堂", systemImage: "list.bullet.rectangle") {
+                        Task { await chooseLessonPackages(for: notebook) }
+                    }
+                    .disabled(isLoadingLessonPackages)
+                    Button("更新", systemImage: "arrow.clockwise") { previewUpdate(notebook) }
+                    Button("上课信息", systemImage: "doc.text") { openTodayClassInfo() }
+                    if lastInsertBackup?.notebook == notebook {
+                        Button("撤销插入", systemImage: "arrow.uturn.backward") { undoLastInsertion() }
+                    }
+                    Button("退出", systemImage: "rectangle.portrait.and.arrow.right") {
+                        exitClass(notebook)
+                    }
+                    Button(isFinishing ? "正在导出…" : "下课", systemImage: "stop.fill") {
+                        finishClass(notebook)
+                    }
+                    .disabled(isFinishing)
+                }
+            }
+            .disabled(isFinishing)
+            .padding(.horizontal)
+            .padding(.top, 8)
+
+            if let notebook = notebookURL {
+                MarkdownEditorView(
+                    fileURL: notebook,
+                    isEmbedded: true,
+                    sourceEdit: notebookEdit,
+                    isLessonLab: true,
+                    deletesLessonPackageOnHeadingRemoval: true
+                )
+                .id(notebook)
+            } else {
+                HStack(spacing: 12) {
+                    Button("开课", systemImage: "play.fill") { startClass(createClassInfo: true) }
+                        .buttonStyle(.borderedProminent)
+                    Button("刷新并编辑笔记", systemImage: "doc.text.magnifyingglass") {
+                        startClass(createClassInfo: false)
+                    }
+                }
+                .padding(.horizontal)
+
+                if let exportedPDF {
+                    ShareLink(item: exportedPDF) {
+                        Label("分享随堂笔记 PDF", systemImage: "square.and.arrow.up")
+                    }
+                    .padding(.horizontal)
+                }
+
+                Divider()
+                    .padding(.horizontal)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("学生文件").font(.subheadline.weight(.semibold))
+                        Spacer()
+                        Button("刷新", systemImage: "arrow.clockwise") { reloadStudentFiles() }
+                            .controlSize(.small)
+                    }
+                    .padding(.horizontal)
+
+                    if studentFiles.isEmpty {
+                        Text("暂无文件")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal)
+                    } else {
+                        List(studentFiles, id: \.self) { fileURL in
+                            let isDir = (try? fileURL.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                            let isMarkdown = fileURL.pathExtension.lowercased() == "md"
+                            HStack {
+                                Button {
+                                    if isMarkdown {
+                                        previewFileURL = fileURL
+                                    } else {
+                                        #if os(macOS)
+                                        NSWorkspace.shared.open(fileURL)
+                                        #endif
+                                    }
+                                } label: {
+                                    Label(
+                                        fileURL.lastPathComponent,
+                                        systemImage: isDir ? "folder" : (isMarkdown ? "doc.text" : "doc")
+                                    )
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+
+                                Button("重命名") {
+                                    renamingFile = fileURL
+                                    renameDraft = fileURL.lastPathComponent
+                                }
+                                .buttonStyle(.borderless)
+                                .controlSize(.small)
+
+                                Button("删除", role: .destructive) {
+                                    trashStudentFile(fileURL)
+                                }
+                                .buttonStyle(.borderless)
+                                .controlSize(.small)
+                            }
+                        }
+                        .scrollContentBackground(.hidden)
+                    }
+                }
+            }
+
+            if let updateStatus {
+                Text(updateStatus)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal)
+                    .padding(.bottom, 6)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .preference(key: MainWindowSubpages.self, value: [student.name])
+        .onAppear { reloadStudentFiles() }
+        .onDisappear {
+            if let notebookURL, TeachingClassSessionCenter.shared.isActive(for: notebookURL.path) {
+                TeachingClassSessionCenter.shared.end()
+            }
+        }
+        .sheet(item: $lessonSelection) { selection in
+            TeachingMarkdownLabLessonPicker(
+                currentPlan: selection.plan,
+                availablePlans: selection.availablePlans,
+                rows: selection.document.checklistRows(sourcePath: selection.sourcePath, completedIDs: selection.completed),
+                canUndoLastInsert: lastInsertBackup?.notebook == selection.notebook,
+                onSelectPlan: { nextPlan in
+                    Task { await chooseLessonPackages(for: selection.notebook, plan: nextPlan) }
+                },
+                onMovePackage: { sourceID, targetPlan, afterHeading in
+                    moveLessonPackage(
+                        sourceID: sourceID,
+                        fromPlan: selection.plan,
+                        toPlan: targetPlan,
+                        afterHeadingTitle: afterHeading,
+                        notebook: selection.notebook
+                    )
+                },
+                onInsert: { ids in
+                    lessonSelection = nil
+                    requestInsertion(ids, selection: selection)
+                },
+                onRemoveCompleted: { id in
+                    lessonSelection = nil
+                    requestRemoval(id, selection: selection)
+                },
+                onUndoLastInsert: {
+                    lessonSelection = nil
+                    undoLastInsertion()
+                }
+            )
+        }
+        .sheet(item: $pendingUpdate) { presentation in
+            TeachingMarkdownLabUpdatePicker(
+                items: presentation.update.items,
+                currentPlanURL: presentation.update.planURL,
+                availablePlans: presentation.availablePlans
+            ) { selected, targetPlanURL, afterHeadingTitle, resolutions in
+                pendingUpdate = nil
+                applyUpdate(
+                    presentation.update,
+                    selected: selected,
+                    targetPlanURL: targetPlanURL,
+                    afterHeadingTitle: afterHeadingTitle,
+                    resolutions: resolutions
+                )
+            }
+        }
+        .sheet(isPresented: $showingConsistencySheet) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("一致性检查结果").font(.headline)
+                    Spacer()
+                    Button("完成") { showingConsistencySheet = false }
+                }
+                if consistencyIssues.isEmpty {
+                    ContentUnavailableView("未发现一致性问题", systemImage: "checkmark.seal")
+                } else {
+                    List(consistencyIssues) { issue in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text(issue.kind.rawValue)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.orange)
+                                Text(issue.title).font(.body.weight(.medium))
+                            }
+                            Text(issue.detail)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                HStack {
+                    Spacer()
+                    if !consistencyIssues.isEmpty {
+                        Button("一键修复") { fixConsistency() }
+                            .buttonStyle(.borderedProminent)
+                    }
+                }
+            }
+            .padding()
+            .frame(minWidth: 440, minHeight: 320)
+        }
+        .sheet(isPresented: Binding(
+            get: { previewFileURL != nil },
+            set: { if !$0 { previewFileURL = nil } }
+        )) {
+            if let url = previewFileURL {
+                VStack(spacing: 0) {
+                    HStack {
+                        Text(url.deletingPathExtension().lastPathComponent).font(.headline)
+                        Spacer()
+                        Button("完成") { previewFileURL = nil }
+                    }
+                    .padding()
+                    Divider()
+                    MarkdownEditorView(fileURL: url, isEmbedded: true)
+                        .id(url)
+                }
+                .frame(minWidth: 520, minHeight: 420)
+            }
+        }
+        .alert("重命名文件", isPresented: Binding(
+            get: { renamingFile != nil },
+            set: { if !$0 { renamingFile = nil } }
+        )) {
+            TextField("新文件名", text: $renameDraft)
+            Button("取消", role: .cancel) { renamingFile = nil }
+            Button("确定") { commitRename() }
+        } message: {
+            Text("输入新的文件名（保留扩展名）。")
+        }
+        .alert("操作失败", isPresented: Binding(
+            get: { errorMessage != nil },
+            set: { if !$0 { errorMessage = nil } }
+        )) {
+            Button("好", role: .cancel) { errorMessage = nil }
+        } message: {
+            Text(errorMessage ?? "")
+        }
+    }
+
+    private func resolvePlansAndDefault() throws -> (plans: [URL], active: URL) {
+        let plans = try TeachingMarkdownLabStorage.realLessonPlans()
+        availablePlans = plans
+        let active: URL
+        if let current = currentPlanURL, plans.contains(current) {
+            active = current
+        } else if let first = plans.first {
+            active = first
+        } else {
+            active = try TeachingMarkdownLabStorage.lessonPlan()
+        }
+        currentPlanURL = active
+        return (plans, active)
+    }
+
+    private func startClass(createClassInfo: Bool) {
+        Task {
+            do {
+                let folder = try TeachingMarkdownLabStorage.realStudentFolder(for: student)
+                let (_, activePlan) = try resolvePlansAndDefault()
+                let result = try await TeachingMarkdownFolderLock.shared.withLock(folderURL: folder) {
+                    try TeachingMarkdownLabStorage.prepareForTeaching(
+                        in: folder,
+                        studentName: student.name,
+                        planURL: activePlan,
+                        createClassInfo: createClassInfo
+                    )
+                }
+                notebookEdit = nil
+                exportedPDF = nil
+                notebookURL = result.notebook
+                TeachingClassSessionCenter.shared.start(
+                    kind: createClassInfo ? .teaching : .notes,
+                    notebookPath: result.notebook.path,
+                    studentName: student.name,
+                    onOpenLessonChecklist: {
+                        Task { await chooseLessonPackages(for: result.notebook) }
+                    },
+                    onUpdate: {
+                        previewUpdate(result.notebook)
+                    },
+                    onOpenReflection: {
+                        openTodayClassInfo()
+                    },
+                    onFinishClass: {
+                        finishClass(result.notebook)
+                    },
+                    onExitSession: {
+                        exitClass(result.notebook)
+                    }
+                )
+                var parts = ["完成清单 \(result.completedCount) 项"]
+                if result.updatedCount > 0 { parts.append("同步 \(result.updatedCount) 题") }
+                if result.removedCount > 0 { parts.append("清理已删母本 \(result.removedCount) 题") }
+                if result.classInfoCreated { parts.append("已建当日上课信息") }
+                updateStatus = (createClassInfo ? "开课就绪：" : "已刷新并打开随堂笔记：") + parts.joined(separator: "，") + "。"
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func chooseLessonPackages(for notebook: URL, plan explicitPlan: URL? = nil) async {
+        guard !isLoadingLessonPackages else { return }
+        isLoadingLessonPackages = true
+        defer { isLoadingLessonPackages = false }
+        do {
+            let (plans, activeDefault) = try resolvePlansAndDefault()
+            let plan = explicitPlan ?? activeDefault
+            currentPlanURL = plan
+            let sourcePath = "教案/\(plan.lastPathComponent)"
+            let (document, completed) = try await Task.detached(priority: .userInitiated) {
+                let data = try TeachingCloudFileAccess.read(plan)
+                guard let source = String(data: data, encoding: .utf8) else {
+                    throw CocoaError(.fileReadInapplicableStringEncoding)
+                }
+                let document = try TeachingMarkdownLabDocument(source: source)
+                let saved = try TeachingMarkdownLabDocument(source: String(contentsOf: notebook, encoding: .utf8))
+                let completed = Set(saved.packages.compactMap { $0.source?.path == sourcePath ? $0.source?.id : nil })
+                return (document, completed)
+            }.value
+            guard notebookURL == notebook else { return }
+            lessonSelection = CourseLessonSelection(
+                plan: plan,
+                availablePlans: plans,
+                notebook: notebook,
+                document: document,
+                sourcePath: sourcePath,
+                completed: completed
+            )
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func moveLessonPackage(
+        sourceID: UUID,
+        fromPlan: URL,
+        toPlan: URL,
+        afterHeadingTitle: String?,
+        notebook: URL
+    ) {
+        Task {
+            do {
+                let folder = try TeachingMarkdownLabStorage.realStudentFolder(for: student)
+                try await TeachingMarkdownFolderLock.shared.withLock(folderURL: folder) {
+                    try TeachingMarkdownLabStorage.moveLessonPackage(
+                        sourceID: sourceID,
+                        fromPlan: fromPlan,
+                        toPlan: toPlan,
+                        afterHeadingTitle: afterHeadingTitle,
+                        studentFolder: folder,
+                        studentName: student.name
+                    )
+                }
+                updateStatus = "已将题目移至「\(toPlan.deletingPathExtension().lastPathComponent)」并同步清单。"
+                await chooseLessonPackages(for: notebook, plan: fromPlan)
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func requestInsertion(_ ids: [UUID], selection: CourseLessonSelection) {
+        let titlesByID = Dictionary(
+            uniqueKeysWithValues: selection.document.packages.compactMap { pkg -> (UUID, String)? in
+                guard let id = pkg.id else { return nil }
+                return (id, pkg.title)
+            }
+        )
+        let insertedTitles = ids.compactMap { titlesByID[$0] }
+        notebookEdit = MarkdownEditorView.SourceEdit(apply: { source in
+            let diskData = try TeachingCloudFileAccess.read(selection.plan)
+            guard diskData == Data(selection.document.source.utf8) else {
+                throw TeachingCloudFileAccess.AccessError.changed(selection.plan.lastPathComponent)
+            }
+            lastInsertBackup = (selection.notebook, source)
+            return try TeachingMarkdownLabDocument(source: source)
+                .inserting(packageIDs: ids, from: selection.document, sourcePath: selection.sourcePath) {
+                    TeachingMarkdownLabDocument.rebasingInlineLinks(
+                        in: $0, from: selection.plan, to: selection.notebook
+                    )
+                }
+        }, onError: { error in
+            errorMessage = error.localizedDescription
+        }, afterSave: { _ in
+            if let folder = try? TeachingMarkdownLabStorage.realStudentFolder(for: student) {
+                try? TeachingMarkdownLabStorage.syncStudentCompletionChecklist(
+                    in: folder,
+                    studentName: student.name,
+                    planURL: selection.plan
+                )
+                try? TeachingMarkdownLabStorage.appendTitlesToTodayClassInfo(
+                    insertedTitles,
+                    in: folder,
+                    studentName: student.name
+                )
+            }
+            updateStatus = "已插入 \(ids.count) 题并同步完成清单与上课信息。"
+        })
+    }
+
+    private func requestRemoval(_ sourceID: UUID, selection: CourseLessonSelection) {
+        notebookEdit = MarkdownEditorView.SourceEdit(apply: { source in
+            let doc = try TeachingMarkdownLabDocument(source: source)
+            let output = NSMutableString(string: source)
+            var removed = false
+            for pkg in doc.packages.reversed() where pkg.source?.path == selection.sourcePath && pkg.source?.id == sourceID {
+                output.deleteCharacters(in: pkg.range)
+                removed = true
+            }
+            return removed ? (output as String) : source
+        }, onError: { error in
+            errorMessage = error.localizedDescription
+        }, afterSave: { _ in
+            if let folder = try? TeachingMarkdownLabStorage.realStudentFolder(for: student) {
+                try? TeachingMarkdownLabStorage.syncStudentCompletionChecklist(
+                    in: folder,
+                    studentName: student.name,
+                    planURL: selection.plan
+                )
+            }
+            updateStatus = "已从随堂笔记移除该题并恢复为未完成。"
+        })
+    }
+
+    private func undoLastInsertion() {
+        guard let backup = lastInsertBackup else { return }
+        let restored = backup.previousSource
+        lastInsertBackup = nil
+        notebookEdit = MarkdownEditorView.SourceEdit(apply: { _ in
+            restored
+        }, onError: { error in
+            errorMessage = error.localizedDescription
+        }, afterSave: { _ in
+            if let folder = try? TeachingMarkdownLabStorage.realStudentFolder(for: student),
+               let plan = currentPlanURL {
+                try? TeachingMarkdownLabStorage.syncStudentCompletionChecklist(
+                    in: folder,
+                    studentName: student.name,
+                    planURL: plan
+                )
+            }
+            updateStatus = "已撤销上次插入并同步完成清单。"
+        })
+    }
+
+    private func previewUpdate(_ notebook: URL) {
+        notebookEdit = MarkdownEditorView.SourceEdit(apply: { $0 }, onError: { errorMessage = $0.localizedDescription }, afterSave: { _ in
+            let (plans, activePlan) = try resolvePlansAndDefault()
+            let update = try TeachingMarkdownLabDocument.Update(
+                notebook: TeachingMarkdownLabStorage.readDocument(notebook),
+                plan: TeachingMarkdownLabStorage.readDocument(activePlan),
+                notebookURL: notebook,
+                planURL: activePlan
+            )
+            pendingUpdate = CourseUpdatePresentation(update: update, availablePlans: plans)
+        })
+    }
+
+    private func applyUpdate(
+        _ update: TeachingMarkdownLabDocument.Update,
+        selected: Set<Int>,
+        targetPlanURL: URL,
+        afterHeadingTitle: String?,
+        resolutions: [Int: TeachingMarkdownLabDocument.Update.ConflictResolution]
+    ) {
+        notebookEdit = MarkdownEditorView.SourceEdit(apply: { $0 }, onError: { errorMessage = $0.localizedDescription }, afterSave: { _ in
+            let folder = try TeachingMarkdownLabStorage.realStudentFolder(for: student)
+            let samePlan = targetPlanURL.standardizedFileURL == update.planURL.standardizedFileURL
+            if samePlan {
+                let result = try update.applying(
+                    newItems: selected,
+                    afterHeadingTitle: afterHeadingTitle,
+                    resolutions: resolutions
+                )
+                try TeachingMarkdownLabStorage.commitUpdate(update, notebook: result.notebook, plan: result.plan)
+                let updatedPlan = try TeachingMarkdownLabDocument(source: result.plan)
+                try TeachingMarkdownLabStorage.syncLessonPlanChecklistTemplate(document: updatedPlan, planURL: update.planURL)
+                try TeachingMarkdownLabStorage.syncStudentCompletionChecklist(
+                    in: folder,
+                    studentName: student.name,
+                    planURL: update.planURL
+                )
+                updateStatus = "已回写 \(result.updated) 题，新入库 \(result.inserted) 题。"
+            } else {
+                let targetPlanDoc = try TeachingMarkdownLabStorage.readDocument(targetPlanURL)
+                let result = try update.applying(
+                    newItems: selected,
+                    targetPlan: targetPlanDoc,
+                    targetPlanURL: targetPlanURL,
+                    afterHeadingTitle: afterHeadingTitle,
+                    resolutions: resolutions
+                )
+                try TeachingMarkdownLabStorage.commitUpdate(update, notebook: result.notebook, plan: result.plan)
+                if result.targetPlan != targetPlanDoc.source {
+                    try TeachingMarkdownLabStorage.writeAssignedIDs(
+                        Data(result.targetPlan.utf8),
+                        replacing: Data(targetPlanDoc.source.utf8),
+                        in: targetPlanURL
+                    )
+                }
+                let updatedPlan = try TeachingMarkdownLabDocument(source: result.plan)
+                try TeachingMarkdownLabStorage.syncLessonPlanChecklistTemplate(document: updatedPlan, planURL: update.planURL)
+                let updatedTargetPlan = try TeachingMarkdownLabDocument(source: result.targetPlan)
+                try TeachingMarkdownLabStorage.syncLessonPlanChecklistTemplate(document: updatedTargetPlan, planURL: targetPlanURL)
+                try TeachingMarkdownLabStorage.syncStudentCompletionChecklist(
+                    in: folder,
+                    studentName: student.name,
+                    planURL: targetPlanURL
+                )
+                updateStatus = "已回写 \(result.updated) 题，新入库 \(result.inserted) 题至「\(targetPlanURL.deletingPathExtension().lastPathComponent)」。"
+            }
+        }, reloadAfterSave: true)
+    }
+
+    private func openTodayClassInfo() {
+        do {
+            let folder = try TeachingMarkdownLabStorage.realStudentFolder(for: student)
+            previewFileURL = try TeachingMarkdownLabStorage.ensureTodayClassInfo(in: folder, studentName: student.name)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func exitClass(_ notebook: URL) {
+        notebookEdit = MarkdownEditorView.SourceEdit(apply: { $0 }, onError: { error in
+            errorMessage = error.localizedDescription
+        }, afterSave: { _ in
+            if let folder = try? TeachingMarkdownLabStorage.realStudentFolder(for: student),
+               let plan = currentPlanURL {
+                try? TeachingMarkdownLabStorage.syncStudentCompletionChecklist(
+                    in: folder,
+                    studentName: student.name,
+                    planURL: plan
+                )
+            }
+            TeachingClassSessionCenter.shared.end()
+            lastInsertBackup = nil
+            notebookURL = nil
+            notebookEdit = nil
+            reloadStudentFiles()
+            updateStatus = "已保存随堂笔记并退出上课。"
+        })
+    }
+
+    private func finishClass(_ notebook: URL) {
+        isFinishing = true
+        notebookEdit = MarkdownEditorView.SourceEdit(apply: { $0 }, onError: { error in
+            isFinishing = false
+            errorMessage = error.localizedDescription
+        }, afterSave: { text in
+            var style = MarkdownEditorSettingsCenter.shared.lessonDocumentStyle
+            style.showsLessonHeadingBands = true
+            let exportResult = try TeachingMarkdownLabStorage.exportLessonOutputs(
+                source: text,
+                notebookURL: notebook,
+                style: style
+            )
+            if let folder = try? TeachingMarkdownLabStorage.realStudentFolder(for: student),
+               let plan = currentPlanURL {
+                try? TeachingMarkdownLabStorage.syncStudentCompletionChecklist(
+                    in: folder,
+                    studentName: student.name,
+                    planURL: plan
+                )
+            }
+            TeachingClassSessionCenter.shared.end()
+            exportedPDF = exportResult.pdfURL
+            lastInsertBackup = nil
+            notebookURL = nil
+            isFinishing = false
+            notebookEdit = nil
+            reloadStudentFiles()
+            updateStatus = "下课已导出整份 PDF、HTML 及 \(exportResult.splitCount) 份按天切分。"
+        })
+    }
+
+    private func runConsistencyCheck() {
+        do {
+            let folder = try TeachingMarkdownLabStorage.realStudentFolder(for: student)
+            let plans = try TeachingMarkdownLabStorage.realLessonPlans()
+            consistencyIssues = try TeachingMarkdownLabStorage.checkConsistency(
+                in: folder,
+                studentName: student.name,
+                plans: plans
+            )
+            showingConsistencySheet = true
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func fixConsistency() {
+        Task {
+            do {
+                let folder = try TeachingMarkdownLabStorage.realStudentFolder(for: student)
+                let plans = try TeachingMarkdownLabStorage.realLessonPlans()
+                let fixed = try await TeachingMarkdownFolderLock.shared.withLock(folderURL: folder) {
+                    try TeachingMarkdownLabStorage.fixConsistency(
+                        in: folder,
+                        studentName: student.name,
+                        plans: plans
+                    )
+                }
+                consistencyIssues = try TeachingMarkdownLabStorage.checkConsistency(
+                    in: folder,
+                    studentName: student.name,
+                    plans: plans
+                )
+                reloadStudentFiles()
+                updateStatus = "一致性修复完成：处理 \(fixed) 项问题。"
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func reloadStudentFiles() {
+        if let folder = try? TeachingMarkdownLabStorage.realStudentFolder(for: student) {
+            studentFiles = (try? TeachingMarkdownLabStorage.studentFiles(in: folder)) ?? []
+        } else {
+            studentFiles = []
+        }
+    }
+
+    private func commitRename() {
+        guard let sourceURL = renamingFile else { return }
+        let trimmed = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        renamingFile = nil
+        guard !trimmed.isEmpty, trimmed != sourceURL.lastPathComponent else { return }
+        let targetURL = sourceURL.deletingLastPathComponent().appendingPathComponent(trimmed)
+        do {
+            try FileManager.default.moveItem(at: sourceURL, to: targetURL)
+            reloadStudentFiles()
+            updateStatus = "已重命名为「\(trimmed)」。"
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func trashStudentFile(_ url: URL) {
+        do {
+            try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+            reloadStudentFiles()
+            updateStatus = "已将「\(url.lastPathComponent)」移入废纸篓。"
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+// MARK: - Legacy NodeMarkdown Lab Entry (Swapped to 5th Tab)
+
+struct NodeMarkdownLabEntryView: View {
+    @State private var students: [TeachingStudentItem] = []
+    @State private var selectedStudent: TeachingStudentItem?
+    @State private var loadError: String?
+
+    var body: some View {
+        Group {
+            if let student = selectedStudent {
+                TeachingCoursePageView(
+                    student: student,
+                    initialMode: .teaching,
+                    isEmbedded: true,
+                    onClose: { selectedStudent = nil }
+                )
+            } else {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Text("NodeMarkdown 对照入口").font(.headline)
+                        Spacer()
+                        Button("刷新", systemImage: "arrow.clockwise") { loadStudents() }
+                    }
+                    .padding(.horizontal)
+                    .padding(.top, 8)
+
+                    if let loadError {
+                        ContentUnavailableView("无法加载学生名单", systemImage: "exclamationmark.triangle", description: Text(loadError))
+                    } else if students.isEmpty {
+                        ContentUnavailableView("暂无学生", systemImage: "person.2")
+                    } else {
+                        List(students) { student in
+                            Button {
+                                selectedStudent = student
+                            } label: {
+                                Label(student.name, systemImage: student.iconName)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .scrollContentBackground(.hidden)
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onAppear { loadStudents() }
+    }
+
+    private func loadStudents() {
+        do {
+            students = try TeachingStudentSettingsStore.loadStudents()
+            loadError = nil
+        } catch {
+            loadError = error.localizedDescription
+        }
     }
 }

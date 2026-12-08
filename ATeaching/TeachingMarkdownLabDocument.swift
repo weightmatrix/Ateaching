@@ -3,7 +3,7 @@ import Markdown
 
 /// An ordinary Markdown document with optional identity comments on its top-level H3 sections.
 nonisolated struct TeachingMarkdownLabDocument {
-    struct Source: Equatable {
+    struct Source: Hashable {
         let path: String
         let id: UUID
     }
@@ -334,11 +334,79 @@ nonisolated struct TeachingMarkdownLabDocument {
         return (try Self(source: finalSource), updatedCount, removedCount)
     }
 
+    /// Returns top-level H1/H2 headings in document order for chapter-targeted insertion.
+    var sectionHeadings: [(level: Int, title: String)] {
+        let syntax = NormalMarkdownSyntax.parse(Self.parsingInput(for: source))
+        let topLevelOffsets = Set(syntax.units.lazy.filter { $0.kind == .heading }.map { $0.range.location })
+        return syntax.headings
+            .filter { ($0.level == 1 || $0.level == 2) && topLevelOffsets.contains($0.offset) }
+            .map { ($0.level, $0.title) }
+    }
+
+    /// Returns the UTF-16 offset at the end of the section headed by `title` (before the next heading of equal or higher level).
+    func insertionOffset(afterHeadingTitle title: String) -> Int? {
+        let syntax = NormalMarkdownSyntax.parse(Self.parsingInput(for: source))
+        let topLevelOffsets = Set(syntax.units.lazy.filter { $0.kind == .heading }.map { $0.range.location })
+        let headings = syntax.headings.filter { ($0.level == 1 || $0.level == 2) && topLevelOffsets.contains($0.offset) }
+        guard let targetIndex = headings.firstIndex(where: { $0.title == title }) else { return nil }
+        let targetLevel = headings[targetIndex].level
+        let text = source as NSString
+        for next in headings.dropFirst(targetIndex + 1) where next.level <= targetLevel {
+            return text.lineRange(for: NSRange(location: next.offset, length: 0)).location
+        }
+        return text.length
+    }
+
+    /// Inserts a raw H3 package block at the end of the specified H1/H2 section (or document end when `afterHeadingTitle` is nil).
+    func insertingRawPackage(_ rawPackage: String, afterHeadingTitle: String? = nil) throws -> String {
+        let text = source as NSString
+        let offset = afterHeadingTitle.flatMap { insertionOffset(afterHeadingTitle: $0) } ?? text.length
+        let prefix = text.substring(to: offset)
+        let suffix = text.substring(from: offset)
+        let sepBefore = Self.appendSeparator(for: prefix)
+        let sepAfter = suffix.isEmpty ? "" : Self.appendSeparator(for: rawPackage)
+        let result = prefix + sepBefore + rawPackage + sepAfter + suffix
+        let verified = try Self(source: result)
+        guard verified.packages.count == packages.count + 1 else { throw DocumentError.invalidInsertion }
+        return result
+    }
+
+    /// Removes a package by UUID and returns the updated source along with the removed raw package text.
+    func removingPackage(id: UUID) throws -> (source: String, rawPackage: String) {
+        guard let package = packages.first(where: { $0.id == id }) else {
+            throw DocumentError.missingPackage(id)
+        }
+        let whole = NSMutableString(string: source)
+        let raw = whole.substring(with: package.range)
+        whole.deleteCharacters(in: package.range)
+        return (whole as String, raw)
+    }
+
+    /// Relinks any package in this notebook referencing `(fromPath, id)` to `(toPath, id)`.
+    func relinkingSource(id: UUID, fromPath: String, toPath: String) throws -> String {
+        guard Self.isRelativeSourcePath(toPath) else { throw DocumentError.invalidSourcePath(toPath) }
+        let output = NSMutableString(string: source)
+        var changed = false
+        for package in packages.reversed() {
+            guard package.source?.path == fromPath,
+                  package.source?.id == id,
+                  let metadataLine = package.metadataLine else { continue }
+            let ending = Self.trailingLineEnding(in: output.substring(with: metadataLine)) ?? ""
+            let replacement = Self.comment(id: id, source: Source(path: toPath, id: id)) + ending
+            output.replaceCharacters(in: metadataLine, with: replacement)
+            changed = true
+        }
+        guard changed else { return source }
+        return try Self(source: output as String).source
+    }
+
     /// Adds source packages in selection order. An existing exact source link is a no-op.
+    /// When `afterLine` (1-based) is provided, inserts after that line or after the H3 package containing that line.
     func inserting(
         packageIDs: [UUID],
         from plan: Self,
         sourcePath: String,
+        afterLine: Int? = nil,
         rebase: (String) throws -> String = { $0 }
     ) throws -> String {
         guard Self.isRelativeSourcePath(sourcePath) else { throw DocumentError.invalidSourcePath(sourcePath) }
@@ -373,12 +441,51 @@ nonisolated struct TeachingMarkdownLabDocument {
         }
 
         guard !inserted.isEmpty else { return source }
-        let result = source + Self.appendSeparator(for: source) + (try rebase(segments.joined()))
-        let verified = try Self(source: result)
-        guard verified.packages.suffix(inserted.count).map(\.source) == inserted.map(Optional.some) else {
-            throw DocumentError.invalidInsertion
+        let rebased = try rebase(segments.joined())
+        let result: String
+        if let afterLine, afterLine > 0 {
+            let offset = insertionOffset(afterLine: afterLine)
+            let nsSource = source as NSString
+            let prefix = nsSource.substring(to: offset)
+            let suffix = nsSource.substring(from: offset)
+            let sepBefore = Self.appendSeparator(for: prefix)
+            let sepAfter = suffix.isEmpty ? "" : Self.appendSeparator(for: rebased)
+            result = prefix + sepBefore + rebased + sepAfter + suffix
+            let verified = try Self(source: result)
+            let verifiedSources = Set(verified.packages.compactMap(\.source))
+            guard verified.packages.count == packages.count + inserted.count,
+                  inserted.allSatisfy({ verifiedSources.contains($0) }) else {
+                throw DocumentError.invalidInsertion
+            }
+        } else {
+            result = source + Self.appendSeparator(for: source) + rebased
+            let verified = try Self(source: result)
+            guard verified.packages.suffix(inserted.count).map(\.source) == inserted.map(Optional.some) else {
+                throw DocumentError.invalidInsertion
+            }
         }
         return result
+    }
+
+    private func insertionOffset(afterLine lineNumber: Int) -> Int {
+        let text = source as NSString
+        guard text.length > 0 else { return 0 }
+        var currentLine = 1
+        var offset = 0
+        var targetLineRange = NSRange(location: text.length, length: 0)
+        while offset < text.length {
+            let range = text.lineRange(for: NSRange(location: offset, length: 0))
+            if currentLine == lineNumber {
+                targetLineRange = range
+                break
+            }
+            offset = NSMaxRange(range)
+            currentLine += 1
+        }
+        if let containing = packages.first(where: { NSLocationInRange(targetLineRange.location, $0.range) }) {
+            return NSMaxRange(containing.range)
+        }
+        return NSMaxRange(targetLineRange)
     }
 
     private static func indexedPackages(_ packages: [Package]) -> [UUID: Package] {
@@ -386,6 +493,13 @@ nonisolated struct TeachingMarkdownLabDocument {
     }
 
     struct Update {
+        enum ConflictResolution: String, CaseIterable, Identifiable {
+            case useNotebook = "采用笔记"
+            case usePlan = "采用母本"
+            case skip = "仅清标记"
+            var id: String { rawValue }
+        }
+
         struct Item: Identifiable {
             let id: Int
             let title: String
@@ -413,7 +527,8 @@ nonisolated struct TeachingMarkdownLabDocument {
                 guard let link = package.source else {
                     return title.isEmpty ? nil : Item(id: index, title: title, isNew: true)
                 }
-                guard link.path == path, link.id == package.id, let original = originals[link.id], original.source == nil else {
+                guard link.path == path else { return nil }
+                guard link.id == package.id, let original = originals[link.id], original.source == nil else {
                     throw DocumentError.missingPackage(link.id)
                 }
                 let expected = TeachingMarkdownLabDocument.rebasingInlineLinks(
@@ -424,42 +539,98 @@ nonisolated struct TeachingMarkdownLabDocument {
             }
         }
 
-        func applying(newItems: Set<Int>) throws -> (notebook: String, plan: String, updated: Int, inserted: Int) {
+        func applying(
+            newItems: Set<Int>,
+            afterHeadingTitle: String? = nil,
+            resolutions: [Int: ConflictResolution] = [:]
+        ) throws -> (notebook: String, plan: String, updated: Int, inserted: Int) {
+            let result = try applying(
+                newItems: newItems,
+                targetPlan: plan,
+                targetPlanURL: planURL,
+                afterHeadingTitle: afterHeadingTitle,
+                resolutions: resolutions
+            )
+            return (result.notebook, result.targetPlan, result.updated, result.inserted)
+        }
+
+        func applying(
+            newItems: Set<Int>,
+            targetPlan: TeachingMarkdownLabDocument,
+            targetPlanURL: URL,
+            afterHeadingTitle: String? = nil,
+            resolutions: [Int: ConflictResolution] = [:]
+        ) throws -> (notebook: String, plan: String, targetPlan: String, updated: Int, inserted: Int) {
+            let samePlan = targetPlanURL.standardizedFileURL == planURL.standardizedFileURL
+            let targetSourcePath = "教案/\(targetPlanURL.lastPathComponent)"
             let planText = NSMutableString(string: plan.source)
             let notebookText = NSMutableString(string: notebook.source)
             let originals = TeachingMarkdownLabDocument.indexedPackages(plan.packages)
+            let targetOriginals = TeachingMarkdownLabDocument.indexedPackages(targetPlan.packages)
             var replacements: [(NSRange, String)] = []
             var inserts: [String] = []
             var links: [(NSRange, String)] = []
             for item in items where !item.isNew || newItems.contains(item.id) {
                 let package = notebook.packages[item.id]
                 let id = package.id ?? UUID()
-                let masterText = TeachingMarkdownLabDocument.rebasingInlineLinks(
-                    in: notebook.visiblePackage(package), from: notebookURL, to: planURL
-                )
-                let mother = try TeachingMarkdownLabDocument(source: masterText)
-                guard let motherPackage = mother.packages.first, mother.packages.count == 1 else {
-                    throw DocumentError.invalidInsertion
-                }
-                let stored = mother.packageWithIdentity(motherPackage, id: id, link: nil)
                 if item.isNew {
-                    guard originals[id] == nil else { throw DocumentError.duplicateID(id) }
+                    let masterText = TeachingMarkdownLabDocument.rebasingInlineLinks(
+                        in: notebook.visiblePackage(package), from: notebookURL, to: targetPlanURL
+                    )
+                    let mother = try TeachingMarkdownLabDocument(source: masterText)
+                    guard let motherPackage = mother.packages.first, mother.packages.count == 1 else {
+                        throw DocumentError.invalidInsertion
+                    }
+                    let stored = mother.packageWithIdentity(motherPackage, id: id, link: nil)
+                    guard targetOriginals[id] == nil else { throw DocumentError.duplicateID(id) }
                     inserts.append(stored)
-                    links.append((package.range, notebook.packageWithIdentity(package, id: id, link: Source(path: sourcePath, id: id))))
+                    links.append((package.range, notebook.packageWithIdentity(package, id: id, link: Source(path: targetSourcePath, id: id))))
                 } else if let original = originals[id] {
-                    replacements.append((original.range, stored + TeachingMarkdownLabDocument.appendSeparator(for: stored)))
+                    let strategy = resolutions[item.id] ?? .useNotebook
+                    switch strategy {
+                    case .useNotebook:
+                        let masterText = TeachingMarkdownLabDocument.rebasingInlineLinks(
+                            in: notebook.visiblePackage(package), from: notebookURL, to: planURL
+                        )
+                        let mother = try TeachingMarkdownLabDocument(source: masterText)
+                        guard let motherPackage = mother.packages.first, mother.packages.count == 1 else {
+                            throw DocumentError.invalidInsertion
+                        }
+                        let stored = mother.packageWithIdentity(motherPackage, id: id, link: nil)
+                        replacements.append((original.range, stored + TeachingMarkdownLabDocument.appendSeparator(for: stored)))
+                    case .usePlan:
+                        let planVisible = TeachingMarkdownLabDocument.rebasingInlineLinks(
+                            in: plan.visiblePackage(original), from: planURL, to: notebookURL
+                        )
+                        let rebasedDoc = try TeachingMarkdownLabDocument(source: planVisible)
+                        guard let rebasedPkg = rebasedDoc.packages.first, rebasedDoc.packages.count == 1 else {
+                            throw DocumentError.invalidInsertion
+                        }
+                        let restored = rebasedDoc.packageWithIdentity(rebasedPkg, id: id, link: Source(path: sourcePath, id: id))
+                        links.append((package.range, restored + TeachingMarkdownLabDocument.appendSeparator(for: restored)))
+                    case .skip:
+                        break
+                    }
                 }
             }
             for (range, replacement) in replacements.sorted(by: { $0.0.location > $1.0.location }) {
                 planText.replaceCharacters(in: range, with: replacement)
             }
-            for item in inserts { planText.append(TeachingMarkdownLabDocument.appendSeparator(for: planText as String) + item) }
+            var finalPlanSource = planText as String
+            var finalTargetPlanSource = samePlan ? finalPlanSource : targetPlan.source
+            for item in inserts {
+                let currentTargetDoc = try TeachingMarkdownLabDocument(source: finalTargetPlanSource)
+                finalTargetPlanSource = try currentTargetDoc.insertingRawPackage(item, afterHeadingTitle: afterHeadingTitle)
+            }
+            if samePlan { finalPlanSource = finalTargetPlanSource }
             for (range, replacement) in links.reversed() { notebookText.replaceCharacters(in: range, with: replacement) }
-            let updatedPlan = try TeachingMarkdownLabDocument(source: planText as String)
+            let updatedPlan = try TeachingMarkdownLabDocument(source: finalPlanSource)
+            let updatedTargetPlan = try TeachingMarkdownLabDocument(source: finalTargetPlanSource)
             let updatedNotebook = try TeachingMarkdownLabDocument(source: notebookText as String)
-            guard updatedPlan.packages.count == plan.packages.count + inserts.count,
+            let expectedTargetCount = (samePlan ? plan.packages.count : targetPlan.packages.count) + inserts.count
+            guard updatedTargetPlan.packages.count == expectedTargetCount,
                   updatedNotebook.packages.count == notebook.packages.count else { throw DocumentError.invalidInsertion }
-            return (updatedNotebook.source, updatedPlan.source, replacements.count, inserts.count)
+            return (updatedNotebook.source, updatedPlan.source, updatedTargetPlan.source, replacements.count, inserts.count)
         }
     }
 

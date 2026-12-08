@@ -1272,7 +1272,7 @@ struct TeachingCoursePageWindowHostView: View {
     var body: some View {
         Group {
             if let student {
-                TeachingCoursePageView(student: student, initialMode: initialMode)
+                TeachingMarkdownCourseView(student: student, initialMode: initialMode)
             } else if !loadError.isEmpty {
                 ContentUnavailableView("无法打开课程页", systemImage: "exclamationmark.triangle", description: Text(loadError))
             } else {
