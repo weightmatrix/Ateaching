@@ -1090,6 +1090,7 @@ struct MarkdownEditorView: View {
     private let isLessonLab: Bool
     private let deletesLessonPackageOnHeadingRemoval: Bool
     private let courseAppearance: Binding<MarkdownCourseAppearance>?
+    private let lessonTrailingActions: AnyView?
     private var courseColorScheme: NodeMarkdownPreferredScheme? { courseAppearance?.wrappedValue.colorScheme }
     private var courseBackground: MarkdownColorRecord? { courseAppearance?.wrappedValue.background }
     private var documentSettingsTitle: String { courseAppearance == nil ? "文档样式" : "文档设置" }
@@ -1125,6 +1126,13 @@ struct MarkdownEditorView: View {
     @State private var localPreferredScheme: ColorScheme?
     private var preferredScheme: ColorScheme? {
         courseColorScheme == nil ? localPreferredScheme : courseColorScheme?.colorScheme
+    }
+    private var effectiveColorScheme: ColorScheme? {
+        if let bg = courseBackground {
+            let luminance = 0.299 * bg.red + 0.587 * bg.green + 0.114 * bg.blue
+            return luminance >= 0.5 ? .light : .dark
+        }
+        return preferredScheme
     }
 
     @State private var searchText = ""
@@ -1180,7 +1188,8 @@ struct MarkdownEditorView: View {
         sourceEdit: SourceEdit? = nil,
         isLessonLab: Bool = false,
         deletesLessonPackageOnHeadingRemoval: Bool = false,
-        courseAppearance: Binding<MarkdownCourseAppearance>? = nil
+        courseAppearance: Binding<MarkdownCourseAppearance>? = nil,
+        lessonTrailingActions: AnyView? = nil
     ) {
         self.fileURL = fileURL
         self.isDocumentWindow = isDocumentWindow
@@ -1189,6 +1198,7 @@ struct MarkdownEditorView: View {
         self.isLessonLab = isLessonLab
         self.deletesLessonPackageOnHeadingRemoval = deletesLessonPackageOnHeadingRemoval
         self.courseAppearance = courseAppearance
+        self.lessonTrailingActions = lessonTrailingActions
         _textKit2CommitBridge = StateObject(wrappedValue: Self.makeCommitBridge(requestedAt: openRequestedAt))
         let mode = Self.restoredRenderMode(isCourse: courseAppearance != nil)
         _renderMode = State(initialValue: mode)
@@ -1229,75 +1239,81 @@ struct MarkdownEditorView: View {
 
     private var lessonInkToolbar: some View {
         HStack(spacing: 8) {
-            Button {
-                toggleLessonInkTool(.pen)
-            } label: {
-                Label("批注", systemImage: "pencil.tip").teachingToolbarHitTarget()
-            }
-            .foregroundStyle(lessonInkTool == .pen ? Color.accentColor : Color.primary)
-            .help("批注")
+            HStack(spacing: 6) {
+                Button {
+                    toggleLessonInkTool(.pen)
+                } label: {
+                    Label("批注", systemImage: "pencil.tip").teachingToolbarHitTarget()
+                }
+                .appGlassButtonStyle(lessonInkTool == .pen ? .prominent : .regular)
+                .help("批注")
 
-            ColorPicker("笔迹颜色", selection: Binding(
-                get: { TeachingAnnotationInk.color(from: lessonInkColor) },
-                set: { lessonInkColor = TeachingAnnotationInk.encode($0) }
-            ), supportsOpacity: false)
-            .labelsHidden()
-            .help("笔迹颜色")
+                ColorPicker("笔迹颜色", selection: Binding(
+                    get: { TeachingAnnotationInk.color(from: lessonInkColor) },
+                    set: { lessonInkColor = TeachingAnnotationInk.encode($0) }
+                ), supportsOpacity: false)
+                .labelsHidden()
+                .help("笔迹颜色")
 
-            Menu {
-                ForEach([1, 2, 3, 4, 6, 8, 12, 16], id: \.self) { width in
-                    Button {
-                        lessonInkWidth = Double(width)
-                    } label: {
-                        if lessonInkWidth == Double(width) {
-                            Label("\(width) 点", systemImage: "checkmark")
-                        } else {
-                            Text("\(width) 点")
+                Menu {
+                    ForEach([1, 2, 3, 4, 6, 8, 12, 16], id: \.self) { width in
+                        Button {
+                            lessonInkWidth = Double(width)
+                        } label: {
+                            if lessonInkWidth == Double(width) {
+                                Label("\(width) 点", systemImage: "checkmark")
+                            } else {
+                                Text("\(width) 点")
+                            }
                         }
                     }
+                } label: {
+                    Label("笔迹粗细", systemImage: "lineweight").teachingToolbarHitTarget()
                 }
-            } label: {
-                Label("笔迹粗细", systemImage: "lineweight").teachingToolbarHitTarget()
-            }
-            .help("笔迹粗细")
+                .appGlassButtonStyle()
+                .help("笔迹粗细")
 
-            Button {
-                toggleLessonInkTool(.eraser)
-            } label: {
-                Label("橡皮", systemImage: "eraser").teachingToolbarHitTarget()
-            }
-            .foregroundStyle(lessonInkTool == .eraser ? Color.accentColor : Color.primary)
-            .help("橡皮")
-
-            Button {
-                lessonInkClearToken += 1
-            } label: {
-                Label("清除批注", systemImage: "trash").teachingToolbarHitTarget()
-            }
-            .help("清除批注")
-
-            Button {
-                if showsLessonWhiteboard {
-                    stopLessonInk()
-                } else {
-                    selectRenderMode(.immersive)
-                    showsLessonWhiteboard = true
-                    lessonInkTool = .pen
+                Button {
+                    toggleLessonInkTool(.eraser)
+                } label: {
+                    Label("橡皮", systemImage: "eraser").teachingToolbarHitTarget()
                 }
-            } label: {
-                Label(showsLessonWhiteboard ? "关闭白板" : "白板", systemImage: "rectangle.and.pencil.and.ellipsis")
-                    .teachingToolbarHitTarget()
+                .appGlassButtonStyle(lessonInkTool == .eraser ? .prominent : .regular)
+                .help("橡皮")
+
+                Button {
+                    lessonInkClearToken += 1
+                } label: {
+                    Label("清除批注", systemImage: "trash").teachingToolbarHitTarget()
+                }
+                .appGlassButtonStyle()
+                .help("清除批注")
+
+                Button {
+                    if showsLessonWhiteboard {
+                        stopLessonInk()
+                    } else {
+                        selectRenderMode(.immersive)
+                        showsLessonWhiteboard = true
+                        lessonInkTool = .pen
+                    }
+                } label: {
+                    Label(showsLessonWhiteboard ? "关闭白板" : "白板", systemImage: "rectangle.and.pencil.and.ellipsis")
+                        .teachingToolbarHitTarget()
+                }
+                .appGlassButtonStyle(showsLessonWhiteboard ? .prominent : .regular)
+                .help(showsLessonWhiteboard ? "关闭白板" : "白板")
             }
-            .foregroundStyle(showsLessonWhiteboard ? Color.accentColor : Color.primary)
-            .help(showsLessonWhiteboard ? "关闭白板" : "白板")
+            .labelStyle(.iconOnly)
+
+            Spacer(minLength: 8)
+
+            if let lessonTrailingActions {
+                lessonTrailingActions
+            }
         }
-        .labelStyle(.iconOnly)
-        .buttonStyle(.plain)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3)
-        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 12))
-        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 10)
+        .padding(.vertical, 6)
     }
 
     private func toggleLessonInkTool(_ tool: TeachingAnnotationTool) {
@@ -1503,18 +1519,18 @@ struct MarkdownEditorView: View {
                     .allowsHitTesting(false)
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-        .padding([.horizontal, .bottom], 7)
-        .safeAreaInset(edge: .top, spacing: 4) {
+        .clipShape(RoundedRectangle(cornerRadius: courseAppearance == nil ? 14 : 0))
+        .padding([.horizontal, .bottom], courseAppearance == nil ? 7 : 0)
+        .safeAreaInset(edge: .top, spacing: 0) {
             if courseAppearance != nil { lessonInkToolbar }
         }
-        .background { editorBackdrop.ignoresSafeArea(.container) }
+        .background { editorBackdrop.ignoresSafeArea(.all) }
         .navigationTitle(documentTitle)
         #if os(macOS)
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         #endif
         .toolbar { editorToolbar }
-        .preferredColorScheme(localPreferredScheme)
+        .preferredColorScheme(effectiveColorScheme)
         .environment(\.teachingMarkdownImagePolicy, imageInsertionPolicy)
         .task { loadFile() }
         .task { fontCatalog.prewarmIfNeeded() }
@@ -1734,18 +1750,31 @@ struct MarkdownEditorView: View {
 
     private var documentTitle: String {
         let name = fileURL.deletingPathExtension().lastPathComponent
-        return isLessonLab && name.hasPrefix("随堂笔记-") ? "随堂笔记" : name
+        if isLessonLab {
+            if name.hasPrefix("随堂笔记·") {
+                return "上课·" + name.dropFirst("随堂笔记·".count)
+            }
+            if name.hasPrefix("随堂笔记-") {
+                return "上课·" + name.dropFirst("随堂笔记-".count)
+            }
+        }
+        return name
     }
 
+    @ViewBuilder
     private var editorBackdrop: some View {
-        let dark = (preferredScheme ?? currentColorScheme) == .dark
-        return LinearGradient(
-            colors: dark
-                ? [markdownHexColor(0x193745), markdownHexColor(0x242B45), markdownHexColor(0x3B2945)]
-                : [markdownHexColor(0xD0F1F9), markdownHexColor(0xE1E5FF), markdownHexColor(0xF4D9EC)],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
+        if let bg = courseBackground {
+            Color(red: bg.red, green: bg.green, blue: bg.blue)
+        } else {
+            let dark = (preferredScheme ?? currentColorScheme) == .dark
+            LinearGradient(
+                colors: dark
+                    ? [markdownHexColor(0x193745), markdownHexColor(0x242B45), markdownHexColor(0x3B2945)]
+                    : [markdownHexColor(0xD0F1F9), markdownHexColor(0xE1E5FF), markdownHexColor(0xF4D9EC)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+        }
     }
 
     @ToolbarContentBuilder

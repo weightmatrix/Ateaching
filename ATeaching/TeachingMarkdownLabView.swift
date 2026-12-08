@@ -2250,41 +2250,25 @@ struct TeachingMarkdownCourseView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                if let onClose, notebookURL == nil {
-                    Button {
-                        onClose()
-                    } label: {
-                        Label(startsTeachingOnAppear ? "返回学生页" : "返回名单", systemImage: "chevron.left")
+        VStack(alignment: .leading, spacing: notebookURL == nil ? 12 : 0) {
+            if notebookURL == nil {
+                HStack {
+                    if let onClose {
+                        Button {
+                            onClose()
+                        } label: {
+                            Label(startsTeachingOnAppear ? "返回学生页" : "返回名单", systemImage: "chevron.left")
+                        }
+                        .appGlassButtonStyle()
                     }
-                    .appGlassButtonStyle()
+                    Text("\(student.name) · \(pageTitle)")
+                        .font(.headline)
+                    Spacer()
                 }
-                Text("\(student.name) · \(pageTitle)")
-                    .font(.headline)
-                Spacer()
-                if let notebook = notebookURL {
-                    Button("随堂", systemImage: "list.bullet.rectangle") {
-                        Task { await chooseLessonPackages(for: notebook) }
-                    }
-                    .disabled(isLoadingLessonPackages)
-                    Button("更新", systemImage: "arrow.clockwise") { previewUpdate(notebook) }
-                    Button("上课信息", systemImage: "doc.text") { openTodayClassInfo() }
-                    if lastInsertBackup?.notebook == notebook {
-                        Button("撤销插入", systemImage: "arrow.uturn.backward") { undoLastInsertion() }
-                    }
-                    Button("退出", systemImage: "rectangle.portrait.and.arrow.right") {
-                        exitClass(notebook)
-                    }
-                    Button(isFinishing ? "正在导出…" : "下课", systemImage: "stop.fill") {
-                        finishClass(notebook)
-                    }
-                    .disabled(isFinishing)
-                }
+                .disabled(isFinishing)
+                .padding(.horizontal)
+                .padding(.top, 8)
             }
-            .disabled(isFinishing)
-            .padding(.horizontal)
-            .padding(.top, 8)
 
             if let notebook = notebookURL {
                 MarkdownEditorView(
@@ -2293,7 +2277,34 @@ struct TeachingMarkdownCourseView: View {
                     sourceEdit: notebookEdit,
                     isLessonLab: true,
                     deletesLessonPackageOnHeadingRemoval: true,
-                    courseAppearance: courseAppearance
+                    courseAppearance: courseAppearance,
+                    lessonTrailingActions: AnyView(
+                        HStack(spacing: 6) {
+                            Button("随堂", systemImage: "list.bullet.rectangle") {
+                                Task { await chooseLessonPackages(for: notebook) }
+                            }
+                            .appGlassButtonStyle()
+                            .disabled(isLoadingLessonPackages)
+                            Button("更新", systemImage: "arrow.clockwise") { previewUpdate(notebook) }
+                                .appGlassButtonStyle()
+                            Button("上课信息", systemImage: "doc.text") { openTodayClassInfo() }
+                                .appGlassButtonStyle()
+                            if lastInsertBackup?.notebook == notebook {
+                                Button("撤销插入", systemImage: "arrow.uturn.backward") { undoLastInsertion() }
+                                    .appGlassButtonStyle()
+                            }
+                            Button("退出", systemImage: "rectangle.portrait.and.arrow.right") {
+                                exitClass(notebook)
+                            }
+                            .appGlassButtonStyle()
+                            Button(isFinishing ? "正在导出…" : "下课", systemImage: "stop.fill") {
+                                finishClass(notebook)
+                            }
+                            .appGlassButtonStyle()
+                            .disabled(isFinishing)
+                        }
+                        .disabled(isFinishing)
+                    )
                 )
                 .id(notebook)
             } else if startsTeachingOnAppear {
