@@ -280,11 +280,12 @@ nonisolated struct TeachingMarkdownLabDocument {
         return rows
     }
 
-    /// Rebuilds the notebook by pulling the latest H3 package content from the central lesson plan.
+    /// Rebuilds the notebook by pulling the latest H3 package content from the central lesson plan,
+    /// and removes H3 packages whose source UUID no longer exists in the lesson plan.
     func rebuildingFromPlan(
         _ plan: TeachingMarkdownLabDocument,
         sourcePath: String
-    ) throws -> (document: TeachingMarkdownLabDocument, updatedCount: Int) {
+    ) throws -> (document: TeachingMarkdownLabDocument, updatedCount: Int, removedCount: Int) {
         let planByID = Dictionary(
             uniqueKeysWithValues: plan.packages.compactMap { pkg -> (UUID, Package)? in
                 guard let id = pkg.id else { return nil }
@@ -295,12 +296,17 @@ nonisolated struct TeachingMarkdownLabDocument {
         let output = NSMutableString(string: source)
         let fallbackEnding = Self.preferredLineEnding(in: output)
         var updatedCount = 0
+        var removedCount = 0
 
         for package in packages.reversed() {
             guard let id = package.id,
                   let src = package.source,
-                  src.path == sourcePath,
-                  let latest = planByID[src.id] else { continue }
+                  src.path == sourcePath else { continue }
+            guard let latest = planByID[src.id] else {
+                output.deleteCharacters(in: package.range)
+                removedCount += 1
+                continue
+            }
             let heading = planText.substring(with: latest.headingLine)
             let bodyStart = NSMaxRange(latest.metadataLine ?? latest.headingLine)
             let body = planText.substring(with: NSRange(location: bodyStart, length: NSMaxRange(latest.range) - bodyStart))
@@ -315,8 +321,8 @@ nonisolated struct TeachingMarkdownLabDocument {
         }
 
         let finalSource = output as String
-        if finalSource == source { return (self, 0) }
-        return (try Self(source: finalSource), updatedCount)
+        if finalSource == source { return (self, 0, 0) }
+        return (try Self(source: finalSource), updatedCount, removedCount)
     }
 
     /// Adds source packages in selection order. An existing exact source link is a no-op.

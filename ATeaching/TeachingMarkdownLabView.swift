@@ -167,11 +167,13 @@ struct TeachingMarkdownLabView: View {
         do {
             notebookEdit = nil
             exportedPDF = nil
-            let result = try TeachingMarkdownLabStorage.rebuildChecklistAndNotebook(for: student)
+            let result = try TeachingMarkdownLabStorage.prepareForTeaching(for: student)
             classroom.notebook = result.notebook
-            updateStatus = result.updatedCount > 0
-                ? "已重构完成清单（\(result.completedCount) 项）并从教案同步 \(result.updatedCount) 个 H3 包。"
-                : "已重构完成清单（\(result.completedCount) 项）。"
+            var parts = ["完成清单 \(result.completedCount) 项"]
+            if result.updatedCount > 0 { parts.append("同步 \(result.updatedCount) 题") }
+            if result.removedCount > 0 { parts.append("清理已删母本 \(result.removedCount) 题") }
+            if result.classInfoCreated { parts.append("已建当日上课信息") }
+            updateStatus = "开课就绪：" + parts.joined(separator: "，") + "。"
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -467,10 +469,11 @@ enum TeachingMarkdownLabStorage {
             .appendingPathComponent("\(baseName)·完成清单模板.csv")
     }
 
+    @discardableResult
     static func syncLessonPlanChecklistTemplate(
         document: TeachingMarkdownLabDocument,
         planURL: URL
-    ) throws {
+    ) throws -> [ChecklistTemplateRow] {
         let templateURL = lessonPlanChecklistTemplateURL(for: planURL)
         let sourcePath = "教案/\(planURL.lastPathComponent)"
         let rows = document.checklistRows(sourcePath: sourcePath, completedIDs: [])
@@ -480,9 +483,10 @@ enum TeachingMarkdownLabStorage {
             title: "\(planURL.deletingPathExtension().lastPathComponent)·完成清单模板",
             templateID: planURL.lastPathComponent,
             createdAt: ISO8601DateFormatter().string(from: Date()),
-            type: "template"
+            type: "workbook"
         )
         try ArchiveStorage.writeChecklistDocument(fileURL: templateURL, rows: rows, meta: meta)
+        return rows
     }
 
     static func completionChecklistURL(for student: Int) throws -> URL {
@@ -490,33 +494,34 @@ enum TeachingMarkdownLabStorage {
         return folder.appendingPathComponent("完成情况清单·学生\(student).csv")
     }
 
-    /// Rebuilds the student's completion checklist (reusing NodeMarkdown's CSV format)
-    /// and pulls latest H3 package content from the central lesson plan into the notebook.
-    static func rebuildChecklistAndNotebook(
-        for student: Int
-    ) throws -> (notebook: URL, updatedCount: Int, completedCount: Int) {
+    static func todayClassInfoURL(for student: Int, on date: Date = Date()) throws -> URL {
+        let folder = try directory("随堂笔记/学生\(student)")
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd"
+        formatter.timeZone = TimeZone(identifier: "Asia/Shanghai")
+        let stamp = formatter.string(from: date)
+        return folder.appendingPathComponent("上课信息·\(stamp).md")
+    }
+
+    /// Replicates NodeMarkdown's 5-step class-start preparation:
+    /// 1. Locate student folder, lesson plan, and notebook;
+    /// 2. Rebuild lesson plan checklist template (type: workbook);
+    /// 3. Refresh notebook H3 packages from central plan (and delete packages whose mother was removed);
+    /// 4. Rebuild student completion checklist by UUID (type: tablelist);
+    /// 5. Create today's class-info file if needed.
+    static func prepareForTeaching(
+        for student: Int,
+        createClassInfo: Bool = true
+    ) throws -> (notebook: URL, updatedCount: Int, removedCount: Int, completedCount: Int, classInfoCreated: Bool) {
         let notebookURL = try notebook(for: student)
         let planURL = try lessonPlan()
         let sourcePath = "教案/\(planURL.lastPathComponent)"
         let planDoc = try readDocument(planURL)
         let notebookDoc = try readDocument(notebookURL)
 
-        let completedIDs = Set(notebookDoc.packages.compactMap {
-            $0.source?.path == sourcePath ? $0.source?.id : nil
-        })
-        let checklistURL = try completionChecklistURL(for: student)
-        let rows = planDoc.checklistRows(sourcePath: sourcePath, completedIDs: completedIDs)
-        let existingMeta = (try? ArchiveStorage.readChecklistDocument(fileURL: checklistURL))?.1
-        let meta = existingMeta ?? ChecklistDocumentMeta(
-            id: UUID().uuidString,
-            title: "完成情况清单·学生\(student)",
-            templateID: planURL.lastPathComponent,
-            createdAt: ISO8601DateFormatter().string(from: Date()),
-            type: "completion"
-        )
-        try ArchiveStorage.writeChecklistDocument(fileURL: checklistURL, rows: rows, meta: meta)
+        let templateRows = try syncLessonPlanChecklistTemplate(document: planDoc, planURL: planURL)
 
-        let (rebuiltDoc, updatedCount) = try notebookDoc.rebuildingFromPlan(planDoc, sourcePath: sourcePath)
+        let (rebuiltDoc, updatedCount, removedCount) = try notebookDoc.rebuildingFromPlan(planDoc, sourcePath: sourcePath)
         if rebuiltDoc.source != notebookDoc.source {
             try writeAssignedIDs(
                 Data(rebuiltDoc.source.utf8),
@@ -524,7 +529,45 @@ enum TeachingMarkdownLabStorage {
                 in: notebookURL
             )
         }
-        return (notebookURL, updatedCount, completedIDs.count)
+
+        let completedUUIDs = Set(rebuiltDoc.packages.compactMap {
+            $0.source?.path == sourcePath ? $0.source?.id.uuidString : nil
+        })
+        let completionRows = templateRows.map { row -> ChecklistTemplateRow in
+            var next = row
+            if row.level == 3, !row.sourceID.isEmpty {
+                next.status = completedUUIDs.contains(row.sourceID) ? 1 : 0
+            } else {
+                next.status = 0
+            }
+            return next
+        }
+        let checklistURL = try completionChecklistURL(for: student)
+        let existingMeta = (try? ArchiveStorage.readChecklistDocument(fileURL: checklistURL))?.1
+        let meta = existingMeta ?? ChecklistDocumentMeta(
+            id: UUID().uuidString,
+            title: "完成情况清单·学生\(student)",
+            templateID: planURL.lastPathComponent,
+            createdAt: ISO8601DateFormatter().string(from: Date()),
+            type: "tablelist"
+        )
+        try ArchiveStorage.writeChecklistDocument(fileURL: checklistURL, rows: completionRows, meta: meta)
+
+        var classInfoCreated = false
+        if createClassInfo {
+            let classInfoURL = try todayClassInfoURL(for: student)
+            if !FileManager.default.fileExists(atPath: classInfoURL.path) {
+                let header = "# 学生\(student) 上课信息（\(classInfoURL.deletingPathExtension().lastPathComponent.replacingOccurrences(of: "上课信息·", with: ""))）\n\n- 课程内容：\n"
+                do {
+                    try Data(header.utf8).write(to: classInfoURL, options: .withoutOverwriting)
+                    classInfoCreated = true
+                } catch CocoaError.fileWriteFileExists {
+                    classInfoCreated = false
+                }
+            }
+        }
+
+        return (notebookURL, updatedCount, removedCount, completedUUIDs.count, classInfoCreated)
     }
 
     private static func directory(_ name: String) throws -> URL {
