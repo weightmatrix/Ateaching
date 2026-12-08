@@ -1038,6 +1038,7 @@ struct MarkdownEditorView: View {
     private struct PendingMotherH3Delete {
         let previousSource: MarkdownEditorSource
         let cleanedDocument: TeachingMarkdownLabDocument
+        let removedSourceIDs: Set<UUID>
     }
 
     @State private var protectedH3ToastMessage: String?
@@ -1098,7 +1099,7 @@ struct MarkdownEditorView: View {
             VStack(spacing: 8) {
                 if let pending = pendingMotherH3Delete {
                     HStack(spacing: 12) {
-                        Text("你正在删除母本 H3 包，请确认")
+                        Text("H3包将被删除")
                             .font(.callout.weight(.medium))
                             .foregroundStyle(.primary)
                         Button("取消") {
@@ -1320,33 +1321,24 @@ struct MarkdownEditorView: View {
             syntaxHeadings = syntax.headings.map { MarkdownHeading(level: $0.level, title: $0.title, utf16Offset: $0.offset) }
         }
         .onChange(of: markdownSource) { previous, newSource in
-            if let lessonDocument, lessonDocument.packages.contains(where: { $0.id != nil }),
+            if isLessonLab, let lessonDocument, lessonDocument.packages.contains(where: { $0.id != nil }),
                TeachingMarkdownLabDocument.possibleH3Count(in: newSource.text)
                 < TeachingMarkdownLabDocument.possibleH3Count(in: previous.text) {
                 do {
-                    if deletesLessonPackageOnHeadingRemoval {
-                        if let cleaned = try lessonDocument.removingPackagesMissingHeading(
-                            from: previous.text,
-                            editedText: newSource.text
-                        ) {
-                            self.lessonDocument = cleaned
-                            cloudFileError = ""
-                            markdownSource.text = cleaned.editorText
-                            saveFile()
-                            return
-                        }
-                    } else {
-                        if let cleaned = try lessonDocument.removingPackagesMissingHeading(
-                            from: previous.text,
-                            editedText: newSource.text
-                        ) {
-                            pendingAutoSaveWorkItem?.cancel()
-                            pendingAutoSaveWorkItem = nil
-                            promptMotherH3Delete(previous: previous, cleaned: cleaned)
-                            return
-                        }
-                        _ = try lessonDocument.storingEditorText(newSource.text)
+                    if let result = try lessonDocument.removingPackagesMissingHeadingWithSourceIDs(
+                        from: previous.text,
+                        editedText: newSource.text
+                    ) {
+                        pendingAutoSaveWorkItem?.cancel()
+                        pendingAutoSaveWorkItem = nil
+                        promptMotherH3Delete(
+                            previous: previous,
+                            cleaned: result.cleaned,
+                            removedSourceIDs: result.removedSourceIDs
+                        )
+                        return
                     }
+                    _ = try lessonDocument.storingEditorText(newSource.text)
                 } catch let error as TeachingMarkdownLabDocument.DocumentError {
                     if case .protectedHeading = error {
                         markdownSource = previous
@@ -1682,10 +1674,18 @@ struct MarkdownEditorView: View {
         }
     }
 
-    private func promptMotherH3Delete(previous: MarkdownEditorSource, cleaned: TeachingMarkdownLabDocument) {
+    private func promptMotherH3Delete(
+        previous: MarkdownEditorSource,
+        cleaned: TeachingMarkdownLabDocument,
+        removedSourceIDs: Set<UUID>
+    ) {
         pendingMotherH3DeleteTask?.cancel()
         withAnimation(.easeOut(duration: 0.18)) {
-            pendingMotherH3Delete = PendingMotherH3Delete(previousSource: previous, cleanedDocument: cleaned)
+            pendingMotherH3Delete = PendingMotherH3Delete(
+                previousSource: previous,
+                cleanedDocument: cleaned,
+                removedSourceIDs: removedSourceIDs
+            )
         }
         pendingMotherH3DeleteTask = Task {
             try? await Task.sleep(nanoseconds: 6_000_000_000)
@@ -1706,6 +1706,12 @@ struct MarkdownEditorView: View {
         cloudFileError = ""
         markdownSource.text = pending.cleanedDocument.editorText
         saveFile()
+        if deletesLessonPackageOnHeadingRemoval, !pending.removedSourceIDs.isEmpty {
+            try? TeachingMarkdownLabStorage.markCompletionChecklistRowsIncomplete(
+                sourceIDs: pending.removedSourceIDs,
+                notebookURL: fileURL
+            )
+        }
     }
 
     private func cancelPendingMotherH3Delete() {

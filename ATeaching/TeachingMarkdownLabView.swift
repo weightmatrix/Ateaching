@@ -717,6 +717,28 @@ enum TeachingMarkdownLabStorage {
         try ArchiveStorage.writeChecklistDocument(fileURL: checklistURL, rows: completionRows, meta: meta)
     }
 
+    /// Updates ONLY the deleted H3 package rows' status to 0 in the student's completion checklist.
+    static func markCompletionChecklistRowsIncomplete(sourceIDs: Set<UUID>, notebookURL: URL) throws {
+        guard !sourceIDs.isEmpty else { return }
+        let folder = notebookURL.deletingLastPathComponent()
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) else { return }
+        let targetIDs = Set(sourceIDs.map(\.uuidString))
+        for file in files where file.lastPathComponent.hasPrefix("完成情况清单·") && file.pathExtension.lowercased() == "csv" {
+            var (rows, meta) = try ArchiveStorage.readChecklistDocument(fileURL: file)
+            var changed = false
+            for idx in rows.indices where rows[idx].level == 3 && targetIDs.contains(rows[idx].sourceID) {
+                if rows[idx].status != 0 {
+                    rows[idx].status = 0
+                    changed = true
+                }
+            }
+            if changed {
+                try ArchiveStorage.writeChecklistDocument(fileURL: file, rows: rows, meta: meta)
+            }
+        }
+    }
+
     /// Exports full PDF, full HTML, and per-H1 (daily) split PDF & HTML files on class finish.
     static func exportLessonOutputs(
         source: String,

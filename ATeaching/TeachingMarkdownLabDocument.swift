@@ -101,19 +101,28 @@ nonisolated struct TeachingMarkdownLabDocument {
         return try Self(source: output as String)
     }
 
-    /// Removes entire H3 packages whose heading was deleted in lesson-notebook mode.
-    func removingPackagesMissingHeading(from previousEditorText: String, editedText: String) throws -> Self? {
+    /// Removes entire H3 packages whose heading was deleted, returning both the cleaned document and removed source UUIDs.
+    func removingPackagesMissingHeadingWithSourceIDs(
+        from previousEditorText: String,
+        editedText: String
+    ) throws -> (cleaned: Self, removedSourceIDs: Set<UUID>)? {
         let baseline = try storingEditorText(previousEditorText)
         let draft = try Self(source: editedText)
         let (_, unmatched) = try baseline.matchIdentities(in: draft, text: editedText)
         let removedIDs = Set(unmatched.compactMap(\.id))
         guard !removedIDs.isEmpty else { return nil }
 
+        let removedSourceIDs = Set(unmatched.compactMap { $0.source?.id })
         let output = NSMutableString(string: baseline.source)
         for package in baseline.packages.reversed() where package.id.map(removedIDs.contains) == true {
             output.deleteCharacters(in: package.range)
         }
-        return try Self(source: output as String)
+        return (try Self(source: output as String), removedSourceIDs)
+    }
+
+    /// Removes entire H3 packages whose heading was deleted in lesson-notebook mode.
+    func removingPackagesMissingHeading(from previousEditorText: String, editedText: String) throws -> Self? {
+        try removingPackagesMissingHeadingWithSourceIDs(from: previousEditorText, editedText: editedText)?.cleaned
     }
 
     private func matchIdentities(in draft: Self, text: String) throws -> (identities: [Int: Package], unmatched: [Package]) {
