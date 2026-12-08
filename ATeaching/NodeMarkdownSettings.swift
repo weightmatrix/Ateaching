@@ -62,6 +62,14 @@ nonisolated enum NodeMarkdownPreferredScheme: String, Codable, Hashable, CaseIte
 
     var id: String { rawValue }
 
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: nil
+        case .light: .light
+        case .dark: .dark
+        }
+    }
+
 }
 
 // MARK: - NodeMarkdown语义颜色 - v1 - 定义可持久化的深浅自适应语义色

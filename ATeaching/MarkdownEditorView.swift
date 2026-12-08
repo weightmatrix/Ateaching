@@ -368,6 +368,8 @@ struct MarkdownLevelLayout: Codable, Hashable {
 }
 
 struct MarkdownDocumentStyle: Hashable {
+    var courseColorScheme: NodeMarkdownPreferredScheme?
+    var courseBackground: MarkdownColorRecord?
     var showsLessonHeadingBands = false
     var progressivelyIndentHeadings = false
     var progressiveIndentStep: Double = 24
@@ -453,6 +455,11 @@ extension MarkdownDocumentStyle {
 
     var webLayoutProperties: [String: String] {
         var properties: [String: String] = [:]
+        if let courseBackground {
+            let rgb = [courseBackground.red, courseBackground.green, courseBackground.blue]
+                .map { Int((min(1, max(0, $0)) * 255).rounded()) }
+            properties["--paper"] = "rgb(\(rgb[0]), \(rgb[1]), \(rgb[2]))"
+        }
         var indent = 0.0
         for (index, layout) in immersiveLayouts.enumerated() {
             let roleType = MarkdownStyleRole.layoutRoles.indices.contains(index) ? MarkdownStyleRole.layoutRoles[index] : nil
@@ -989,6 +996,8 @@ struct MarkdownEditorView: View {
     private let isEmbedded: Bool
     private let isLessonLab: Bool
     private let deletesLessonPackageOnHeadingRemoval: Bool
+    private let courseColorScheme: NodeMarkdownPreferredScheme?
+    private let courseBackground: MarkdownColorRecord?
     private let sourceEdit: SourceEdit?
     @State private var lessonDocument: TeachingMarkdownLabDocument?
     private static let renderModeDefaultsKey = "MarkdownEditor.lastRenderMode"
@@ -1012,7 +1021,10 @@ struct MarkdownEditorView: View {
 
     @State private var renderMode: MarkdownRenderMode = .dual
     @Environment(\.colorScheme) private var currentColorScheme
-    @State private var preferredScheme: ColorScheme?
+    @State private var localPreferredScheme: ColorScheme?
+    private var preferredScheme: ColorScheme? {
+        courseColorScheme == nil ? localPreferredScheme : courseColorScheme?.colorScheme
+    }
 
     @State private var searchText = ""
     @State private var committedSearchText = ""
@@ -1064,7 +1076,9 @@ struct MarkdownEditorView: View {
         isEmbedded: Bool = false,
         sourceEdit: SourceEdit? = nil,
         isLessonLab: Bool = false,
-        deletesLessonPackageOnHeadingRemoval: Bool = false
+        deletesLessonPackageOnHeadingRemoval: Bool = false,
+        courseColorScheme: NodeMarkdownPreferredScheme? = nil,
+        courseBackground: MarkdownColorRecord? = nil
     ) {
         self.fileURL = fileURL
         self.isDocumentWindow = isDocumentWindow
@@ -1072,6 +1086,8 @@ struct MarkdownEditorView: View {
         self.sourceEdit = sourceEdit
         self.isLessonLab = isLessonLab
         self.deletesLessonPackageOnHeadingRemoval = deletesLessonPackageOnHeadingRemoval
+        self.courseColorScheme = courseColorScheme
+        self.courseBackground = courseBackground
         _textKit2CommitBridge = StateObject(wrappedValue: Self.makeCommitBridge(requestedAt: openRequestedAt))
         let mode = Self.restoredRenderMode()
         _renderMode = State(initialValue: mode)
@@ -1250,7 +1266,10 @@ struct MarkdownEditorView: View {
             .id("markdown-display-\(renderMode.rawValue)-\(documentStyleRefreshToken)")
             #endif
         }
-        .background(.background, in: RoundedRectangle(cornerRadius: 14))
+        .background {
+            RoundedRectangle(cornerRadius: 14)
+                .fill(courseBackground.map { AnyShapeStyle($0.styleColor.0) } ?? AnyShapeStyle(BackgroundStyle()))
+        }
         .clipShape(RoundedRectangle(cornerRadius: 14))
         .padding([.horizontal, .bottom], 7)
         .background { editorBackdrop.ignoresSafeArea(.container) }
@@ -1259,7 +1278,7 @@ struct MarkdownEditorView: View {
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         #endif
         .toolbar { editorToolbar }
-        .preferredColorScheme(preferredScheme)
+        .preferredColorScheme(localPreferredScheme)
         .task { loadFile() }
         .task { fontCatalog.prewarmIfNeeded() }
         .onChange(of: sourceEdit?.id) { _, _ in
@@ -1511,7 +1530,9 @@ struct MarkdownEditorView: View {
                     searchButton
                     tocButton
                     Menu {
-                        Button("深浅切换", systemImage: colorSchemeIcon, action: toggleColorScheme)
+                        if courseColorScheme == nil {
+                            Button("深浅切换", systemImage: colorSchemeIcon, action: toggleColorScheme)
+                        }
                         Button("文档样式", systemImage: "textformat") { showStyleSheet = true }
                         modeMenu
                         exportMenu
@@ -1533,7 +1554,7 @@ struct MarkdownEditorView: View {
         } else {
             ToolbarItemGroup(placement: .primaryAction) {
                 searchButton.appGlassButtonStyle()
-                colorSchemeButton.appGlassButtonStyle()
+                if courseColorScheme == nil { colorSchemeButton.appGlassButtonStyle() }
                 styleButton.appGlassButtonStyle()
                 tocButton.appGlassButtonStyle()
                 modeMenu.appGlassControlChrome()
@@ -1579,7 +1600,7 @@ struct MarkdownEditorView: View {
             HStack(spacing: 9) {
                 HStack(spacing: 0) {
                     searchButton
-                    colorSchemeButton
+                    if courseColorScheme == nil { colorSchemeButton }
                     styleButton
                     tocButton
                 }
@@ -1740,9 +1761,16 @@ struct MarkdownEditorView: View {
         }
     }
 
-    private var documentStyle: MarkdownDocumentStyle {
+    private var baseDocumentStyle: MarkdownDocumentStyle {
         var style = settingsCenter.documentStyle(isLessonLab: isLessonLab)
         style.showsLessonHeadingBands = isLessonLab
+        return style
+    }
+
+    private var documentStyle: MarkdownDocumentStyle {
+        var style = baseDocumentStyle
+        style.courseColorScheme = courseColorScheme
+        style.courseBackground = courseBackground
         return style
     }
 
@@ -1752,7 +1780,7 @@ struct MarkdownEditorView: View {
 
     private var documentStyleBinding: Binding<MarkdownDocumentStyle> {
         Binding(
-            get: { documentStyle },
+            get: { baseDocumentStyle },
             set: { value in
                 var preferences = value
                 preferences.showsLessonHeadingBands = false
@@ -2136,9 +2164,9 @@ struct MarkdownEditorView: View {
 
     private func toggleColorScheme() {
         if (preferredScheme ?? currentColorScheme) == .light {
-            preferredScheme = .dark
+            localPreferredScheme = .dark
         } else {
-            preferredScheme = .light
+            localPreferredScheme = .light
         }
     }
 
@@ -2284,8 +2312,8 @@ struct MarkdownEditorView: View {
         try MarkdownExportRenderer.renderData(
             format: format,
             source: markdownText,
-            style: documentStyle,
-            preferredScheme: preferredScheme,
+            style: baseDocumentStyle,
+            preferredScheme: localPreferredScheme,
             baseURL: fileURL.deletingLastPathComponent()
         )
     }
@@ -2305,8 +2333,8 @@ struct MarkdownEditorView: View {
             ) {
                 try MarkdownExportRenderer.renderScaledPDFData(
                     source: markdownText,
-                    style: documentStyle,
-                    preferredScheme: preferredScheme,
+                    style: baseDocumentStyle,
+                    preferredScheme: localPreferredScheme,
                     baseURL: fileURL.deletingLastPathComponent(),
                     scale: scale
                 )
@@ -3385,7 +3413,10 @@ struct MarkdownSourceModeView: View {
     let commitBridge: MarkdownTextKit2CommitBridge
 
     private var sourceStyle: MarkdownDocumentStyle {
-        .sourceStandard
+        var style = MarkdownDocumentStyle.sourceStandard
+        style.courseColorScheme = documentStyle.courseColorScheme
+        style.courseBackground = documentStyle.courseBackground
+        return style
     }
 
     var body: some View {
@@ -4195,7 +4226,7 @@ struct MarkdownIOSStyledTextEditor: UIViewRepresentable {
             TeachingDebugLogStore.append("iOS TextKit2 unavailable; editing disabled, no TextKit1 fallback", category: "Markdown.Pipeline", force: true)
         }
         textView.delegate = context.coordinator
-        textView.backgroundColor = .clear
+        applyCourseAppearance(to: textView)
         textView.isScrollEnabled = true
         textView.alwaysBounceVertical = true
         textView.keyboardDismissMode = .interactive
@@ -4213,7 +4244,21 @@ struct MarkdownIOSStyledTextEditor: UIViewRepresentable {
         return textView
     }
 
+    private func applyCourseAppearance(to textView: UITextView) {
+        textView.backgroundColor = documentStyle.courseBackground.map { UIColor($0.styleColor.0) } ?? .clear
+        guard let scheme = documentStyle.courseColorScheme else { return }
+        switch scheme {
+        case .system: textView.overrideUserInterfaceStyle = .unspecified
+        case .light: textView.overrideUserInterfaceStyle = .light
+        case .dark: textView.overrideUserInterfaceStyle = .dark
+        }
+    }
+
     func updateUIView(_ textView: UITextView, context: Context) {
+        if context.coordinator.documentStyle.courseColorScheme != documentStyle.courseColorScheme
+            || context.coordinator.documentStyle.courseBackground != documentStyle.courseBackground {
+            applyCourseAppearance(to: textView)
+        }
         if textView.textLayoutManager == nil {
             textView.isEditable = false
             TeachingDebugLogStore.append("iOS TextKit2 unavailable; editing disabled, no TextKit1 fallback", category: "Markdown.Pipeline", force: true)
@@ -5023,7 +5068,7 @@ func markdownWebBootstrapHTML(
       <meta name="viewport" content="width=device-width, initial-scale=1.0" />
       <style>
       \(sharedCSS)
-      :root { \(properties); color-scheme: \(preferredScheme == .dark ? "dark" : "light"); }
+      :root, :root.dark { \(properties); color-scheme: \(preferredScheme == .dark ? "dark" : "light"); }
       body { margin: 0; padding: 0; background: var(--paper); }
       #md-root {
         font-family: \(markdownWebCSSFontFamily(style.body.fontName));
@@ -5394,6 +5439,7 @@ struct MarkdownTextKit2PlainTextEditor: NSViewRepresentable {
         textView.workingDirectoryURL = workingDirectoryURL
         textView.quickInputSettings = quickInputSettings
         scrollView.documentView = textView
+        applyCourseAppearance(to: scrollView, textView: textView)
         context.coordinator.textView = textView
         context.coordinator.scrollView = scrollView
         textView.onStylePreparationFinished = { [weak coordinator = context.coordinator] in
@@ -5447,6 +5493,14 @@ struct MarkdownTextKit2PlainTextEditor: NSViewRepresentable {
         NotificationCenter.default.removeObserver(coordinator)
     }
 
+    private func applyCourseAppearance(to scrollView: NSScrollView, textView: NSTextView) {
+        guard let scheme = documentStyle.courseColorScheme else { return }
+        scrollView.appearance = scheme.colorScheme.flatMap { NSAppearance(named: $0 == .dark ? .darkAqua : .aqua) }
+        let background = documentStyle.courseBackground.map { NSColor($0.styleColor.0) } ?? .textBackgroundColor
+        scrollView.backgroundColor = background
+        textView.backgroundColor = background
+    }
+
     func updateNSView(_ nsView: NSScrollView, context: Context) {
         let diagnosticStart = MarkdownTextKit2Diagnostic38.now()
         defer {
@@ -5455,6 +5509,10 @@ struct MarkdownTextKit2PlainTextEditor: NSViewRepresentable {
         }
         let profileStart = MarkdownEditorPerformanceProbe.start()
         guard let textView = context.coordinator.textView else { return }
+        if context.coordinator.documentStyle.courseColorScheme != documentStyle.courseColorScheme
+            || context.coordinator.documentStyle.courseBackground != documentStyle.courseBackground {
+            applyCourseAppearance(to: nsView, textView: textView)
+        }
         context.coordinator.parent = self
 
         if textView.quickInputSettings != quickInputSettings {
