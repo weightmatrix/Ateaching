@@ -1035,8 +1035,15 @@ struct MarkdownEditorView: View {
     #if os(iOS)
     @State private var documentStyleRefreshToken = 0
     #endif
+    private struct PendingMotherH3Delete {
+        let previousSource: MarkdownEditorSource
+        let cleanedDocument: TeachingMarkdownLabDocument
+    }
+
     @State private var protectedH3ToastMessage: String?
     @State private var protectedH3ToastTask: Task<Void, Never>?
+    @State private var pendingMotherH3Delete: PendingMotherH3Delete?
+    @State private var pendingMotherH3DeleteTask: Task<Void, Never>?
     @State private var searchGeneration = 0
     @State private var syntaxHeadings: [MarkdownHeading] = []
     @StateObject private var textKit2CommitBridge: MarkdownTextKit2CommitBridge
@@ -1088,23 +1095,48 @@ struct MarkdownEditorView: View {
             onScroll: { viewportBridge.publish(source: .web, sourceLine: $0, epoch: epoch) }
         )
         .overlay(alignment: .top) {
-            if let message = protectedH3ToastMessage {
-                Text(message)
-                    .font(.callout.weight(.medium))
-                    .foregroundStyle(.primary)
+            VStack(spacing: 8) {
+                if let pending = pendingMotherH3Delete {
+                    HStack(spacing: 12) {
+                        Text("你正在删除母本 H3 包，请确认")
+                            .font(.callout.weight(.medium))
+                            .foregroundStyle(.primary)
+                        Button("取消") {
+                            cancelPendingMotherH3Delete()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        Button("确认删除", role: .destructive) {
+                            confirmPendingMotherH3Delete(pending)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.red)
+                        .controlSize(.small)
+                    }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
                     .background(.regularMaterial, in: Capsule())
-                    .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
-                    .padding(.top, 12)
-                    .onTapGesture {
-                        protectedH3ToastTask?.cancel()
-                        withAnimation(.easeIn(duration: 0.15)) {
-                            protectedH3ToastMessage = nil
-                        }
-                    }
+                    .shadow(color: .black.opacity(0.14), radius: 8, y: 2)
                     .transition(.move(edge: .top).combined(with: .opacity))
+                }
+                if let message = protectedH3ToastMessage {
+                    Text(message)
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(.regularMaterial, in: Capsule())
+                        .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+                        .onTapGesture {
+                            protectedH3ToastTask?.cancel()
+                            withAnimation(.easeIn(duration: 0.15)) {
+                                protectedH3ToastMessage = nil
+                            }
+                        }
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
             }
+            .padding(.top, 12)
         }
         #else
         return ImmersiveMarkdownEditor(
@@ -1304,6 +1336,15 @@ struct MarkdownEditorView: View {
                             return
                         }
                     } else {
+                        if let cleaned = try lessonDocument.removingPackagesMissingHeading(
+                            from: previous.text,
+                            editedText: newSource.text
+                        ) {
+                            pendingAutoSaveWorkItem?.cancel()
+                            pendingAutoSaveWorkItem = nil
+                            promptMotherH3Delete(previous: previous, cleaned: cleaned)
+                            return
+                        }
                         _ = try lessonDocument.storingEditorText(newSource.text)
                     }
                 } catch let error as TeachingMarkdownLabDocument.DocumentError {
@@ -1639,6 +1680,42 @@ struct MarkdownEditorView: View {
         } catch {
             cloudFileError = error.localizedDescription
         }
+    }
+
+    private func promptMotherH3Delete(previous: MarkdownEditorSource, cleaned: TeachingMarkdownLabDocument) {
+        pendingMotherH3DeleteTask?.cancel()
+        withAnimation(.easeOut(duration: 0.18)) {
+            pendingMotherH3Delete = PendingMotherH3Delete(previousSource: previous, cleanedDocument: cleaned)
+        }
+        pendingMotherH3DeleteTask = Task {
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                cancelPendingMotherH3Delete()
+            }
+        }
+    }
+
+    private func confirmPendingMotherH3Delete(_ pending: PendingMotherH3Delete) {
+        pendingMotherH3DeleteTask?.cancel()
+        pendingMotherH3DeleteTask = nil
+        withAnimation(.easeIn(duration: 0.15)) {
+            pendingMotherH3Delete = nil
+        }
+        lessonDocument = pending.cleanedDocument
+        cloudFileError = ""
+        markdownSource.text = pending.cleanedDocument.editorText
+        saveFile()
+    }
+
+    private func cancelPendingMotherH3Delete() {
+        pendingMotherH3DeleteTask?.cancel()
+        pendingMotherH3DeleteTask = nil
+        guard let pending = pendingMotherH3Delete else { return }
+        withAnimation(.easeIn(duration: 0.15)) {
+            pendingMotherH3Delete = nil
+        }
+        markdownSource = pending.previousSource
     }
 
     private func showProtectedH3TabBlockedToast() {

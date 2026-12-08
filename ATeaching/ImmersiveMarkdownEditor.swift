@@ -530,14 +530,10 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
             addItem("粘贴", action: "paste", enabled: true)
             if parent.isLessonLab {
                 let pkg = headingPackageRange(at: lineNumber)
-                let isProtectedPkg = pkg.map { parent.protectedH3Lines.contains($0.startLine) } ?? false
                 menu.addItem(.separator())
-                addItem("包剪切", action: "packageCut", enabled: pkg != nil && (!parent.isLessonPlanMother || !isProtectedPkg))
+                addItem("包剪切", action: "packageCut", enabled: pkg != nil)
                 addItem("包粘贴", action: "packagePaste", enabled: !(Self.lessonPackageClipboard ?? "").isEmpty)
-                addItem("包删除", action: "packageDelete", enabled: pkg != nil && (!parent.isLessonPlanMother || !isProtectedPkg))
-                if parent.isLessonPlanMother, isProtectedPkg {
-                    addItem("母本删除", action: "motherDelete", enabled: true)
-                }
+                addItem("包删除", action: "packageDelete", enabled: pkg != nil)
                 menu.addItem(.separator())
                 addItem("插入图片", action: "image", enabled: true)
                 addItem("打开画板", action: "drawingBoard", enabled: true)
