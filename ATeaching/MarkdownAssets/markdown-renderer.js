@@ -309,7 +309,7 @@
                 block.dataset.mdMarker = task ? '' : label;
                 block.style.setProperty('--md-marker-width', (task ? 0 : Math.max(3, label.length + 1) * .65) + 'em');
                 block.style.setProperty('--md-marker-indent', 'calc(var(--md-indent, 0px) + ' + (Math.max(0, depth - 1) * 2) + 'ch)');
-            } else if (!block.closest('li,blockquote')) block.dataset.mdLayout = '7';
+            } else if (!block.closest('li,blockquote')) block.dataset.mdLayout = '13';
         });
         var highlightedLevels = new Set((ensureRoot().dataset.levelHighlights || '').split(' '));
         node.querySelectorAll('[data-md-layout]').forEach(function (block) {

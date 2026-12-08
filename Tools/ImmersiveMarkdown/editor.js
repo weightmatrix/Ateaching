@@ -470,8 +470,8 @@ const preview = ViewPlugin.fromClass(class {
           (number === first ? ";--md-before:var(" + key + "before,0px)" : "") +
           (number === last ? ";--md-after:var(" + key + "after,0px)" : "")
         const bodyLevel = level - 6
-        const className = bodyLevel >= 2 && bodyLevel <= 5
-          ? "md-level-layout md-body-" + bodyLevel : "md-level-layout"
+        const className = level === 13 ? "md-level-layout md-plain-body"
+          : bodyLevel >= 2 && bodyLevel <= 5 ? "md-level-layout md-body-" + bodyLevel : "md-level-layout"
         result.push(Decoration.line({class: className, attributes: {style}}).range(position))
         if (highlightedLevels.has(level)) {
           const text = state.sliceDoc(position, lineEnd)
@@ -499,7 +499,7 @@ const preview = ViewPlugin.fromClass(class {
             if (parent.name === "ListItem") depth++
             if (parent.name === "Blockquote") quoted = true
           }
-          if (!quoted) layoutBlock(from, to, 6 + Math.min(5, Math.max(1, depth)), visible)
+          if (!quoted) layoutBlock(from, to, depth > 0 ? 6 + Math.min(5, depth) : 13, visible)
         }
         if (name === "Blockquote") layoutBlock(from, to, 12, visible)
         if (name === "Blockquote" || name === "CodeBlock" || name === "FencedCode") {
@@ -534,7 +534,7 @@ const preview = ViewPlugin.fromClass(class {
               if (parent.name === "ListItem") depth++
               if (parent.name === "Blockquote") quoted = true
             }
-            if (!quoted) layoutBlock(from, to, 6 + Math.min(5, Math.max(1, depth)), visible)
+            if (!quoted) layoutBlock(from, to, depth > 0 ? 6 + Math.min(5, depth) : 13, visible)
           }
           if (task) {
             if (!active) result.push(hidden.range(from, end))

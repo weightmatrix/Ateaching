@@ -315,6 +315,7 @@ enum MarkdownStyleRole: String, CaseIterable, Identifiable {
     case h4 = "H4"
     case h5 = "H5"
     case h6 = "H6"
+    case plainBody = "普通正文"
     case body = "正文 1"
     case body2 = "正文 2"
     case body3 = "正文 3"
@@ -324,7 +325,8 @@ enum MarkdownStyleRole: String, CaseIterable, Identifiable {
 
     static let headings: [Self] = [.h1, .h2, .h3, .h4, .h5, .h6]
     static let bodyLevels: [Self] = [.body, .body2, .body3, .body4, .body5]
-    static let layoutRoles = headings + bodyLevels + [.comment]
+    static let layoutRoles = headings + bodyLevels + [.comment, .plainBody]
+    static let displayRoles = headings + [.plainBody] + bodyLevels + [.comment]
 
     var id: String { rawValue }
 }
@@ -381,6 +383,7 @@ struct MarkdownDocumentStyle: Hashable {
     private static let defaultBody = MarkdownRoleStyle(
         fontName: appleSystemMonospacedFontName, fontSize: 15, color: .primary, semanticColor: .adaptiveBlackWhite
     )
+    var plainBody = Self.defaultBody
     var body = Self.defaultBody
     var body2 = Self.defaultBody
     var body3 = Self.defaultBody
@@ -396,6 +399,7 @@ struct MarkdownDocumentStyle: Hashable {
         case .h4: h4 = style
         case .h5: h5 = style
         case .h6: h6 = style
+        case .plainBody: plainBody = style
         case .body: body = style
         case .body2: body2 = style
         case .body3: body3 = style
@@ -413,6 +417,7 @@ struct MarkdownDocumentStyle: Hashable {
         case .h4: h4
         case .h5: h5
         case .h6: h6
+        case .plainBody: plainBody
         case .body: body
         case .body2: body2
         case .body3: body3
@@ -450,14 +455,21 @@ extension MarkdownDocumentStyle {
         var properties: [String: String] = [:]
         var indent = 0.0
         for (index, layout) in immersiveLayouts.enumerated() {
-            indent += layout.indentStep
+            let roleType = MarkdownStyleRole.layoutRoles.indices.contains(index) ? MarkdownStyleRole.layoutRoles[index] : nil
+            let roleIndent: Double
+            if roleType == .plainBody {
+                roleIndent = layout.indentStep
+            } else {
+                indent += layout.indentStep
+                roleIndent = indent
+            }
             let key = "--layout-\(index + 1)-"
             properties[key + "before"] = "\(layout.before)px"
             properties[key + "after"] = "\(layout.after)px"
             properties[key + "height"] = "\(layout.lineHeight)"
-            properties[key + "indent"] = "\(indent)px"
-            guard MarkdownStyleRole.layoutRoles.indices.contains(index) else { continue }
-            let role = renderedRole(MarkdownStyleRole.layoutRoles[index])
+            properties[key + "indent"] = "\(roleIndent)px"
+            guard let roleType else { continue }
+            let role = renderedRole(roleType)
             properties[key + "band"] = role.backgroundBand == true ? "\"\"" : "none"
             properties[key + "weight"] = role.bold == true ? "650" : "400"
             properties[key + "decoration"] = role.underline == true ? "underline" : "none"
@@ -602,6 +614,7 @@ struct MarkdownDocumentStyleRecord: Codable, Hashable {
     var h4: MarkdownRoleStyleRecord
     var h5: MarkdownRoleStyleRecord
     var h6: MarkdownRoleStyleRecord
+    var plainBody: MarkdownRoleStyleRecord?
     var body: MarkdownRoleStyleRecord
     var body2: MarkdownRoleStyleRecord?
     var body3: MarkdownRoleStyleRecord?
@@ -621,6 +634,7 @@ struct MarkdownDocumentStyleRecord: Codable, Hashable {
         h4 = MarkdownRoleStyleRecord(style: style.h4)
         h5 = MarkdownRoleStyleRecord(style: style.h5)
         h6 = MarkdownRoleStyleRecord(style: style.h6)
+        plainBody = MarkdownRoleStyleRecord(style: style.plainBody)
         body = MarkdownRoleStyleRecord(style: style.body)
         body2 = MarkdownRoleStyleRecord(style: style.body2)
         body3 = MarkdownRoleStyleRecord(style: style.body3)
@@ -652,6 +666,7 @@ struct MarkdownDocumentStyleRecord: Codable, Hashable {
         value.h5 = h5.style
         value.h6 = h6.style
         value.body = body.style
+        value.plainBody = plainBody?.style ?? value.body
         value.body2 = body2?.style ?? value.body
         value.body3 = body3?.style ?? value.body
         value.body4 = body4?.style ?? value.body
@@ -694,17 +709,34 @@ enum MarkdownShortcutEntryMode: String, CaseIterable, Identifiable {
 // MARK: - Markdown设置存储 - v1 - 管理文档样式与快捷输入配置文件读写
 enum MarkdownSettingsStore {
     private static let markdownStyleFilePrefix = "setting-Markdown文档设置"
+    private static let lessonMarkdownStyleFilePrefix = "setting-上课Markdown文档设置"
     nonisolated private static let quickInputFileName = "setting-快捷输入.json"
 
     static func loadDocumentStyle() -> MarkdownDocumentStyle? {
-        guard let url = try? markdownDocumentStyleURL() else { return nil }
+        loadDocumentStyle(prefix: markdownStyleFilePrefix)
+    }
+
+    static func saveDocumentStyle(_ style: MarkdownDocumentStyle) {
+        saveDocumentStyle(style, prefix: markdownStyleFilePrefix)
+    }
+
+    static func loadLessonDocumentStyle() -> MarkdownDocumentStyle? {
+        loadDocumentStyle(prefix: lessonMarkdownStyleFilePrefix)
+    }
+
+    static func saveLessonDocumentStyle(_ style: MarkdownDocumentStyle) {
+        saveDocumentStyle(style, prefix: lessonMarkdownStyleFilePrefix)
+    }
+
+    private static func loadDocumentStyle(prefix: String) -> MarkdownDocumentStyle? {
+        guard let url = try? markdownDocumentStyleURL(prefix: prefix) else { return nil }
         guard let data = try? Data(contentsOf: url) else { return nil }
         guard let record = try? JSONDecoder().decode(MarkdownDocumentStyleRecord.self, from: data) else { return nil }
         return record.style
     }
 
-    static func saveDocumentStyle(_ style: MarkdownDocumentStyle) {
-        guard let url = try? markdownDocumentStyleURL() else { return }
+    private static func saveDocumentStyle(_ style: MarkdownDocumentStyle, prefix: String) {
+        guard let url = try? markdownDocumentStyleURL(prefix: prefix) else { return }
         guard let data = try? JSONEncoder().encode(MarkdownDocumentStyleRecord(style: style)) else { return }
         try? data.write(to: url, options: .atomic)
     }
@@ -721,9 +753,9 @@ enum MarkdownSettingsStore {
         try? data.write(to: url, options: .atomic)
     }
 
-    private static func markdownDocumentStyleURL() throws -> URL {
+    private static func markdownDocumentStyleURL(prefix: String) throws -> URL {
         let settingsFolder = try settingsFolderURL()
-        let fileName = "\(markdownStyleFilePrefix)-\(sanitizedDeviceIdentifier()).json"
+        let fileName = "\(prefix)-\(sanitizedDeviceIdentifier()).json"
         return settingsFolder.appendingPathComponent(fileName, isDirectory: false)
     }
 
@@ -757,21 +789,36 @@ final class MarkdownEditorSettingsCenter: ObservableObject {
     static let shared = MarkdownEditorSettingsCenter()
 
     @Published private(set) var documentStyle: MarkdownDocumentStyle
+    @Published private(set) var lessonDocumentStyle: MarkdownDocumentStyle
     @Published private(set) var quickInputSettings: MarkdownQuickInputSettings
 
     private var didBootstrap = false
 
     private init() {
-        documentStyle = MarkdownSettingsStore.loadDocumentStyle() ?? MarkdownDocumentStyle()
+        let normal = MarkdownSettingsStore.loadDocumentStyle() ?? MarkdownDocumentStyle()
+        documentStyle = normal
+        lessonDocumentStyle = MarkdownSettingsStore.loadLessonDocumentStyle() ?? normal
         quickInputSettings = MarkdownSettingsStore.loadQuickInputSettings() ?? MarkdownQuickInputSettings()
         didBootstrap = true
     }
 
-    func updateDocumentStyle(_ newValue: MarkdownDocumentStyle) {
-        guard documentStyle != newValue else { return }
-        documentStyle = newValue
-        if didBootstrap {
-            MarkdownSettingsStore.saveDocumentStyle(newValue)
+    func documentStyle(isLessonLab: Bool) -> MarkdownDocumentStyle {
+        isLessonLab ? lessonDocumentStyle : documentStyle
+    }
+
+    func updateDocumentStyle(_ newValue: MarkdownDocumentStyle, isLessonLab: Bool = false) {
+        if isLessonLab {
+            guard lessonDocumentStyle != newValue else { return }
+            lessonDocumentStyle = newValue
+            if didBootstrap {
+                MarkdownSettingsStore.saveLessonDocumentStyle(newValue)
+            }
+        } else {
+            guard documentStyle != newValue else { return }
+            documentStyle = newValue
+            if didBootstrap {
+                MarkdownSettingsStore.saveDocumentStyle(newValue)
+            }
         }
     }
 
@@ -1273,6 +1320,14 @@ struct MarkdownEditorView: View {
             UserDefaults.standard.set(newValue.rawValue, forKey: Self.renderModeDefaultsKey)
         }
         .onChange(of: settingsCenter.documentStyle) { _, _ in
+            guard !isLessonLab else { return }
+            #if os(iOS)
+            documentStyleRefreshToken &+= 1
+            #endif
+            scheduleScreenCastPublish(source: markdownText)
+        }
+        .onChange(of: settingsCenter.lessonDocumentStyle) { _, _ in
+            guard isLessonLab else { return }
             #if os(iOS)
             documentStyleRefreshToken &+= 1
             #endif
@@ -1535,7 +1590,7 @@ struct MarkdownEditorView: View {
     }
 
     private var documentStyle: MarkdownDocumentStyle {
-        var style = settingsCenter.documentStyle
+        var style = settingsCenter.documentStyle(isLessonLab: isLessonLab)
         style.showsLessonHeadingBands = isLessonLab
         return style
     }
@@ -1550,7 +1605,7 @@ struct MarkdownEditorView: View {
             set: { value in
                 var preferences = value
                 preferences.showsLessonHeadingBands = false
-                settingsCenter.updateDocumentStyle(preferences)
+                settingsCenter.updateDocumentStyle(preferences, isLessonLab: isLessonLab)
             }
         )
     }
@@ -2199,9 +2254,10 @@ struct MarkdownStyleSettingsView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("分级样式").font(.headline)
                         VStack(spacing: 0) {
-                            ForEach(Array(MarkdownStyleRole.layoutRoles.enumerated()), id: \.element) { index, role in
-                                if index > 0 { Divider().padding(.horizontal, 14) }
-                                roleRow(role, layout: $documentStyle.immersiveLayouts[index])
+                            ForEach(Array(MarkdownStyleRole.displayRoles.enumerated()), id: \.element) { displayIndex, role in
+                                let layoutIndex = MarkdownStyleRole.layoutRoles.firstIndex(of: role) ?? 0
+                                if displayIndex > 0 { Divider().padding(.horizontal, 14) }
+                                roleRow(role, layout: $documentStyle.immersiveLayouts[layoutIndex])
                                     .id(role)
                             }
                         }
@@ -3465,10 +3521,10 @@ func styledAttributedString(from source: String, style: MarkdownDocumentStyle) -
 }
 
 private func markdownFormattingRole(heading: Int?, line: String, literal: Bool) -> MarkdownStyleRole {
-    guard !literal else { return .body }
+    guard !literal else { return .plainBody }
     if let heading, (1...6).contains(heading) { return MarkdownStyleRole.headings[heading - 1] }
     if line.trimmingCharacters(in: .whitespaces).hasPrefix(">") { return .comment }
-    guard let prefix = markdownSourceHangingPrefix(in: line), !prefix.hasPrefix("#") else { return .body }
+    guard let prefix = markdownSourceHangingPrefix(in: line), !prefix.hasPrefix("#") else { return .plainBody }
     return MarkdownStyleRole.bodyLevels[min(4, prefix.prefix(while: { $0 == " " }).count / 2)]
 }
 

@@ -22,11 +22,12 @@ body { background: var(--paper); color: var(--ink); }
 .cm-editor .cm-selectionBackground { background: #3978cf56 !important; }
 .dark .cm-editor .cm-selectionBackground { background: #8ebaff65 !important; }
 .cm-editor .cm-cursor { border-color: var(--ink); }
+.cm-editor .md-plain-body { --md-body-font: var(--plain-body-font, inherit); --md-body-size: var(--plain-body-size, inherit); --md-body-color: var(--plain-body-color, var(--ink)); }
 .cm-editor .md-body-2 { --md-body-font: var(--body2-font, inherit); --md-body-size: var(--body2-size, inherit); --md-body-color: var(--body2-color, var(--ink)); }
 .cm-editor .md-body-3 { --md-body-font: var(--body3-font, inherit); --md-body-size: var(--body3-size, inherit); --md-body-color: var(--body3-color, var(--ink)); }
 .cm-editor .md-body-4 { --md-body-font: var(--body4-font, inherit); --md-body-size: var(--body4-size, inherit); --md-body-color: var(--body4-color, var(--ink)); }
 .cm-editor .md-body-5 { --md-body-font: var(--body5-font, inherit); --md-body-size: var(--body5-size, inherit); --md-body-color: var(--body5-color, var(--ink)); }
-.cm-editor :is(.md-body-2, .md-body-3, .md-body-4, .md-body-5) {
+.cm-editor :is(.md-plain-body, .md-body-2, .md-body-3, .md-body-4, .md-body-5) {
   font-family: var(--md-body-font);
   font-size: var(--md-body-size);
   color: var(--md-body-color);

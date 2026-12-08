@@ -195,6 +195,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
             }
             if parent.style != lastStyle || parent.dark != lastDark {
                 var properties = parent.style.webLayoutProperties
+                setStyle(parent.style.plainBody, for: "plain-body", properties: &properties)
                 setStyle(parent.style.body, for: "body", properties: &properties)
                 for (index, role) in MarkdownStyleRole.bodyLevels.enumerated().dropFirst() {
                     setStyle(parent.style.style(for: role), for: "body\(index + 1)", properties: &properties)

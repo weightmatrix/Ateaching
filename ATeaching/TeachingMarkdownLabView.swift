@@ -241,7 +241,7 @@ struct TeachingMarkdownLabView: View {
             isFinishing = false
             errorMessage = error.localizedDescription
         }, afterSave: { text in
-            var style = MarkdownEditorSettingsCenter.shared.documentStyle
+            var style = MarkdownEditorSettingsCenter.shared.lessonDocumentStyle
             style.showsLessonHeadingBands = true
             let data = try MarkdownExportRenderer.renderLessonPDF(
                 source: text, style: style, baseURL: notebook.deletingLastPathComponent()
