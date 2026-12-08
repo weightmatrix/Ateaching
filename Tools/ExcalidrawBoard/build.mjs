@@ -72,7 +72,7 @@ const html = `<!doctype html>
     }
   </style>
   <script>
-    window.EXCALIDRAW_ASSET_PATH = "./excalidraw-assets/";
+    window.EXCALIDRAW_ASSET_PATH = "ateaching-board://app/";
   </script>
 </head>
 <body>
