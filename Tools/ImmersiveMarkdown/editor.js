@@ -482,6 +482,34 @@ const preview = ViewPlugin.fromClass(class {
         }
       }
     }
+    const previousLineIndentLevel = from => {
+      const tree = syntaxTree(state)
+      let number = state.doc.lineAt(from).number - 1
+      while (number >= 1) {
+        const line = state.doc.line(number)
+        if (line.text.trim().length > 0) {
+          let cursor = tree.resolveInner(line.from, 1)
+          let depth = 0
+          let quoted = false
+          for (let cur = cursor; cur; cur = cur.parent) {
+            const h = headingLevel(cur.name)
+            if (h) return h
+            if (cur.name === "Blockquote") quoted = true
+            if (cur.name === "ListItem") depth++
+          }
+          if (quoted) return 12
+          if (depth > 0) return 6 + Math.min(5, depth)
+          return 13
+        }
+        number--
+      }
+      return 13
+    }
+    const isImageOnlyParagraph = paragraph => {
+      const raw = state.sliceDoc(paragraph.from, paragraph.to).trim()
+      if (!raw) return false
+      return /^(?:!\[[^\]]*\]\([^)]+\)(?:\{width=\d+\})?|<img\b[^<>]*>)$/i.test(raw)
+    }
     for (const visible of view.visibleRanges) syntaxTree(state).iterate({
       from: visible.from, to: visible.to,
       enter: node => {
@@ -500,10 +528,30 @@ const preview = ViewPlugin.fromClass(class {
             if (parent.name === "ListItem") depth++
             if (parent.name === "Blockquote") quoted = true
           }
-          if (!quoted) layoutBlock(from, to, depth > 0 ? 6 + Math.min(5, depth) : 13, visible)
+          if (!quoted) {
+            const level = depth > 0
+              ? 6 + Math.min(5, depth)
+              : (name === "Paragraph" && isImageOnlyParagraph(node.node) ? previousLineIndentLevel(from) : 13)
+            layoutBlock(from, to, level, visible)
+          }
+        }
+        if (name === "Table") {
+          layoutBlock(from, to, previousLineIndentLevel(from), visible)
+        }
+        if (name === "HTMLBlock" && /^<img\b/i.test(state.sliceDoc(from, to).trim())) {
+          layoutBlock(from, to, previousLineIndentLevel(from), visible)
         }
         if (name === "Blockquote") layoutBlock(from, to, 12, visible)
         if (name === "Blockquote" || name === "CodeBlock" || name === "FencedCode") {
+          const isRenderedMermaid = name === "FencedCode" && !editing(from, to) && to - from <= 8192 && diagramURL && (() => {
+            const info = node.node.getChild("CodeInfo")
+            const text = node.node.getChild("CodeText")
+            const fences = node.node.getChildren("CodeMark")
+            return Boolean(info && text && fences.length === 2 && state.sliceDoc(info.from, info.to).trim() === "mermaid")
+          })()
+          if (name === "CodeBlock" || name === "FencedCode") {
+            layoutBlock(from, to, previousLineIndentLevel(from), visible)
+          }
           const first = state.doc.lineAt(Math.max(from, visible.from))
           const end = Math.min(to - 1, visible.to)
           const startNumber = state.doc.lineAt(from).number
@@ -513,7 +561,7 @@ const preview = ViewPlugin.fromClass(class {
             if (line.from > end) break
             if (name === "Blockquote") {
               lineClass(line.from, "md-quote")
-            } else {
+            } else if (!isRenderedMermaid) {
               lineClass(line.from, "md-code-block")
               if (number === startNumber) lineClass(line.from, "md-box-start")
               if (number === endNumber) lineClass(line.from, "md-box-end")

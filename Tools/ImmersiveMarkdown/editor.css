@@ -84,7 +84,7 @@ body { background: var(--paper); color: var(--ink); }
 .cm-editor .md-table-rule { font-size: 1px; line-height: 1px; border-top: 1px solid var(--line); }
 
 
-.md-diagram { display: inline-block; max-width: 100%; white-space: pre-wrap; }
+.md-diagram { display: inline-block; max-width: 100%; white-space: pre-wrap; background: var(--shade); border-radius: var(--md-box-radius, 6px); padding: 8px 12px; box-sizing: border-box; }
 .md-diagram svg { display: block; max-width: 100%; height: auto; }
 
 
@@ -98,7 +98,7 @@ body { background: var(--paper); color: var(--ink); }
 .md-list-source-symbol, .md-list-source-symbol * { color: var(--list-marker-color, #d9474b); }
 .md-list-number { font-variant-numeric: tabular-nums; font-weight: 600; }
 .md-list-bullet { font-weight: 700; }
-.cm-editor .md-code-block { background: var(--shade); }
+.cm-editor .md-code-block { background: var(--shade); padding-inline: 10px; }
 
 .md-sub { vertical-align: sub; font-size: .78em; }
 .md-sup { vertical-align: super; font-size: .78em; }
@@ -111,7 +111,8 @@ body { background: var(--paper); color: var(--ink); }
 .md-html-preview :is(th, td) { border: 1px solid var(--line); padding: .15em .6em; }
 .md-footnote-definition { color: var(--muted); }
 
-.cm-editor :is(.md-code-block, .md-table-header, .md-table-row, .md-table-rule) { margin-inline: var(--md-box-inset); }
+.cm-editor :is(.md-code-block, .md-table-header, .md-table-row, .md-table-rule) { margin-inline-start: calc(12px + var(--md-indent, 0px)); margin-inline-end: var(--md-box-inset); padding-inline-start: 0; }
+.cm-editor .md-code-block { padding-inline: 10px; }
 .cm-editor .md-box-start { border-start-start-radius: var(--md-box-radius); border-start-end-radius: var(--md-box-radius); }
 .cm-editor .md-box-end { border-end-start-radius: var(--md-box-radius); border-end-end-radius: var(--md-box-radius); }
 
