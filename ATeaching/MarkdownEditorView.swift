@@ -1080,8 +1080,11 @@ struct MarkdownEditorView: View {
             quickInputSettings: quickInputSettings, style: documentStyle,
             activeSearchRange: activeSearchRange, commitBridge: textKit2CommitBridge,
             documentURL: fileURL, initialLine: viewportBridge.sourceLine ?? 0,
+            isLessonLab: isLessonLab,
+            isLessonPlanMother: isLessonLab && !deletesLessonPackageOnHeadingRemoval,
             protectedH3Lines: isLessonLab ? (lessonDocument?.protectedH3EditorLines(in: markdownSource.text) ?? []) : [],
             onProtectedH3TabBlocked: showProtectedH3TabBlockedToast,
+            onRequestMotherDeleteLine: deleteProtectedH3PackageAtEditorLine,
             onScroll: { viewportBridge.publish(source: .web, sourceLine: $0, epoch: epoch) }
         )
         .overlay(alignment: .top) {
@@ -1613,6 +1616,29 @@ struct MarkdownEditorView: View {
             return .dual
         }
         return mode
+    }
+
+    private func deleteProtectedH3PackageAtEditorLine(_ lineNumber: Int) {
+        guard isLessonLab, let lessonDocument else { return }
+        let lines = markdownSource.text.components(separatedBy: "\n")
+        let targetIndex = lineNumber - 1
+        guard lines.indices.contains(targetIndex) else { return }
+        var editedLines = lines
+        editedLines.remove(at: targetIndex)
+        let editedText = editedLines.joined(separator: "\n")
+        do {
+            if let cleaned = try lessonDocument.removingPackagesMissingHeading(
+                from: markdownSource.text,
+                editedText: editedText
+            ) {
+                self.lessonDocument = cleaned
+                cloudFileError = ""
+                markdownSource.text = cleaned.editorText
+                saveFile()
+            }
+        } catch {
+            cloudFileError = error.localizedDescription
+        }
     }
 
     private func showProtectedH3TabBlockedToast() {

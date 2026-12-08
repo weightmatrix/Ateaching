@@ -16,8 +16,11 @@ struct ImmersiveMarkdownEditor: View {
     let commitBridge: MarkdownTextKit2CommitBridge
     let documentURL: URL
     let initialLine: Int
+    var isLessonLab: Bool = false
+    var isLessonPlanMother: Bool = false
     var protectedH3Lines: Set<Int> = []
     var onProtectedH3TabBlocked: (() -> Void)? = nil
+    var onRequestMotherDeleteLine: ((Int) -> Void)? = nil
     var onScroll: (Int) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -32,7 +35,9 @@ struct ImmersiveMarkdownEditor: View {
                 source: $source, targetOffset: $targetOffset, quickInputSettings: quickInputSettings, style: style, dark: colorScheme == .dark,
                 activeSearchRange: activeSearchRange, commitBridge: commitBridge,
                 documentURL: documentURL, initialLine: initialLine,
+                isLessonLab: isLessonLab, isLessonPlanMother: isLessonPlanMother,
                 protectedH3Lines: protectedH3Lines, onProtectedH3TabBlocked: onProtectedH3TabBlocked,
+                onRequestMotherDeleteLine: onRequestMotherDeleteLine,
                 onScroll: onScroll, onFailure: { failed = true }
             )
         }
@@ -86,8 +91,11 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
     let commitBridge: MarkdownTextKit2CommitBridge
     let documentURL: URL
     let initialLine: Int
+    let isLessonLab: Bool
+    let isLessonPlanMother: Bool
     let protectedH3Lines: Set<Int>
     let onProtectedH3TabBlocked: (() -> Void)?
+    let onRequestMotherDeleteLine: ((Int) -> Void)?
     let onScroll: (Int) -> Void
     let onFailure: () -> Void
 
@@ -117,6 +125,10 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
         private var lastDark: Bool?
         private var lastProtectedH3Lines: Set<Int>?
         private var lastSearchRange: NSRange?
+        #if os(macOS)
+        private var drawingBoardWindow: NodeMarkdownDrawingBoardWindow?
+        private static var lessonPackageClipboard: String?
+        #endif
         private var lastTarget: Int?
         private var timeout: Task<Void, Never>?
         private var viewportLine: Int
@@ -399,7 +411,43 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                  ["text": result.htmlSnippet, "epoch": epoch, "useMenu": useMenu])
         }
 
-        private func performMenuAction(_ action: String, selectedText: String, menuEpoch: Int) {
+        private func headingPackageRange(at lineNumber: Int) -> (startLine: Int, endLine: Int, text: String)? {
+            let lines = (editableSource as String).components(separatedBy: "\n")
+            guard !lines.isEmpty else { return nil }
+            let targetIndex = max(0, min(lineNumber - 1, lines.count - 1))
+            func headingLevel(_ line: String) -> Int? {
+                var count = 0
+                for ch in line {
+                    if ch == "#" { count += 1 } else { break }
+                }
+                guard (1...6).contains(count) else { return nil }
+                let idx = line.index(line.startIndex, offsetBy: count)
+                return idx < line.endIndex && line[idx] == " " ? count : nil
+            }
+            var startIndex: Int?
+            var level = 0
+            for idx in stride(from: targetIndex, through: 0, by: -1) {
+                if let lvl = headingLevel(lines[idx]) {
+                    startIndex = idx
+                    level = lvl
+                    break
+                }
+            }
+            guard let start = startIndex else { return nil }
+            var end = lines.count - 1
+            if start + 1 < lines.count {
+                for idx in (start + 1)..<lines.count {
+                    if let lvl = headingLevel(lines[idx]), lvl <= level {
+                        end = idx - 1
+                        break
+                    }
+                }
+            }
+            let text = lines[start...end].joined(separator: "\n")
+            return (start + 1, end + 1, text)
+        }
+
+        private func performMenuAction(_ action: String, selectedText: String, lineNumber: Int, menuEpoch: Int) {
             guard epoch == menuEpoch else { return }
             switch action {
             case "copy", "cut":
@@ -413,6 +461,24 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 if !pasteNativeImage(useMenu: true), let text = NSPasteboard.general.string(forType: .string) {
                     send("window.immersive.insertFromHost(text, epoch, true)", ["text": text, "epoch": epoch])
                 }
+            case "packageCut":
+                guard let pkg = headingPackageRange(at: lineNumber) else { return }
+                Self.lessonPackageClipboard = pkg.text
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(pkg.text, forType: .string)
+                send("window.immersive.replaceLinesFromHost(startLine, endLine, text, epoch)",
+                     ["startLine": pkg.startLine, "endLine": pkg.endLine, "text": "", "epoch": epoch])
+            case "packagePaste":
+                guard let text = Self.lessonPackageClipboard, !text.isEmpty else { return }
+                send("window.immersive.insertLinesAfterFromHost(line, text, epoch)",
+                     ["line": lineNumber, "text": text, "epoch": epoch])
+            case "packageDelete":
+                guard let pkg = headingPackageRange(at: lineNumber) else { return }
+                send("window.immersive.replaceLinesFromHost(startLine, endLine, text, epoch)",
+                     ["startLine": pkg.startLine, "endLine": pkg.endLine, "text": "", "epoch": epoch])
+            case "motherDelete":
+                guard let pkg = headingPackageRange(at: lineNumber) else { return }
+                parent.onRequestMotherDeleteLine?(pkg.startLine)
             case "image":
                 let panel = NSOpenPanel()
                 panel.allowedContentTypes = [.image]
@@ -427,6 +493,14 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 } else {
                     panel.begin(completionHandler: completion)
                 }
+            case "drawingBoard":
+                drawingBoardWindow = NodeMarkdownDrawingBoardWindow { [weak self] url in
+                    guard let self else { return }
+                    self.drawingBoardWindow = nil
+                    guard self.epoch == menuEpoch, let url else { return }
+                    self.insertImage(url, useMenu: true)
+                }
+                drawingBoardWindow?.present()
             default:
                 break
             }
@@ -436,19 +510,39 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
             guard let webView, let window = webView.window,
                   let x = data["x"] as? Double, let y = data["y"] as? Double,
                   let selectedText = data["text"] as? String else { return }
+            let lineNumber = data["line"] as? Int ?? 1
             let menu = NSMenu()
             menu.autoenablesItems = false
-            let titles = [("复制", "copy"), ("剪切", "cut"), ("粘贴", "paste"), ("插入图片", "image")]
             let menuEpoch = epoch
-            let targets = titles.map { title, action in
+            var targets: [ImmersiveMenuAction] = []
+            func addItem(_ title: String, action: String, enabled: Bool) {
                 let target = ImmersiveMenuAction { [weak self] in
-                    self?.performMenuAction(action, selectedText: selectedText, menuEpoch: menuEpoch)
+                    self?.performMenuAction(action, selectedText: selectedText, lineNumber: lineNumber, menuEpoch: menuEpoch)
                 }
                 let item = NSMenuItem(title: title, action: #selector(ImmersiveMenuAction.invoke), keyEquivalent: "")
                 item.target = target
-                item.isEnabled = !selectedText.isEmpty || action == "paste" || action == "image"
+                item.isEnabled = enabled
                 menu.addItem(item)
-                return target
+                targets.append(target)
+            }
+            addItem("复制", action: "copy", enabled: !selectedText.isEmpty)
+            addItem("剪切", action: "cut", enabled: !selectedText.isEmpty)
+            addItem("粘贴", action: "paste", enabled: true)
+            if parent.isLessonLab {
+                let pkg = headingPackageRange(at: lineNumber)
+                let isProtectedPkg = pkg.map { parent.protectedH3Lines.contains($0.startLine) } ?? false
+                menu.addItem(.separator())
+                addItem("包剪切", action: "packageCut", enabled: pkg != nil && (!parent.isLessonPlanMother || !isProtectedPkg))
+                addItem("包粘贴", action: "packagePaste", enabled: !(Self.lessonPackageClipboard ?? "").isEmpty)
+                addItem("包删除", action: "packageDelete", enabled: pkg != nil && (!parent.isLessonPlanMother || !isProtectedPkg))
+                if parent.isLessonPlanMother, isProtectedPkg {
+                    addItem("母本删除", action: "motherDelete", enabled: true)
+                }
+                menu.addItem(.separator())
+                addItem("插入图片", action: "image", enabled: true)
+                addItem("打开画板", action: "drawingBoard", enabled: true)
+            } else {
+                addItem("插入图片", action: "image", enabled: true)
             }
             let location = NSPoint(x: x, y: webView.isFlipped ? y : webView.bounds.height - y)
             guard webView.bounds.contains(location), window.isVisible else { return }

@@ -854,7 +854,36 @@ window.immersive = {
     const {doc, selection} = editor.state
     menuSelection = {doc, selection}
     const text = selection.ranges.map(range => doc.sliceString(range.from, range.to)).join("\n")
-    send({kind: "menu", epoch, x, y, text})
+    const line = doc.lineAt(selection.main.head).number
+    send({kind: "menu", epoch, x, y, text, line})
+  },
+  replaceLinesFromHost(startLine, endLine, text, sourceEpoch) {
+    if (!editor || epoch !== sourceEpoch) return
+    const {doc} = editor.state
+    const s = Math.max(1, Math.min(startLine, doc.lines))
+    const e = Math.max(s, Math.min(endLine, doc.lines))
+    const from = doc.line(s).from
+    let to = doc.line(e).to
+    if (!text && to < doc.length) to += 1
+    editor.focus()
+    editor.dispatch({
+      changes: {from, to, insert: text},
+      selection: {anchor: Math.min(from + text.length, editor.state.doc.length - (to - from) + text.length)},
+      userEvent: "input.package", scrollIntoView: true
+    })
+  },
+  insertLinesAfterFromHost(lineNumber, text, sourceEpoch) {
+    if (!editor || epoch !== sourceEpoch || !text) return
+    const {doc} = editor.state
+    const row = Math.max(1, Math.min(lineNumber, doc.lines))
+    const line = doc.line(row)
+    const insert = "\n" + text
+    editor.focus()
+    editor.dispatch({
+      changes: {from: line.to, to: line.to, insert},
+      selection: {anchor: line.to + insert.length},
+      userEvent: "input.package", scrollIntoView: true
+    })
   },
   insertFromHost(text, sourceEpoch, useMenu = false, image = false) {
     if (!editor || epoch !== sourceEpoch) return
