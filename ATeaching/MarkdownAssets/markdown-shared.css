@@ -18,7 +18,7 @@
 }
 :is(.cm-editor, #md-root) .katex-display { margin: .25em 0; }
 :is(.cm-editor .md-image, .cm-editor .md-html-preview img, #md-root img) {
-  max-width: 100%; max-height: 32rem; height: auto; vertical-align: middle;
+  max-width: 100%; height: auto; vertical-align: middle;
 }
 
 #md-root {
