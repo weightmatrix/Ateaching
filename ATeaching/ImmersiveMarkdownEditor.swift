@@ -12,6 +12,7 @@ struct ImmersiveMarkdownEditor: View {
     @Binding var targetOffset: Int?
     let quickInputSettings: MarkdownQuickInputSettings
     let style: MarkdownDocumentStyle
+    let colorScheme: ColorScheme
     let activeSearchRange: NSRange?
     let commitBridge: MarkdownTextKit2CommitBridge
     let documentURL: URL
@@ -23,7 +24,6 @@ struct ImmersiveMarkdownEditor: View {
     var onRequestMotherDeleteLine: ((Int) -> Void)? = nil
     var onScroll: (Int) -> Void
 
-    @Environment(\.colorScheme) private var colorScheme
     @State private var failed = false
 
     var body: some View {

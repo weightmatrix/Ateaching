@@ -1102,6 +1102,7 @@ struct MarkdownEditorView: View {
         return ImmersiveMarkdownEditor(
             source: $markdownSource, targetOffset: $targetUTF16Offset,
             quickInputSettings: quickInputSettings, style: documentStyle,
+            colorScheme: preferredScheme ?? currentColorScheme,
             activeSearchRange: activeSearchRange, commitBridge: textKit2CommitBridge,
             documentURL: fileURL, initialLine: viewportBridge.sourceLine ?? 0,
             isLessonLab: isLessonLab,
@@ -1159,6 +1160,7 @@ struct MarkdownEditorView: View {
         return ImmersiveMarkdownEditor(
             source: $markdownSource, targetOffset: $targetUTF16Offset,
             quickInputSettings: quickInputSettings, style: documentStyle,
+            colorScheme: preferredScheme ?? currentColorScheme,
             activeSearchRange: activeSearchRange, commitBridge: textKit2CommitBridge,
             documentURL: fileURL, initialLine: 0,
             protectedH3Lines: isLessonLab ? (lessonDocument?.protectedH3EditorLines(in: markdownSource.text) ?? []) : [],
