@@ -585,6 +585,21 @@ nonisolated enum TeachingNodeToMarkdownMigrationService {
             try fm.createDirectory(at: targetRoot, withIntermediateDirectories: true)
         }
 
+        // node教案 已备份存在时，清理 教案 目录下残留的旧 NodeMarkdown CSV 文件
+        if fm.fileExists(atPath: sourceRoot.path),
+           let targetEnum = fm.enumerator(
+               at: targetRoot,
+               includingPropertiesForKeys: [.isDirectoryKey],
+               options: [.skipsHiddenFiles]
+           ) {
+            for case let fileURL as URL in targetEnum {
+                let isDirectory = (try? fileURL.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                if !isDirectory, fileURL.pathExtension.lowercased() == "csv" {
+                    try? fm.removeItem(at: fileURL)
+                }
+            }
+        }
+
         var convertedPlanCount = 0
         var h3PackageCount = 0
         var copiedAssetCount = 0

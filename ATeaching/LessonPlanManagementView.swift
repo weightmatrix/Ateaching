@@ -156,7 +156,7 @@ struct LessonPlanManagementView: View {
             NodeMarkdownEditorView(fileURL: URL(fileURLWithPath: target.id))
         }
         .navigationDestination(item: $markdownNavigationTarget) { target in
-            MarkdownEditorView(fileURL: URL(fileURLWithPath: target.id))
+            MarkdownEditorView(fileURL: URL(fileURLWithPath: target.id), isLessonLab: true)
         }
         .onChange(of: externalCreateToken) { _, _ in
             guard !showTopActionButtons else { return }

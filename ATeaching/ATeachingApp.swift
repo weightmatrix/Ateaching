@@ -37,7 +37,15 @@ struct ATeachingApp: App {
 
         WindowGroup(id: "markdown-editor", for: String.self) { $filePath in
             if let filePath {
-                MarkdownEditorView(fileURL: URL(fileURLWithPath: filePath))
+                let fileURL = URL(fileURLWithPath: filePath)
+                let isLessonPlan = {
+                    guard let lessonRoot = try? LessonPlanStorage.lessonPlanRootURL().standardizedFileURL.path else {
+                        return false
+                    }
+                    let target = fileURL.standardizedFileURL.path
+                    return target == lessonRoot || target.hasPrefix(lessonRoot + "/")
+                }()
+                MarkdownEditorView(fileURL: fileURL, isLessonLab: isLessonPlan)
                     .environment(\.font, .system(size: 14, weight: .regular))
                     .modifier(TeachingSkinAppearance())
             } else {
