@@ -1553,6 +1553,46 @@ enum TeachingMarkdownLabStorage {
         }
     }
 
+    /// 正式课堂沿用 NodeMarkdown 的同步目录，HTML 内嵌对应 PDF 以便脱离笔记目录打开。
+    static func exportClassroomOutputs(
+        source: String,
+        notebookURL: URL,
+        style: MarkdownDocumentStyle,
+        student: TeachingStudentItem
+    ) throws -> (pdfURL: URL, splitCount: Int)? {
+        guard let syncPath = try TeachingCourseWorkflowService.notebookExportSyncPath(for: student) else { return nil }
+        let baseURL = notebookURL.deletingLastPathComponent()
+        let pdf = try MarkdownExportRenderer.renderLessonPDF(source: source, style: style, baseURL: baseURL)
+        guard pdf.starts(with: Data("%PDF-".utf8)) else { throw CocoaError(.fileWriteUnknown) }
+        let sections = splitMarkdownByH1(source)
+        let files = try sections.enumerated().flatMap { index, section in
+            let safeTitle = sanitizeExportFilename(section.title)
+            let prefix = String(format: "%02d-%@", index + 1, safeTitle.isEmpty ? "第\(index + 1)部分" : safeTitle)
+            let sectionPDF = try MarkdownExportRenderer.renderLessonPDF(source: section.content, style: style, baseURL: baseURL)
+            guard sectionPDF.starts(with: Data("%PDF-".utf8)) else { throw CocoaError(.fileWriteUnknown) }
+            let sectionTitle = baseURL.appendingPathComponent(prefix).appendingPathExtension("PDF")
+            return [
+                TeachingNotebookExportFile(fileName: "\(prefix).PDF", data: sectionPDF),
+                TeachingNotebookExportFile(
+                    fileName: "\(prefix).HTML",
+                    data: NodeMarkdownHTMLExporter.renderData(sourceFileURL: sectionTitle, embeddedPDFData: sectionPDF)
+                )
+            ]
+        }
+
+        return try TeachingCourseWorkflowService.withNotebookExportDestination(
+            syncPath: syncPath, studentName: student.name
+        ) { destination in
+            try TeachingCoursePDFExporter.writeNotebookPDFData(
+                sourceFileURL: notebookURL, destinationURL: destination.pdf, pdfData: pdf
+            )
+            let html = NodeMarkdownHTMLExporter.renderData(sourceFileURL: destination.pdf, embeddedPDFData: pdf)
+            try html.write(to: destination.html, options: .atomic)
+            try TeachingCourseWorkflowService.replaceNotebookSplitExport(at: destination.split, files: files)
+            return (destination.pdf, sections.count)
+        }
+    }
+
     /// Exports full PDF, full HTML, and per-H1 (daily) split PDF & HTML files on class finish.
     static func exportLessonOutputs(
         source: String,
@@ -2141,6 +2181,7 @@ struct TeachingMarkdownCourseView: View {
     @State private var isPreparingClass = false
     @State private var classroomPreparationAttempt = 0
     @State private var isFinishing = false
+    @State private var didFinishClass = false
     @State private var exportedPDF: URL?
     @State private var isShowingStudentSettings = false
     @State private var didApplyInitialMode = false
@@ -2238,7 +2279,7 @@ struct TeachingMarkdownCourseView: View {
 
     private var pageTitle: String {
         if notebookURL != nil { return "随堂笔记" }
-        if exportedPDF != nil, startsTeachingOnAppear { return "下课完成" }
+        if didFinishClass, startsTeachingOnAppear { return "下课完成" }
         return isShowingStudentSettings ? "设置学生" : "上课准备"
     }
 
@@ -2308,7 +2349,7 @@ struct TeachingMarkdownCourseView: View {
                         }
                     } else if isPreparingClass || !didApplyInitialMode {
                         ProgressView("正在准备上课…")
-                    } else {
+                    } else if !didFinishClass {
                         Button("重新准备上课", systemImage: "arrow.clockwise") {
                             didApplyInitialMode = false
                             classroomPreparationAttempt += 1
@@ -2636,6 +2677,7 @@ struct TeachingMarkdownCourseView: View {
             }
             notebookEdit = nil
             exportedPDF = nil
+            didFinishClass = false
             if let initialDoc = try? TeachingMarkdownLabStorage.readDocument(result.notebook) {
                 sessionPackageBaseline = TeachingMarkdownLabDocument.Update.packageBaseline(for: initialDoc)
             } else {
@@ -2953,10 +2995,11 @@ struct TeachingMarkdownCourseView: View {
         }, afterSave: { text in
             var style = MarkdownEditorSettingsCenter.shared.lessonDocumentStyle
             style.showsLessonHeadingBands = true
-            let exportResult = try TeachingMarkdownLabStorage.exportLessonOutputs(
+            let exportResult = try TeachingMarkdownLabStorage.exportClassroomOutputs(
                 source: text,
                 notebookURL: notebook,
-                style: style
+                style: style,
+                student: student
             )
             if let folder = try? TeachingMarkdownLabStorage.realStudentFolder(for: student),
                let plan = currentPlanURL {
@@ -2967,13 +3010,18 @@ struct TeachingMarkdownCourseView: View {
                 )
             }
             TeachingClassSessionCenter.shared.end()
-            exportedPDF = exportResult.pdfURL
+            exportedPDF = exportResult?.pdfURL
+            didFinishClass = true
             lastInsertBackup = nil
             notebookURL = nil
             isFinishing = false
             notebookEdit = nil
             if !startsTeachingOnAppear { reloadStudentFiles() }
-            updateStatus = "下课已导出整份 PDF、HTML 及 \(exportResult.splitCount) 份按天切分。"
+            if let exportResult {
+                updateStatus = "下课已导出整份 PDF、HTML 及 \(exportResult.splitCount) 份按天切分。"
+            } else {
+                updateStatus = "已保存随堂笔记。尚未设置同步文件夹，本次未导出。"
+            }
         })
     }
 

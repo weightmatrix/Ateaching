@@ -247,14 +247,31 @@ struct TeachingCourseFinishSummary: Hashable {
     var exportedPDFPath: String?
 }
 
-private struct TeachingNotebookSplitPDF: Sendable {
+struct TeachingNotebookExportFile: Sendable {
     let fileName: String
     let data: Data
 }
 
+nonisolated struct TeachingNotebookExportDestination {
+    let folder: URL
+    let baseName: String
+
+    init(syncFolder: URL, studentName: String) {
+        folder = syncFolder.lastPathComponent == "1·教案"
+            ? syncFolder : syncFolder.appendingPathComponent("1·教案", isDirectory: true)
+        baseName = "随堂笔记·\(studentName)"
+    }
+
+    var pdf: URL { folder.appendingPathComponent("\(baseName).PDF") }
+    var html: URL { folder.appendingPathComponent("\(baseName).HTML") }
+    var split: URL {
+        folder.appendingPathComponent("\(baseName)·笔记按天切分内容相同", isDirectory: true)
+    }
+}
+
 private struct TeachingNotebookExportPayload: Sendable {
     let pdf: Data
-    let splitPDFs: [TeachingNotebookSplitPDF]
+    let splitPDFs: [TeachingNotebookExportFile]
     let html: Data
 }
 
@@ -3295,15 +3312,32 @@ nonisolated enum TeachingCourseWorkflowService {
         return targets
     }
 
+    static func notebookExportSyncPath(for student: TeachingStudentItem) throws -> String? {
+        let settings = try resolveEffectiveSettings(student: student)
+        guard let path = settings.syncBaseFolderPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !path.isEmpty else { return nil }
+        return path
+    }
+
+    static func withNotebookExportDestination<T>(
+        syncPath: String,
+        studentName: String,
+        _ write: (TeachingNotebookExportDestination) throws -> T
+    ) throws -> T {
+        try TeachingSecurityScopedAccess.withWritableAccess(
+            toPath: syncPath,
+            allowInteractiveRecovery: true
+        ) { syncFolder in
+            try write(TeachingNotebookExportDestination(syncFolder: syncFolder, studentName: studentName))
+        }
+    }
+
     private static func exportNotebookExportsIfPossible(
         student: TeachingStudentItem,
         notebookURL: URL,
         document: NodeMarkdownDocument
     ) async throws -> String? {
-        let effective = try resolveEffectiveSettings(student: student)
-        guard let syncBase = effective.syncBaseFolderPath?.trimmingCharacters(in: .whitespacesAndNewlines), !syncBase.isEmpty else {
-            return nil
-        }
+        guard let syncBase = try notebookExportSyncPath(for: student) else { return nil }
 
         let style = NodeMarkdownSettingsStore.loadDocumentStyle() ?? NodeMarkdownDocumentStyle()
         let baseName = "随堂笔记·\(student.name)"
@@ -3317,7 +3351,7 @@ nonisolated enum TeachingCourseWorkflowService {
                 document: document,
                 sourceBaseName: baseName
             ).map { section in
-                TeachingNotebookSplitPDF(
+                TeachingNotebookExportFile(
                     fileName: section.fileBaseName + ".PDF",
                     data: try NodeMarkdownPDFExporter.renderData(
                         sourceFileURL: notebookURL,
@@ -3339,39 +3373,19 @@ nonisolated enum TeachingCourseWorkflowService {
         }
 
         let transactionID = UUID().uuidString
-        let exportedPaths = try TeachingSecurityScopedAccess.withWritableAccess(
-            toPath: syncBase,
-            allowInteractiveRecovery: true
-        ) { writableBaseURL in
-            let pdfFolderURL: URL
-            if writableBaseURL.lastPathComponent == "1·教案" {
-                pdfFolderURL = writableBaseURL
-            } else {
-                pdfFolderURL = writableBaseURL.appendingPathComponent("1·教案", isDirectory: true)
-            }
-            let pdfTargetURL = pdfFolderURL.appendingPathComponent("\(baseName).PDF", isDirectory: false)
+        let exportedPaths = try withNotebookExportDestination(syncPath: syncBase, studentName: student.name) { destination in
             try TeachingCoursePDFExporter.writeNotebookPDFData(
                 sourceFileURL: notebookURL,
-                destinationURL: pdfTargetURL,
+                destinationURL: destination.pdf,
                 pdfData: exportData.pdf
             )
-            let obsoleteH1PDFURL = pdfFolderURL.appendingPathComponent("\(baseName)_分H1.PDF", isDirectory: false)
+            let obsoleteH1PDFURL = destination.folder.appendingPathComponent("\(destination.baseName)_分H1.PDF")
             if FileManager.default.fileExists(atPath: obsoleteH1PDFURL.path) {
                 try FileManager.default.removeItem(at: obsoleteH1PDFURL)
             }
-            let splitPDFDirectoryURL = pdfFolderURL.appendingPathComponent("\(baseName)·笔记按天切分内容相同", isDirectory: true)
-            try replaceSplitPDFDirectory(
-                at: splitPDFDirectoryURL,
-                files: exportData.splitPDFs
-            )
-            let htmlTargetURL = pdfFolderURL.appendingPathComponent("\(baseName).HTML", isDirectory: false)
-            try FileManager.default.createDirectory(at: htmlTargetURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try exportData.html.write(to: htmlTargetURL, options: .atomic)
-            return (
-                pdf: pdfTargetURL.path,
-                splitPDFDirectory: splitPDFDirectoryURL.path,
-                html: htmlTargetURL.path
-            )
+            try replaceNotebookSplitExport(at: destination.split, files: exportData.splitPDFs)
+            try exportData.html.write(to: destination.html, options: .atomic)
+            return (pdf: destination.pdf.path, splitPDFDirectory: destination.split.path, html: destination.html.path)
         }
 
         try? appendTransactionLog(
@@ -3385,9 +3399,9 @@ nonisolated enum TeachingCourseWorkflowService {
     }
 
     /// 先在同级临时目录生成完整文件集，再整体换入正式目录；旧H1文件不会残留，失败也不会留下半套结果。
-    private static func replaceSplitPDFDirectory(
+    static func replaceNotebookSplitExport(
         at destinationURL: URL,
-        files: [TeachingNotebookSplitPDF]
+        files: [TeachingNotebookExportFile]
     ) throws {
         guard !files.isEmpty else {
             throw NSError(
