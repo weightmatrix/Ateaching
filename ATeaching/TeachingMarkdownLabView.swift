@@ -661,6 +661,7 @@ struct TeachingMarkdownLabView: View {
         }, afterSave: { text in
             var style = MarkdownEditorSettingsCenter.shared.lessonDocumentStyle
             style.showsLessonHeadingBands = true
+            style.showsLevelPrefixes = false
             let exportResult = try TeachingMarkdownLabStorage.exportLessonOutputs(
                 source: text,
                 notebookURL: notebook,

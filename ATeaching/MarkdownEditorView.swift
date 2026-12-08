@@ -367,6 +367,45 @@ struct MarkdownLevelLayout: Codable, Hashable {
     var indentStep: Double = 0
 }
 
+enum MarkdownNumberingFormat: String, Codable, CaseIterable, Identifiable {
+    case none, arabic, chinese, financial, greek, roman
+
+    var id: Self { self }
+
+    var label: String {
+        switch self {
+        case .none: "无编号"
+        case .arabic: "1, 2, 3"
+        case .chinese: "一、二、三"
+        case .financial: "壹、贰、叁"
+        case .greek: "α, β, γ"
+        case .roman: "I, II, III"
+        }
+    }
+}
+
+struct MarkdownLevelNumbering: Codable, Hashable {
+    var prefix = ""
+    var format: MarkdownNumberingFormat = .none
+    var suffix = ""
+
+    var rendererValues: [String] { [prefix, format.rawValue, suffix] }
+
+    static var defaults: [Self] { migrating(NodeMarkdownLevelIconConfig()) }
+
+    static func migrating(_ legacy: NodeMarkdownLevelIconConfig) -> [Self] {
+        (1...12).map { level in
+            let marker = NodeMarkdownRenderContract.markerDisplayText(from: legacy.symbol(for: level))
+            guard let token = marker.range(of: #"第一|(?<![0-9])1(?![0-9])"#, options: .regularExpression) else {
+                return Self(prefix: marker)
+            }
+            let isChinese = marker[token] == "第一"
+            let prefix = String(marker[..<token.lowerBound]) + (isChinese ? "第" : "")
+            return Self(prefix: prefix, format: isChinese ? .chinese : .arabic, suffix: String(marker[token.upperBound...]))
+        }
+    }
+}
+
 struct MarkdownDocumentStyle: Hashable {
     var courseColorScheme: NodeMarkdownPreferredScheme?
     var courseBackground: MarkdownColorRecord?
@@ -377,13 +416,14 @@ struct MarkdownDocumentStyle: Hashable {
     var immersiveLayouts = Array(repeating: MarkdownLevelLayout(), count: MarkdownStyleRole.layoutRoles.count)
     var listMarkerColor = markdownHexColor(0xD9474B)
     var showsLevelPrefixes = false
-    var levelPrefixes = NodeMarkdownLevelIconConfig()
+    var levelNumbering = MarkdownLevelNumbering.defaults
 
-    var displayedLevelPrefixes: [String] {
-        guard showsLevelPrefixes else { return [] }
-        return (1...12).map {
-            NodeMarkdownRenderContract.markerDisplayText(from: levelPrefixes.symbol(for: $0))
-        }
+    var displayedLevelPrefixes: [[String]] {
+        showsLevelPrefixes ? levelNumbering.map(\.rendererValues) : []
+    }
+
+    var encodedLevelPrefixes: String {
+        (try? JSONEncoder().encode(displayedLevelPrefixes))?.base64EncodedString() ?? ""
     }
     var h1 = MarkdownRoleStyle(fontName: appleSystemMonospacedFontName, fontSize: 30, color: markdownHexColor(0x26619C), semanticColor: nil)
     var h2 = MarkdownRoleStyle(fontName: appleSystemMonospacedFontName, fontSize: 26, color: markdownHexColor(0x1C39BB), semanticColor: nil)
@@ -626,6 +666,7 @@ struct MarkdownDocumentStyleRecord: Codable, Hashable {
     var listMarkerColor: MarkdownColorRecord?
     var showsLevelPrefixes: Bool?
     var levelPrefixes: NodeMarkdownLevelIconConfig?
+    var levelNumbering: [MarkdownLevelNumbering]?
     var h1: MarkdownRoleStyleRecord
     var h2: MarkdownRoleStyleRecord
     var h3: MarkdownRoleStyleRecord
@@ -647,7 +688,7 @@ struct MarkdownDocumentStyleRecord: Codable, Hashable {
         immersiveLayouts = style.immersiveLayouts
         listMarkerColor = MarkdownColorRecord(color: style.listMarkerColor, semanticColor: nil)
         showsLevelPrefixes = style.showsLevelPrefixes
-        levelPrefixes = style.levelPrefixes
+        levelNumbering = style.levelNumbering
         h1 = MarkdownRoleStyleRecord(style: style.h1)
         h2 = MarkdownRoleStyleRecord(style: style.h2)
         h3 = MarkdownRoleStyleRecord(style: style.h3)
@@ -680,7 +721,11 @@ struct MarkdownDocumentStyleRecord: Codable, Hashable {
         }
         if let listMarkerColor { value.listMarkerColor = listMarkerColor.styleColor.0 }
         value.showsLevelPrefixes = showsLevelPrefixes ?? false
-        value.levelPrefixes = levelPrefixes ?? NodeMarkdownLevelIconConfig()
+        if let levelNumbering, levelNumbering.count == 12 {
+            value.levelNumbering = levelNumbering
+        } else if let levelPrefixes {
+            value.levelNumbering = MarkdownLevelNumbering.migrating(levelPrefixes)
+        }
         value.h1 = h1.style
         value.h2 = h2.style
         value.h3 = h3.style
@@ -1790,8 +1835,14 @@ struct MarkdownEditorView: View {
         return style
     }
 
-    private var documentStyle: MarkdownDocumentStyle {
+    private var exportDocumentStyle: MarkdownDocumentStyle {
         var style = baseDocumentStyle
+        if courseAppearance == nil { style.showsLevelPrefixes = false }
+        return style
+    }
+
+    private var documentStyle: MarkdownDocumentStyle {
+        var style = exportDocumentStyle
         style.courseColorScheme = courseColorScheme
         style.courseBackground = courseBackground
         return style
@@ -2335,7 +2386,7 @@ struct MarkdownEditorView: View {
         try MarkdownExportRenderer.renderData(
             format: format,
             source: markdownText,
-            style: baseDocumentStyle,
+            style: exportDocumentStyle,
             preferredScheme: localPreferredScheme,
             baseURL: fileURL.deletingLastPathComponent()
         )
@@ -2356,7 +2407,7 @@ struct MarkdownEditorView: View {
             ) {
                 try MarkdownExportRenderer.renderScaledPDFData(
                     source: markdownText,
-                    style: baseDocumentStyle,
+                    style: exportDocumentStyle,
                     preferredScheme: localPreferredScheme,
                     baseURL: fileURL.deletingLastPathComponent(),
                     scale: scale
@@ -2459,6 +2510,49 @@ struct MarkdownStyleSettingsView: View {
         }
     }
 
+    private var courseNumberingSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Toggle("显示前缀（编号）", isOn: $documentStyle.showsLevelPrefixes)
+            if documentStyle.showsLevelPrefixes {
+                HStack {
+                    Text("12 层编号").font(.headline)
+                    Spacer()
+                    Button {
+                        documentStyle.levelNumbering = MarkdownLevelNumbering.defaults
+                    } label: {
+                        Label("重置编号", systemImage: "arrow.counterclockwise")
+                            .labelStyle(.iconOnly)
+                    }
+                    .markdownGlassButton()
+                }
+                ForEach(0..<12, id: \.self) { index in
+                    let numbering = $documentStyle.levelNumbering[index]
+                    HStack(spacing: 8) {
+                        Text("L\(index + 1)")
+                            .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                            .frame(width: 32, alignment: .leading)
+                        TextField("前缀", text: numbering.prefix)
+                            .textFieldStyle(.roundedBorder)
+                            .accessibilityLabel("L\(index + 1) 前缀")
+                        Picker("编号样式", selection: numbering.format) {
+                            ForEach(MarkdownNumberingFormat.allCases) { format in
+                                Text(format.label).tag(format)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .accessibilityLabel("L\(index + 1) 编号样式")
+                        TextField("后缀", text: numbering.suffix)
+                            .textFieldStyle(.roundedBorder)
+                            .accessibilityLabel("L\(index + 1) 后缀")
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .markdownStyleSurface(radius: 18)
+    }
+
     var body: some View {
         ScrollViewReader { scroll in
             ScrollView {
@@ -2475,8 +2569,8 @@ struct MarkdownStyleSettingsView: View {
                                     .labelsHidden()
                             }
                             Divider()
-                            LabeledContent("编号颜色") {
-                                ColorPicker("编号颜色", selection: $documentStyle.listMarkerColor, supportsOpacity: false)
+                            LabeledContent("列表标记颜色") {
+                                ColorPicker("列表标记颜色", selection: $documentStyle.listMarkerColor, supportsOpacity: false)
                                     .labelsHidden()
                             }
                             Divider()
@@ -2491,48 +2585,9 @@ struct MarkdownStyleSettingsView: View {
                         .markdownStyleSurface(radius: 18)
                     }
 
-                    VStack(alignment: .leading, spacing: 10) {
-                        Toggle("显示前缀（编号）", isOn: $documentStyle.showsLevelPrefixes)
-                        if documentStyle.showsLevelPrefixes {
-                            HStack {
-                                Text("12 层前缀").font(.headline)
-                                Spacer()
-                                Button {
-                                    documentStyle.levelPrefixes = NodeMarkdownLevelIconConfig()
-                                } label: {
-                                    Label("重置前缀", systemImage: "arrow.counterclockwise")
-                                        .labelStyle(.iconOnly)
-                                }
-                                .markdownGlassButton()
-                            }
-                            Text("可输入符号，或用 1、(1)、第一章自动编号。")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                            ForEach(1...12, id: \.self) { level in
-                                HStack(spacing: 12) {
-                                    let marker = documentStyle.levelPrefixes.symbol(for: level)
-                                    Text(NodeMarkdownRenderContract.markerDisplayText(from: marker))
-                                        .font(.system(size: 14, weight: .semibold, design: .monospaced))
-                                        .frame(minWidth: 24)
-                                    Text("L\(level)")
-                                        .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                                        .frame(width: 32, alignment: .leading)
-                                    TextField("行编号符号", text: Binding(
-                                        get: { documentStyle.levelPrefixes.symbol(for: level) },
-                                        set: { value in
-                                            var symbols = (1...12).map { documentStyle.levelPrefixes.symbol(for: $0) }
-                                            symbols[level - 1] = value
-                                            documentStyle.levelPrefixes.symbols = symbols
-                                        }
-                                    ))
-                                    .textFieldStyle(.roundedBorder)
-                                    .accessibilityLabel("L\(level) 前缀")
-                                }
-                            }
-                        }
+                    if courseAppearance != nil {
+                        courseNumberingSection
                     }
-                    .padding(14)
-                    .markdownStyleSurface(radius: 18)
 
                     VStack(alignment: .leading, spacing: 10) {
                         Text("分级样式").font(.headline)
@@ -5143,7 +5198,7 @@ func markdownWebBootstrapHTML(
         style.style(for: role).highlight == true ? String(index + 1) : nil
     }.joined(separator: " ")
     let classes = preferredScheme == .dark ? "dark" : ""
-    let prefixes = (try? JSONEncoder().encode(style.displayedLevelPrefixes))?.base64EncodedString() ?? ""
+    let prefixes = style.encodedLevelPrefixes
     let properties = style.webLayoutProperties.sorted { $0.key < $1.key }
         .map { "\($0.key):\($0.value)" }.joined(separator: ";")
     let layouts = MarkdownStyleRole.layoutRoles.enumerated().map { index, role -> String in
@@ -5207,7 +5262,7 @@ func markdownWebStyleSignature(_ style: MarkdownDocumentStyle) -> String {
         let typography = style.style(for: role)
         return [typography.fontName, String(typography.fontSize), markdownWebRoleColorSignature(typography)]
     }
-    return ([String(style.showsLessonHeadingBands)] + layout + roles + style.displayedLevelPrefixes).joined(separator: "|")
+    return ([String(style.showsLessonHeadingBands), style.encodedLevelPrefixes] + layout + roles).joined(separator: "|")
 }
 
 // MARK: - Web块渲染器 - v2 - 基于块级缓存与邻接重算生成Markdown块列表

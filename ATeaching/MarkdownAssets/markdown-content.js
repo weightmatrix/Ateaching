@@ -245,33 +245,78 @@
         return wrapper.innerHTML;
     }
 
-    function chineseOrdinal(number) {
-        if (number < 1 || number > 9999) return String(number);
-        const digits = "零一二三四五六七八九";
+    function chineseOrdinal(number, financial) {
+        const digits = financial ? "零壹贰叁肆伍陆柒捌玖" : "零一二三四五六七八九";
+        const localUnits = financial ? ["", "拾", "佰", "仟"] : ["", "十", "百", "千"];
+        const groupUnits = ["", "万", "亿", "兆"];
+        const groups = [];
+        while (number > 0) {
+            groups.unshift(number % 10000);
+            number = Math.floor(number / 10000);
+        }
         let text = "", gap = false;
-        for (const [unit, label] of [[1000, "千"], [100, "百"], [10, "十"], [1, ""]]) {
-            const digit = Math.floor(number / unit) % 10;
-            if (digit === 0) {
-                if (text && number % unit) gap = true;
-            } else {
-                if (gap) text += "零";
-                if (unit !== 10 || digit !== 1 || text) text += digits[digit];
-                text += label;
-                gap = false;
+        groups.forEach((group, index) => {
+            if (!group) {
+                if (text) gap = true;
+                return;
             }
+            if (text && (gap || group < 1000)) text += digits[0];
+            gap = false;
+            let groupText = "", digitGap = false;
+            for (let position = 3; position >= 0; position--) {
+                const unit = 10 ** position;
+                const digit = Math.floor(group / unit) % 10;
+                if (!digit) {
+                    if (groupText && group % unit) digitGap = true;
+                    continue;
+                }
+                if (digitGap) groupText += digits[0];
+                if (financial || position !== 1 || digit !== 1 || groupText || text) groupText += digits[digit];
+                groupText += localUnits[position];
+                digitGap = false;
+            }
+            text += groupText + groupUnits[groups.length - index - 1];
+        });
+        return text || digits[0];
+    }
+
+    function greekOrdinal(number) {
+        const alphabet = "αβγδεζηθικλμνξοπρστυφχψω";
+        let text = "";
+        while (number > 0) {
+            number--;
+            text = alphabet[number % alphabet.length] + text;
+            number = Math.floor(number / alphabet.length);
+        }
+        return text;
+    }
+
+    function romanOrdinal(number) {
+        let text = "";
+        for (const [value, symbol] of [[1000, "M"], [900, "CM"], [500, "D"], [400, "CD"], [100, "C"], [90, "XC"],
+            [50, "L"], [40, "XL"], [10, "X"], [9, "IX"], [5, "V"], [4, "IV"], [1, "I"]]) {
+            text += symbol.repeat(Math.floor(number / value));
+            number %= value;
         }
         return text;
     }
 
     function levelPrefixUsesOrdinal(template) {
-        return /(^|[^0-9])1(?![0-9])|第一/.test(template || "");
+        return Boolean(template && template[1] !== "none");
     }
 
     function levelPrefixLabel(template, ordinal) {
         if (!template) return "";
-        return template
-            .replace(/(^|[^0-9])1(?![0-9])/g, (_, before) => before + ordinal)
-            .replace(/第一/g, () => "第" + chineseOrdinal(ordinal));
+        const [prefix, format, suffix] = template;
+        let number = "";
+        switch (format) {
+        case "arabic": number = String(ordinal); break;
+        case "chinese": number = chineseOrdinal(ordinal, false); break;
+        case "financial": number = chineseOrdinal(ordinal, true); break;
+        case "greek": number = greekOrdinal(ordinal); break;
+        case "roman": number = romanOrdinal(ordinal); break;
+        }
+        return prefix + number + suffix;
     }
 
     window.markdownContent = {fragment, mathAt, renderMathText, parse, safeURL, levelPrefixLabel, levelPrefixUsesOrdinal};

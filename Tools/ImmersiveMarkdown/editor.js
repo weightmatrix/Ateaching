@@ -570,10 +570,13 @@ const preview = ViewPlugin.fromClass(class {
           const template = levelPrefixes[level - 1]
           if (template && from >= visible.from && from <= visible.to && !editing(from, to)) {
             const ordinal = levelPrefixUsesOrdinal(template) ? headingPrefixOrdinal(state, from) : 1
-            result.push(Decoration.widget({
-              widget: new LevelPrefixWidget(levelPrefixLabel(template, ordinal), "md-level-prefix md-heading-prefix"),
-              side: -1
-            }).range(from))
+            const label = levelPrefixLabel(template, ordinal)
+            if (label) {
+              result.push(Decoration.widget({
+                widget: new LevelPrefixWidget(label, "md-level-prefix md-heading-prefix"),
+                side: -1
+              }).range(from))
+            }
           }
           if (name.startsWith("Setext") && state.doc.lineAt(from).number !== state.doc.lineAt(to).number)
             lineClass(to, editing(from, to) ? "md-source-marker" : "md-setext-marker")
@@ -662,7 +665,7 @@ const preview = ViewPlugin.fromClass(class {
             if (/^[ \t]*$/.test(prefix)) {
               let indent = 0
               for (const char of prefix) indent += char === "\t" ? 4 - indent % 4 : 1
-              const width = Math.max(3, ordered || template ? label.length + 1 : 3) * 0.65
+              const width = label ? Math.max(3, ordered || template ? label.length + 1 : 3) * 0.65 : 0
               result.push(Decoration.line({class: "md-list-hanging", attributes: {
                 style: "--list-hang:calc(" + indent + "ch + " + width + "em);--list-marker-width:" + width + "em;--list-indent:" + indent + "ch"
               }}).range(line.from))
@@ -817,8 +820,9 @@ const preview = ViewPlugin.fromClass(class {
               while (state.sliceDoc(end, end + 1) === " ") end++
             if (end > from) {
               const template = name === "QuoteMark" && node.node.parent?.from === from ? levelPrefixes[11] : ""
-              if (template) {
-                const widget = new LevelPrefixWidget(levelPrefixLabel(template, 1), "md-level-prefix md-heading-prefix")
+              const label = levelPrefixLabel(template, 1)
+              if (label) {
+                const widget = new LevelPrefixWidget(label, "md-level-prefix md-heading-prefix")
                 result.push(Decoration.replace({widget}).range(from, end))
               } else {
                 result.push(hidden.range(from, end))
@@ -1146,7 +1150,8 @@ window.immersive = {
       return match && value !== "transparent" ? [Number(match[1])] : []
     }))
     const highlightsChanged = levels.size !== highlightedLevels.size || [...levels].some(level => !highlightedLevels.has(level))
-    const prefixesChanged = prefixes.length !== levelPrefixes.length || prefixes.some((prefix, index) => prefix !== levelPrefixes[index])
+    const prefixesChanged = prefixes.length !== levelPrefixes.length ||
+      prefixes.some((prefix, index) => prefix.some((part, slot) => part !== levelPrefixes[index]?.[slot]))
     highlightedLevels = levels
     levelPrefixes = prefixes
     const effects = anchor ? [anchor] : []

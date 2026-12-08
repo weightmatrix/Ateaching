@@ -88,6 +88,7 @@
   -webkit-user-select: none;
   pointer-events: none;
   font-variant-numeric: tabular-nums;
+  white-space: pre-wrap;
 }
 #md-root [data-md-heading-prefix]:not([data-md-heading-prefix=""])::before {
   content: attr(data-md-heading-prefix);
@@ -98,6 +99,7 @@
   -webkit-user-select: none;
   pointer-events: none;
   content: attr(data-md-marker);
+  white-space: pre-wrap;
   position: absolute;
   inset-inline-start: var(--md-marker-indent, 0px);
   color: var(--list-marker-color, #d9474b);
