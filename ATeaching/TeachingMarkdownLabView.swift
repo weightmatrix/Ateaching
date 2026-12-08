@@ -1851,7 +1851,7 @@ extension TeachingMarkdownLabStorage {
         createClassInfo: Bool = true
     ) throws -> (notebook: URL, updatedCount: Int, removedCount: Int, completedCount: Int, classInfoCreated: Bool) {
         let notebookURL = try notebook(in: folder, studentName: studentName)
-        let sourcePath = "教案/\(planURL.lastPathComponent)"
+        let sourcePath = TeachingMarkdownLabStorage.sourcePath(for: planURL)
         let planDoc = try readDocument(planURL)
         let notebookDoc = try readDocument(notebookURL)
 
@@ -2532,7 +2532,7 @@ struct TeachingMarkdownCourseView: View {
             let (plans, activeDefault) = try resolvePlansAndDefault()
             let plan = explicitPlan ?? activeDefault
             currentPlanURL = plan
-            let sourcePath = "教案/\(plan.lastPathComponent)"
+            let sourcePath = TeachingMarkdownLabStorage.sourcePath(for: plan)
             let (document, completed) = try await Task.detached(priority: .userInitiated) {
                 let data = try TeachingCloudFileAccess.read(plan)
                 guard let source = String(data: data, encoding: .utf8) else {

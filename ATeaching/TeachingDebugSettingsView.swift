@@ -106,6 +106,14 @@ struct TeachingDebugSettingsView: View {
                 }
                 AppSettingsDivider()
                 AppSettingsNavigationRow(
+                    title: "高中物理收尾",
+                    subtitle: "合并图片、重链随堂笔记与教案并重建高中物理完成清单模板",
+                    systemImage: "checkmark.seal"
+                ) {
+                    TeachingHighSchoolPhysicsFinalizeActionView()
+                }
+                AppSettingsDivider()
+                AppSettingsNavigationRow(
                     title: "随堂笔记MD化",
                     subtitle: "将全部学生随堂笔记 CSV 转换为 MD（保留原文件）",
                     systemImage: "doc.richtext"
@@ -505,6 +513,96 @@ private struct TeachingLessonWashActionView: View {
             } catch {
                 DispatchQueue.main.async {
                     statusMessage = "合并教案失败：\(error.localizedDescription)"
+                    isRunning = false
+                }
+            }
+        }
+    }
+}
+
+private struct TeachingHighSchoolPhysicsFinalizeActionView: View {
+    @State private var statusMessage = ""
+    @State private var isRunning = false
+    @State private var showConfirmation = false
+    @State private var reportLines: [String] = []
+
+    var body: some View {
+        AppSettingsPage(title: "高中物理收尾", subtitle: "图片合并、随堂笔记重链与完成清单模板重建") {
+            AppSettingsCard(title: "一键收尾", systemImage: "checkmark.seal") {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("1. 将「教案/高中物理」内所有图片合并至「高中物理/Pic」并改写图片链接；\n2. 将所有学生随堂笔记中的高中物理 H3 节点重新链接到「教案/高中物理.md」；\n3. 重新生成「教案_高中物理_模板.csv」并刷新所有学生的完成情况清单。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Button {
+                        guard TeachingClassSessionCenter.shared.session == nil else {
+                            statusMessage = "正在上课或笔记中，不能执行收尾。请先关闭当前会话。"
+                            return
+                        }
+                        showConfirmation = true
+                    } label: {
+                        Label("执行高中物理收尾", systemImage: "checkmark.seal")
+                    }
+                    .appGlassButtonStyle(.prominent)
+                    .disabled(isRunning)
+                }
+            }
+
+            if !reportLines.isEmpty {
+                AppSettingsCard(title: "执行结果", systemImage: "list.bullet.rectangle") {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(Array(reportLines.enumerated()), id: \.offset) { _, line in
+                            Text(line)
+                                .font(.system(size: 12, design: .monospaced))
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+            }
+
+            AppSettingsStatusMessage(message: statusMessage)
+        }
+        .confirmationDialog(
+            "确认执行高中物理收尾？",
+            isPresented: $showConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("确认执行", role: .destructive) {
+                runFinalize()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将合并高中物理全部图片至 高中物理/Pic，重新链接所有学生随堂笔记到 教案/高中物理.md，并重建高中物理完成清单模板与学生完成情况清单。")
+        }
+    }
+
+    private func runFinalize() {
+        isRunning = true
+        statusMessage = "正在执行高中物理收尾，请勿编辑教案或随堂笔记…"
+        reportLines = []
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let report = try TeachingNodeToMarkdownMigrationService.finalizeHighSchoolPhysics()
+                var lines = [
+                    "教案目录：\(report.lessonFolderURL.path)",
+                    "合并图片数：\(report.mergedImageCount)",
+                    "更新随堂笔记数：\(report.updatedNotebookCount)",
+                    "重链 H3 引用数：\(report.relinkedH3Count)",
+                    "重建完成清单模板行数：\(report.templateRowCount)",
+                    "刷新学生完成清单数：\(report.syncedStudentChecklistCount)"
+                ]
+                if !report.skippedOrFailedItems.isEmpty {
+                    lines.append("—— 跳过/失败明细 ——")
+                    lines.append(contentsOf: report.skippedOrFailedItems.prefix(50))
+                }
+                DispatchQueue.main.async {
+                    reportLines = lines
+                    statusMessage = "高中物理收尾完成。"
+                    isRunning = false
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    statusMessage = "高中物理收尾失败：\(error.localizedDescription)"
                     isRunning = false
                 }
             }
@@ -1208,6 +1306,240 @@ nonisolated enum TeachingNodeToMarkdownMigrationService {
             }
         }
         return result
+    }
+
+    struct HighSchoolPhysicsFinalizeReport {
+        let lessonFolderURL: URL
+        let mergedImageCount: Int
+        let updatedNotebookCount: Int
+        let relinkedH3Count: Int
+        let templateRowCount: Int
+        let syncedStudentChecklistCount: Int
+        let skippedOrFailedItems: [String]
+    }
+
+    static func finalizeHighSchoolPhysics() throws -> HighSchoolPhysicsFinalizeReport {
+        let fm = FileManager.default
+        let lessonRoot = try LessonPlanStorage.lessonPlanRootURL(fileManager: fm)
+        let lessonName = "高中物理"
+        let folder = lessonRoot.appendingPathComponent(lessonName, isDirectory: true)
+        guard fm.fileExists(atPath: folder.path) else {
+            throw NSError(
+                domain: "TeachingNodeToMarkdownMigrationService",
+                code: 404,
+                userInfo: [NSLocalizedDescriptionKey: "未找到教案目录：\(folder.path)"]
+            )
+        }
+
+        let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "svg", "bmp", "tif", "tiff"]
+        let mergedPicDir = folder
+            .appendingPathComponent(lessonName, isDirectory: true)
+            .appendingPathComponent("Pic", isDirectory: true)
+        let mergedPicStdPath = mergedPicDir.standardizedFileURL.path
+        let folderPrefix = folder.standardizedFileURL.path + "/"
+
+        var mergedImageCount = 0
+        var imageRewriteByRelPath: [String: String] = [:]
+        var imageRewriteByFileName: [String: String] = [:]
+        var movedSourceImages: [URL] = []
+        var skippedOrFailedItems: [String] = []
+
+        // 1. 合并高中物理目录下所有图片至 高中物理/高中物理/Pic
+        if let enumerator = fm.enumerator(
+            at: folder,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            for case let itemURL as URL in enumerator {
+                let isDir = (try? itemURL.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                if isDir { continue }
+                let stdPath = itemURL.standardizedFileURL.path
+                if stdPath.hasPrefix(mergedPicStdPath + "/") {
+                    let existingName = itemURL.lastPathComponent
+                    if imageRewriteByFileName[existingName] == nil {
+                        imageRewriteByFileName[existingName] = "\(lessonName)/Pic/\(existingName)"
+                    }
+                    continue
+                }
+                guard imageExtensions.contains(itemURL.pathExtension.lowercased()) else { continue }
+
+                do {
+                    try fm.createDirectory(at: mergedPicDir, withIntermediateDirectories: true)
+                    let originalName = itemURL.lastPathComponent
+                    let stem = itemURL.deletingPathExtension().lastPathComponent
+                    let ext = itemURL.pathExtension
+                    var finalName = originalName
+                    var destURL = mergedPicDir.appendingPathComponent(finalName, isDirectory: false)
+                    var suffix = 1
+                    while fm.fileExists(atPath: destURL.path) {
+                        let existingData = try? Data(contentsOf: destURL)
+                        let incomingData = try? Data(contentsOf: itemURL)
+                        if existingData == incomingData { break }
+                        finalName = ext.isEmpty ? "\(stem)-\(suffix)" : "\(stem)-\(suffix).\(ext)"
+                        destURL = mergedPicDir.appendingPathComponent(finalName, isDirectory: false)
+                        suffix += 1
+                    }
+                    if !fm.fileExists(atPath: destURL.path) {
+                        try fm.copyItem(at: itemURL, to: destURL)
+                    }
+                    let newRelPath = "\(lessonName)/Pic/\(finalName)"
+                    if stdPath.hasPrefix(folderPrefix) {
+                        let oldRelPath = String(stdPath.dropFirst(folderPrefix.count))
+                        imageRewriteByRelPath[oldRelPath] = newRelPath
+                    }
+                    if imageRewriteByFileName[originalName] == nil {
+                        imageRewriteByFileName[originalName] = newRelPath
+                    }
+                    movedSourceImages.append(itemURL)
+                    mergedImageCount += 1
+                } catch {
+                    skippedOrFailedItems.append("合并图片失败（\(itemURL.lastPathComponent)）：\(error.localizedDescription)")
+                }
+            }
+        }
+
+        // 改写高中物理文件夹内全部 .md 的图片链接并收集 H3 UUID
+        let chapters = TeachingMarkdownLabStorage.chapterFiles(in: folder)
+        var physicsH3UUIDs: Set<String> = []
+        for mdURL in chapters {
+            do {
+                var content = try String(contentsOf: mdURL, encoding: .utf8)
+                if !imageRewriteByRelPath.isEmpty || !imageRewriteByFileName.isEmpty {
+                    let rewritten = rewriteMergedImageLinks(
+                        in: content,
+                        byRelPath: imageRewriteByRelPath,
+                        byFileName: imageRewriteByFileName
+                    )
+                    if rewritten != content {
+                        try Data(rewritten.utf8).write(to: mdURL, options: .atomic)
+                        content = rewritten
+                    }
+                }
+                if let doc = try? TeachingMarkdownLabDocument(source: content) {
+                    for pkg in doc.packages {
+                        if let id = pkg.id {
+                            physicsH3UUIDs.insert(id.uuidString.lowercased())
+                        }
+                    }
+                }
+            } catch {
+                skippedOrFailedItems.append("处理教案失败（\(mdURL.lastPathComponent)）：\(error.localizedDescription)")
+            }
+        }
+
+        for oldImageURL in movedSourceImages {
+            try? fm.removeItem(at: oldImageURL)
+        }
+
+        // 2. 重建高中物理完成清单模板（写入系统/模板/教案模板/教案_高中物理_模板.csv）
+        let templateRows = try TeachingMarkdownLabStorage.syncLessonPlanChecklistTemplate(for: folder)
+
+        // 3. 重新链接所有学生随堂笔记中的高中物理 H3 节点与图片链接，并刷新学生完成情况清单
+        let canonicalSource = "教案/\(lessonName).md"
+        let mainPlanURL = folder.appendingPathComponent("\(lessonName).md", isDirectory: false)
+        let activePlanURL = fm.fileExists(atPath: mainPlanURL.path) ? mainPlanURL : (chapters.first ?? mainPlanURL)
+
+        var updatedNotebookCount = 0
+        var relinkedH3Count = 0
+        var syncedStudentChecklistCount = 0
+
+        if let archiveRoot = try? ArchiveStorage.ensureArchiveRoot() {
+            let studentsRoot = archiveRoot.appendingPathComponent("学生", isDirectory: true)
+            let studentFolders = ((try? fm.contentsOfDirectory(
+                at: studentsRoot,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsHiddenFiles]
+            )) ?? []).filter {
+                (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            }
+
+            let commentRegex = try? NSRegularExpression(pattern: #"<!--\s*teaching:([^>]+?)-->"#)
+
+            for studentFolder in studentFolders {
+                let studentName = studentFolder.lastPathComponent
+                let files = (try? fm.contentsOfDirectory(
+                    at: studentFolder,
+                    includingPropertiesForKeys: nil,
+                    options: [.skipsHiddenFiles]
+                )) ?? []
+                let mdNotebooks = files.filter {
+                    $0.pathExtension.lowercased() == "md" && $0.lastPathComponent.hasPrefix("随堂笔记")
+                }
+
+                for notebookURL in mdNotebooks {
+                    guard let original = try? String(contentsOf: notebookURL, encoding: .utf8),
+                          let commentRegex else {
+                        continue
+                    }
+                    let nsOriginal = original as NSString
+                    let matches = commentRegex.matches(in: original, range: NSRange(location: 0, length: nsOriginal.length))
+                    var updated = original
+                    var fileChanges = 0
+
+                    for match in matches.reversed() {
+                        let fullRange = match.range(at: 0)
+                        let body = nsOriginal.substring(with: match.range(at: 1))
+                        let pairs = body.split(separator: ";").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        var idValue: String?
+                        var sourceValue: String?
+                        for pair in pairs {
+                            if pair.hasPrefix("id=") {
+                                idValue = String(pair.dropFirst(3)).trimmingCharacters(in: .whitespacesAndNewlines)
+                            } else if pair.hasPrefix("source=") {
+                                sourceValue = String(pair.dropFirst(7)).trimmingCharacters(in: .whitespacesAndNewlines)
+                            }
+                        }
+                        guard let idValue, let uuid = UUID(uuidString: idValue) else { continue }
+                        let shouldRelinkToPhysics = (sourceValue == nil || sourceValue?.isEmpty == true)
+                            || (sourceValue?.contains(lessonName) == true)
+                            || physicsH3UUIDs.contains(uuid.uuidString.lowercased())
+                        if shouldRelinkToPhysics, sourceValue != canonicalSource {
+                            let newComment = TeachingMarkdownLabDocument.comment(
+                                id: uuid,
+                                source: TeachingMarkdownLabDocument.Source(path: canonicalSource, id: uuid)
+                            )
+                            if let swiftRange = Range(fullRange, in: updated) {
+                                updated.replaceSubrange(swiftRange, with: newComment)
+                                fileChanges += 1
+                            }
+                        }
+                    }
+
+                    if fileChanges > 0 {
+                        do {
+                            try Data(updated.utf8).write(to: notebookURL, options: .atomic)
+                            updatedNotebookCount += 1
+                            relinkedH3Count += fileChanges
+                        } catch {
+                            skippedOrFailedItems.append("重链失败（\(studentName)/\(notebookURL.lastPathComponent)）：\(error.localizedDescription)")
+                        }
+                    }
+                }
+
+                if fm.fileExists(atPath: activePlanURL.path), !mdNotebooks.isEmpty {
+                    do {
+                        try TeachingMarkdownLabStorage.syncStudentCompletionChecklist(
+                            in: studentFolder,
+                            studentName: studentName,
+                            planURL: activePlanURL
+                        )
+                        syncedStudentChecklistCount += 1
+                    } catch {
+                        skippedOrFailedItems.append("刷新完成清单失败（\(studentName)）：\(error.localizedDescription)")
+                    }
+                }
+            }
+        }
+
+        return HighSchoolPhysicsFinalizeReport(
+            lessonFolderURL: folder,
+            mergedImageCount: mergedImageCount,
+            updatedNotebookCount: updatedNotebookCount,
+            relinkedH3Count: relinkedH3Count,
+            templateRowCount: templateRows.count,
+            syncedStudentChecklistCount: syncedStudentChecklistCount,
+            skippedOrFailedItems: skippedOrFailedItems
+        )
     }
 
     private static func normalizedLessonSourcePath(_ rawSourceFile: String) -> String {
