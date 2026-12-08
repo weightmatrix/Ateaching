@@ -214,6 +214,85 @@ nonisolated struct TeachingMarkdownLabDocument {
         return assigned
     }
 
+    /// Builds standard `ChecklistTemplateRow` entries (reusing NodeMarkdown's 6-column format)
+    /// containing H1/H2 chapter positions and registered H3 package UUIDs.
+    func checklistRows(sourcePath: String, completedIDs: Set<UUID>) -> [ChecklistTemplateRow] {
+        let syntax = NormalMarkdownSyntax.parse(Self.parsingInput(for: source))
+        let topLevelOffsets = Set(syntax.units.lazy.filter { $0.kind == .heading }.map { $0.range.location })
+        let headings = syntax.headings.filter { $0.level <= 3 && topLevelOffsets.contains($0.offset) }
+        let packageByOffset = Dictionary(
+            uniqueKeysWithValues: packages.map { ($0.headingLine.location, $0) }
+        )
+        let text = source as NSString
+        var rows: [ChecklistTemplateRow] = []
+        var sectionIndex = 0
+        for heading in headings {
+            let lineStart = text.lineRange(for: NSRange(location: heading.offset, length: 0)).location
+            if heading.level == 1 || heading.level == 2 {
+                sectionIndex += 1
+                rows.append(ChecklistTemplateRow(
+                    id: "section-\(heading.level)-\(sectionIndex)",
+                    task: heading.title,
+                    level: heading.level,
+                    status: 0,
+                    sourceFile: sourcePath,
+                    sourceID: ""
+                ))
+            } else if heading.level == 3,
+                      let package = packageByOffset[lineStart],
+                      let id = package.id {
+                rows.append(ChecklistTemplateRow(
+                    id: id.uuidString,
+                    task: package.title,
+                    level: 3,
+                    status: completedIDs.contains(id) ? 1 : 0,
+                    sourceFile: sourcePath,
+                    sourceID: id.uuidString
+                ))
+            }
+        }
+        return rows
+    }
+
+    /// Rebuilds the notebook by pulling the latest H3 package content from the central lesson plan.
+    func rebuildingFromPlan(
+        _ plan: TeachingMarkdownLabDocument,
+        sourcePath: String
+    ) throws -> (document: TeachingMarkdownLabDocument, updatedCount: Int) {
+        let planByID = Dictionary(
+            uniqueKeysWithValues: plan.packages.compactMap { pkg -> (UUID, Package)? in
+                guard let id = pkg.id else { return nil }
+                return (id, pkg)
+            }
+        )
+        let planText = plan.source as NSString
+        let output = NSMutableString(string: source)
+        let fallbackEnding = Self.preferredLineEnding(in: output)
+        var updatedCount = 0
+
+        for package in packages.reversed() {
+            guard let id = package.id,
+                  let src = package.source,
+                  src.path == sourcePath,
+                  let latest = planByID[src.id] else { continue }
+            let heading = planText.substring(with: latest.headingLine)
+            let bodyStart = NSMaxRange(latest.metadataLine ?? latest.headingLine)
+            let body = planText.substring(with: NSRange(location: bodyStart, length: NSMaxRange(latest.range) - bodyStart))
+            let ending = Self.trailingLineEnding(in: heading)
+            let comment = Self.comment(id: id, source: src)
+            let rebuilt = heading + (ending.map { comment + $0 } ?? fallbackEnding + comment) + body
+            let current = output.substring(with: package.range)
+            if rebuilt != current {
+                output.replaceCharacters(in: package.range, with: rebuilt)
+                updatedCount += 1
+            }
+        }
+
+        let finalSource = output as String
+        if finalSource == source { return (self, 0) }
+        return (try Self(source: finalSource), updatedCount)
+    }
+
     /// Adds source packages in selection order. An existing exact source link is a no-op.
     func inserting(
         packageIDs: [UUID],

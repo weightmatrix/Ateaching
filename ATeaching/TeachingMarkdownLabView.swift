@@ -167,8 +167,11 @@ struct TeachingMarkdownLabView: View {
         do {
             notebookEdit = nil
             exportedPDF = nil
-            updateStatus = nil
-            classroom.notebook = try TeachingMarkdownLabStorage.notebook(for: student)
+            let result = try TeachingMarkdownLabStorage.rebuildChecklistAndNotebook(for: student)
+            classroom.notebook = result.notebook
+            updateStatus = result.updatedCount > 0
+                ? "已重构完成清单（\(result.completedCount) 项）并从教案同步 \(result.updatedCount) 个 H3 包。"
+                : "已重构完成清单（\(result.completedCount) 项）。"
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -455,6 +458,48 @@ enum TeachingMarkdownLabStorage {
             }
         }
         return url
+    }
+
+    static func completionChecklistURL(for student: Int) throws -> URL {
+        let folder = try directory("随堂笔记/学生\(student)")
+        return folder.appendingPathComponent("完成情况清单·学生\(student).csv")
+    }
+
+    /// Rebuilds the student's completion checklist (reusing NodeMarkdown's CSV format)
+    /// and pulls latest H3 package content from the central lesson plan into the notebook.
+    static func rebuildChecklistAndNotebook(
+        for student: Int
+    ) throws -> (notebook: URL, updatedCount: Int, completedCount: Int) {
+        let notebookURL = try notebook(for: student)
+        let planURL = try lessonPlan()
+        let sourcePath = "教案/\(planURL.lastPathComponent)"
+        let planDoc = try readDocument(planURL)
+        let notebookDoc = try readDocument(notebookURL)
+
+        let completedIDs = Set(notebookDoc.packages.compactMap {
+            $0.source?.path == sourcePath ? $0.source?.id : nil
+        })
+        let checklistURL = try completionChecklistURL(for: student)
+        let rows = planDoc.checklistRows(sourcePath: sourcePath, completedIDs: completedIDs)
+        let existingMeta = (try? ArchiveStorage.readChecklistDocument(fileURL: checklistURL))?.1
+        let meta = existingMeta ?? ChecklistDocumentMeta(
+            id: UUID().uuidString,
+            title: "完成情况清单·学生\(student)",
+            templateID: planURL.lastPathComponent,
+            createdAt: ISO8601DateFormatter().string(from: Date()),
+            type: "completion"
+        )
+        try ArchiveStorage.writeChecklistDocument(fileURL: checklistURL, rows: rows, meta: meta)
+
+        let (rebuiltDoc, updatedCount) = try notebookDoc.rebuildingFromPlan(planDoc, sourcePath: sourcePath)
+        if rebuiltDoc.source != notebookDoc.source {
+            try writeAssignedIDs(
+                Data(rebuiltDoc.source.utf8),
+                replacing: Data(notebookDoc.source.utf8),
+                in: notebookURL
+            )
+        }
+        return (notebookURL, updatedCount, completedIDs.count)
     }
 
     private static func directory(_ name: String) throws -> URL {
