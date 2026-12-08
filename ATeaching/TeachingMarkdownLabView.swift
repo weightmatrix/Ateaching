@@ -1357,6 +1357,10 @@ enum TeachingMarkdownLabStorage {
 
     static func sourcePath(for chapterURL: URL) -> String {
         if let folder = lessonPlanFolder(for: chapterURL) {
+            let stem = chapterURL.deletingPathExtension().lastPathComponent
+            if stem == folder.lastPathComponent {
+                return "教案/\(chapterURL.lastPathComponent)"
+            }
             return "教案/\(folder.lastPathComponent)/\(chapterURL.lastPathComponent)"
         }
         return "教案/\(chapterURL.lastPathComponent)"
@@ -2667,9 +2671,20 @@ struct TeachingMarkdownCourseView: View {
 
     private func previewUpdate(_ notebook: URL) {
         notebookEdit = MarkdownEditorView.SourceEdit(apply: { $0 }, onError: { errorMessage = $0.localizedDescription }, afterSave: { _ in
-            let (plans, activePlan) = try resolvePlansAndDefault()
+            let (plans, defaultPlan) = try resolvePlansAndDefault()
+            let notebookDoc = try TeachingMarkdownLabStorage.readDocument(notebook)
+            // 优先按随堂笔记中脏包的 SourceFile 精准匹配目标教案（如 教案/高中物理.md）
+            var activePlan = defaultPlan
+            if let dirtySourcePath = notebookDoc.packages.first(where: { $0.source != nil })?.source?.path {
+                if let matched = plans.first(where: {
+                    TeachingMarkdownLabStorage.sourcePath(for: $0) == dirtySourcePath
+                        || "教案/\($0.lastPathComponent)" == dirtySourcePath
+                }) {
+                    activePlan = matched
+                }
+            }
             let update = try TeachingMarkdownLabDocument.Update(
-                notebook: TeachingMarkdownLabStorage.readDocument(notebook),
+                notebook: notebookDoc,
                 plan: TeachingMarkdownLabStorage.readDocument(activePlan),
                 notebookURL: notebook,
                 planURL: activePlan

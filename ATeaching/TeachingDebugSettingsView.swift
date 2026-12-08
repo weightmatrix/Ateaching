@@ -897,9 +897,8 @@ nonisolated enum TeachingNodeToMarkdownMigrationService {
                 lines.append("\(hashes) \(text)")
                 if node.level == 3 {
                     h3Count += 1
-                    if includeSourceLink,
-                       let sourceUUID = UUID(uuidString: node.sourceID.trimmingCharacters(in: .whitespacesAndNewlines)),
-                       !node.sourceFile.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    if includeSourceLink {
+                        let sourceUUID = UUID(uuidString: node.sourceID.trimmingCharacters(in: .whitespacesAndNewlines)) ?? node.id
                         let mappedPath = normalizedLessonSourcePath(node.sourceFile)
                         let link = TeachingMarkdownLabDocument.Source(path: mappedPath, id: sourceUUID)
                         lines.append(TeachingMarkdownLabDocument.comment(id: sourceUUID, source: link))
@@ -1004,23 +1003,20 @@ nonisolated enum TeachingNodeToMarkdownMigrationService {
             }
 
             guard !sections.isEmpty else { continue }
-            let mergedURL = lessonRoot.appendingPathComponent("\(lessonName).md", isDirectory: false)
+            let mergedURL = folder.appendingPathComponent("\(lessonName).md", isDirectory: false)
             let mergedContent = sections.joined(separator: "\n\n") + "\n"
             do {
                 try Data(mergedContent.utf8).write(to: mergedURL, options: .atomic)
                 if let mergedDoc = try? TeachingMarkdownLabDocument(source: mergedContent) {
                     _ = try? TeachingMarkdownLabStorage.syncLessonPlanChecklistTemplate(document: mergedDoc, planURL: mergedURL)
                 }
-                for chapterURL in chapters {
+                for chapterURL in chapters where chapterURL.standardizedFileURL != mergedURL.standardizedFileURL {
                     try? fm.removeItem(at: chapterURL)
-                }
-                if let remaining = try? fm.contentsOfDirectory(atPath: folder.path), remaining.isEmpty {
-                    try? fm.removeItem(at: folder)
                 }
                 mergedLessonCount += 1
                 mergedChapterCount += chapters.count
             } catch {
-                skippedOrFailedItems.append("写入失败（\(lessonName).md）：\(error.localizedDescription)")
+                skippedOrFailedItems.append("写入失败（\(lessonName)/\(lessonName).md）：\(error.localizedDescription)")
             }
         }
 
@@ -1093,9 +1089,25 @@ nonisolated enum TeachingNodeToMarkdownMigrationService {
         while path.hasPrefix("/") {
             path.removeFirst()
         }
+        if path.isEmpty || path.contains("高中物理") {
+            return "教案/高中物理.md"
+        }
         path = replaceCSVExtensionWithMD(path)
         if !path.hasPrefix("教案/") {
             path = "教案/\(path)"
+        }
+        // 若对应教案文件夹已合并为同名 <教案名>.md，自动指向 教案/<教案名>.md
+        let components = path.split(separator: "/").map(String.init)
+        if components.count >= 3, components[0] == "教案" {
+            let lessonName = components[1]
+            if let root = try? LessonPlanStorage.lessonPlanRootURL() {
+                let mergedInFolder = root
+                    .appendingPathComponent(lessonName, isDirectory: true)
+                    .appendingPathComponent("\(lessonName).md", isDirectory: false)
+                if FileManager.default.fileExists(atPath: mergedInFolder.path) {
+                    return "教案/\(lessonName).md"
+                }
+            }
         }
         return path
     }
