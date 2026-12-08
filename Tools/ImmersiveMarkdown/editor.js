@@ -163,6 +163,8 @@ const protectImageLinks = EditorState.transactionFilter.of(tr => {
 })
 
 const updateSearch = StateEffect.define()
+const refreshLevelHighlights = StateEffect.define()
+let highlightedLevels = new Set()
 const nativeSearch = StateField.define({
   create: () => Decoration.none,
   update(value, tr) {
@@ -381,6 +383,7 @@ const preview = ViewPlugin.fromClass(class {
   update(update) {
     if (update.docChanged || update.selectionSet || update.viewportChanged ||
         syntaxTree(update.startState) !== syntaxTree(update.state) ||
+        update.transactions.some(transaction => transaction.effects.some(effect => effect.is(refreshLevelHighlights))) ||
         update.view.composing !== this.composing) {
       this.decorations = this.compute(update.view)
     }
@@ -457,17 +460,25 @@ const preview = ViewPlugin.fromClass(class {
       const start = Math.max(first, state.doc.lineAt(visible.from).number)
       const end = Math.min(last, state.doc.lineAt(visible.to).number)
       for (let number = start; number <= end; number++) {
-        const {from: position} = state.doc.line(number)
+        const {from: position, to: lineEnd} = state.doc.line(number)
         if (laidOut.has(position)) continue
         laidOut.add(position)
         const key = "--layout-" + level + "-"
         const style = "--md-indent:var(" + key + "indent,0px);--md-height:var(" + key + "height,1.62)" +
+          ";--md-band:var(" + key + "band,transparent);--md-weight:var(" + key + "weight," + (level <= 6 ? "650" : "400") + ")" +
+          ";--md-decoration:var(" + key + "decoration,none);--md-level-highlight:var(" + key + "highlight,transparent)" +
           (number === first ? ";--md-before:var(" + key + "before,0px)" : "") +
           (number === last ? ";--md-after:var(" + key + "after,0px)" : "")
         const bodyLevel = level - 6
         const className = bodyLevel >= 2 && bodyLevel <= 5
           ? "md-level-layout md-body-" + bodyLevel : "md-level-layout"
         result.push(Decoration.line({class: className, attributes: {style}}).range(position))
+        if (highlightedLevels.has(level)) {
+          const text = state.sliceDoc(position, lineEnd)
+          const prefix = /^[ \t]*(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/.exec(text)?.[0].length ?? 0
+          const textStart = Math.max(position + prefix, from)
+          if (textStart < lineEnd) result.push(Decoration.mark({class: "md-level-inline"}).range(textStart, lineEnd))
+        }
       }
     }
     for (const visible of view.visibleRanges) syntaxTree(state).iterate({
@@ -948,10 +959,9 @@ window.immersive = {
     }
     sendScroll()
   },
-  style(properties, dark, lineNumbers = true, headingBands = false) {
+  style(properties, dark, lineNumbers = true) {
     document.documentElement.classList.toggle("hide-line-numbers", !lineNumbers)
     document.documentElement.classList.toggle("dark", dark)
-    document.documentElement.classList.toggle("lesson-heading-bands", headingBands)
     const nextGeometry = JSON.stringify(Object.entries(properties).filter(([key]) =>
       key.startsWith("--layout-") || key.endsWith("-size") || key.endsWith("-font")))
     const anchor = editor && geometry !== nextGeometry ? editor.scrollSnapshot() : null
@@ -963,7 +973,15 @@ window.immersive = {
     }
     for (const [key, value] of Object.entries(properties))
       document.documentElement.style.setProperty(key, value)
-    if (anchor) editor.dispatch({effects: anchor})
+    const levels = new Set(Object.entries(properties).flatMap(([key, value]) => {
+      const match = /^--layout-(\d+)-highlight$/.exec(key)
+      return match && value !== "transparent" ? [Number(match[1])] : []
+    }))
+    const highlightsChanged = levels.size !== highlightedLevels.size || [...levels].some(level => !highlightedLevels.has(level))
+    highlightedLevels = levels
+    const effects = anchor ? [anchor] : []
+    if (highlightsChanged) effects.push(refreshLevelHighlights.of(null))
+    if (effects.length) editor?.dispatch({effects})
     editor?.requestMeasure()
   },
   reveal(offset, start, end) {

@@ -79,7 +79,7 @@ import WebKit
                 try await checkActiveListAlignment()
                 try await checkListFormulaAlignment()
                 try await checkHighlightStyle()
-                try await checkLessonHeadingBands()
+                try await checkLevelEffects()
                 try await checkEmptyListCaret()
                 try await checkHierarchyTabAndMarkerColor()
                 try await checkHTMLAndQuickInput()
@@ -253,21 +253,32 @@ import WebKit
         print("PASS: both highlight syntaxes match the Web highlight style")
     }
 
-    private func checkLessonHeadingBands() async throws {
+    private func checkLevelEffects() async throws {
         let result = try await view.callAsyncJavaScript("""
         window.immersive.open('# 一级\\n\\n## 二级\\n\\n### 三级\\n\\n#### 四级', 13, 0);
         const headings = [...document.querySelectorAll('.md-heading')];
         const clear = 'rgba(0, 0, 0, 0)';
-        window.immersive.style({}, false, true, false);
+        window.immersive.style({}, false, true);
         const ordinary = headings.every(line => getComputedStyle(line).backgroundColor === clear);
-        window.immersive.style({}, false, true, true);
-        return [ordinary, ...headings.map(line => getComputedStyle(line).backgroundColor !== clear)];
+        window.immersive.style({
+          '--layout-2-band': 'rgb(30, 40, 50)',
+          '--layout-2-weight': '400',
+          '--layout-3-decoration': 'underline',
+          '--layout-4-highlight': '#F0C847'
+        }, false, true);
+        return [
+          ordinary,
+          ...headings.map(line => getComputedStyle(line).backgroundColor !== clear),
+          getComputedStyle(headings[1]).fontWeight === '400',
+          getComputedStyle(headings[2]).textDecorationLine === 'underline',
+          getComputedStyle(headings[3].querySelector('.md-level-inline')).backgroundColor === 'rgb(240, 200, 71)'
+        ];
         """, contentWorld: .page)
-        guard (result as? [Bool]) == [true, true, true, true, false] else {
-            print("Lesson heading bands:", result ?? "nil")
+        guard (result as? [Bool]) == [true, false, true, false, false, true, true, true] else {
+            print("Level effects:", result ?? "nil")
             exit(17)
         }
-        print("PASS: heading bands apply to H1–H3 only when classroom style is enabled")
+        print("PASS: band, bold, underline and highlight are independently controlled per level")
     }
 
     private func checkListFormulaAlignment() async throws {

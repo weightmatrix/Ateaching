@@ -36,11 +36,14 @@
   margin-block: 0;
   margin-inline-start: var(--md-indent, 0px);
 }
-#md-root :is(h1,h2,h3,h4,h5,h6,th) { font-weight: var(--heading-weight); }
-.lesson-heading-bands :is(#md-root :is(h1,h2,h3), .cm-editor :is(.md-h1,.md-h2,.md-h3)) {
-  background: color-mix(in srgb, currentColor 16%, transparent);
-  border-radius: 5px;
+#md-root th { font-weight: var(--heading-weight); }
+:is(#md-root [data-md-layout], .cm-editor .md-level-layout) {
+  background-color: var(--md-band, transparent);
+  border-radius: var(--md-level-radius, 5px);
+  font-weight: var(--md-weight, 400);
+  text-decoration-line: var(--md-decoration, none);
 }
+.md-level-inline { background-color: var(--md-level-highlight, transparent); border-radius: 4px; }
 #md-root blockquote {
   margin: 0 0 0 var(--md-indent, 0px);
   border-inline-start: 2px solid var(--list-marker-color, #d9474b);
@@ -85,6 +88,8 @@
 #md-root table img, #md-root table .formula { max-inline-size: 100%; }
 #md-root table .formula { overflow-x: auto; vertical-align: middle; }
 #md-root pre {
+  --md-block-base: var(--shade);
+  --md-level-radius: var(--md-box-radius);
   margin: 0 var(--md-box-inset);
   margin-inline-start: calc(var(--md-box-inset) + var(--md-indent, 0px));
   padding-inline: 12px;

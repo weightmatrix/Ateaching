@@ -311,6 +311,24 @@
                 block.style.setProperty('--md-marker-indent', 'calc(var(--md-indent, 0px) + ' + (Math.max(0, depth - 1) * 2) + 'ch)');
             } else if (!block.closest('li,blockquote')) block.dataset.mdLayout = '7';
         });
+        var highlightedLevels = new Set((ensureRoot().dataset.levelHighlights || '').split(' '));
+        node.querySelectorAll('[data-md-layout]').forEach(function (block) {
+            if (!highlightedLevels.has(block.dataset.mdLayout)) return;
+            var slots = block.matches('li,blockquote') ? [block, ...block.querySelectorAll(':scope > p')] : [block];
+            slots.forEach(function (slot) {
+                var span = null;
+                Array.from(slot.childNodes).forEach(function (child) {
+                    if (child.nodeType === Node.ELEMENT_NODE &&
+                        child.matches('p,ol,ul,blockquote,pre,table,div,h1,h2,h3,h4,h5,h6')) { span = null; return; }
+                    if (!span) {
+                        span = document.createElement('span');
+                        span.className = 'md-level-inline';
+                        slot.insertBefore(span, child);
+                    }
+                    span.appendChild(child);
+                });
+            });
+        });
         var usesLocalImages = ensureRoot().dataset.localImages === 'true';
         var imageSource = function (path) {
             return path && !/^[a-z][a-z0-9+.-]*:/i.test(path)

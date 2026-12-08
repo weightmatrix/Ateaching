@@ -347,6 +347,10 @@ struct MarkdownRoleStyle: Hashable {
     var fontSize: Double
     var color: Color
     var semanticColor: MarkdownSemanticColor?
+    var backgroundBand: Bool? = nil
+    var bold: Bool? = nil
+    var underline: Bool? = nil
+    var highlight: Bool? = nil
 
     var renderedColor: Color {
         semanticColor?.color ?? color
@@ -431,6 +435,17 @@ struct MarkdownDocumentStyle: Hashable {
 }
 
 extension MarkdownDocumentStyle {
+    func roleHasBand(_ role: MarkdownStyleRole) -> Bool {
+        style(for: role).backgroundBand ?? (showsLessonHeadingBands && [.h1, .h2, .h3].contains(role))
+    }
+
+    func renderedRole(_ role: MarkdownStyleRole) -> MarkdownRoleStyle {
+        var result = style(for: role)
+        result.backgroundBand = roleHasBand(role)
+        result.bold = result.bold ?? MarkdownStyleRole.headings.contains(role)
+        return result
+    }
+
     var webLayoutProperties: [String: String] {
         var properties: [String: String] = [:]
         var indent = 0.0
@@ -441,6 +456,13 @@ extension MarkdownDocumentStyle {
             properties[key + "after"] = "\(layout.after)px"
             properties[key + "height"] = "\(layout.lineHeight)"
             properties[key + "indent"] = "\(indent)px"
+            guard MarkdownStyleRole.layoutRoles.indices.contains(index) else { continue }
+            let role = renderedRole(MarkdownStyleRole.layoutRoles[index])
+            properties[key + "band"] = role.backgroundBand == true
+                ? "color-mix(in srgb, currentColor 16%, transparent)" : "var(--md-block-base, transparent)"
+            properties[key + "weight"] = role.bold == true ? "650" : "400"
+            properties[key + "decoration"] = role.underline == true ? "underline" : "none"
+            properties[key + "highlight"] = role.highlight == true ? "#F0C847" : "transparent"
         }
         let marker = MarkdownColorRecord(color: listMarkerColor, semanticColor: nil)
         let rgb = [marker.red, marker.green, marker.blue].map { Int((min(1, max(0, $0)) * 255).rounded()) }
@@ -544,16 +566,27 @@ struct MarkdownRoleStyleRecord: Codable, Hashable {
     var fontName: String
     var fontSize: Double
     var color: MarkdownColorRecord
+    var backgroundBand: Bool?
+    var bold: Bool?
+    var underline: Bool?
+    var highlight: Bool?
 
     init(style: MarkdownRoleStyle) {
         fontName = style.fontName
         fontSize = style.fontSize
         color = MarkdownColorRecord(color: style.color, semanticColor: style.semanticColor)
+        backgroundBand = style.backgroundBand
+        bold = style.bold
+        underline = style.underline
+        highlight = style.highlight
     }
 
     var style: MarkdownRoleStyle {
         let resolved = color.styleColor
-        return MarkdownRoleStyle(fontName: fontName, fontSize: fontSize, color: resolved.0, semanticColor: resolved.1)
+        return MarkdownRoleStyle(
+            fontName: fontName, fontSize: fontSize, color: resolved.0, semanticColor: resolved.1,
+            backgroundBand: backgroundBand, bold: bold, underline: underline, highlight: highlight
+        )
     }
 }
 
@@ -1498,8 +1531,12 @@ struct MarkdownEditorView: View {
 
     private var documentStyleBinding: Binding<MarkdownDocumentStyle> {
         Binding(
-            get: { settingsCenter.documentStyle },
-            set: { settingsCenter.updateDocumentStyle($0) }
+            get: { documentStyle },
+            set: { value in
+                var preferences = value
+                preferences.showsLessonHeadingBands = false
+                settingsCenter.updateDocumentStyle(preferences)
+            }
         )
     }
 
@@ -2257,6 +2294,8 @@ struct MarkdownStyleSettingsView: View {
             if expanded {
                 MarkdownStyleRowView(
                     style: styleBinding(for: role), layout: layout,
+                    defaultBand: documentStyle.roleHasBand(role),
+                    defaultBold: MarkdownStyleRole.headings.contains(role),
                     fontName: fontName, paletteItems: paletteItems,
                     onTapFont: { activeFontRole = role },
                     onTapCustomColor: { activeColorRole = role }
@@ -2271,6 +2310,8 @@ struct MarkdownStyleSettingsView: View {
 private struct MarkdownStyleRowView: View {
     @Binding var style: MarkdownRoleStyle
     @Binding var layout: MarkdownLevelLayout
+    let defaultBand: Bool
+    let defaultBold: Bool
     let fontName: String
     let paletteItems: [MarkdownPaletteItem]
     let onTapFont: () -> Void
@@ -2288,64 +2329,87 @@ private struct MarkdownStyleRowView: View {
                 .markdownGlassButton()
             }
 
-            HStack(spacing: 12) {
-                Text("颜色").font(.subheadline)
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 26, maximum: 34), spacing: 2)], spacing: 4) {
+            LabeledContent("颜色") {
+                Menu {
                     ForEach(paletteItems) { palette in
-                        let selected = palette.semanticColor == .adaptiveBlackWhite
-                            ? style.semanticColor == .adaptiveBlackWhite
-                            : style.semanticColor == nil && markdownWebColorHex(style.color) == markdownWebColorHex(palette.color)
                         Button {
                             style.color = palette.color
                             style.semanticColor = palette.semanticColor
                         } label: {
-                            Circle()
-                                .fill(palette.color)
-                                .frame(width: 16, height: 16)
-                                .padding(4)
-                                .overlay {
-                                    if selected {
-                                        Image(systemName: "checkmark.circle.fill")
-                                            .font(.system(size: 11, weight: .semibold))
-                                            .symbolRenderingMode(.palette)
-                                            .foregroundStyle(.primary, .background)
-                                            .offset(x: 6, y: 6)
-                                    }
-                                }
-                                .frame(minWidth: 26, minHeight: 30)
-                                .contentShape(Rectangle())
+                            Label(palette.title, systemImage: isSelected(palette) ? "checkmark" : "circle.fill")
+                                .symbolRenderingMode(.palette)
+                                .foregroundStyle(palette.color)
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(palette.title)
-                        .accessibilityAddTraits(selected ? .isSelected : [])
-                        .help(palette.title)
+                    }
+                    Divider()
+                    Button("自选颜色…", systemImage: "eyedropper", action: onTapCustomColor)
+                } label: {
+                    HStack(spacing: 8) {
+                        Circle().fill(style.renderedColor).frame(width: 14, height: 14)
+                        Text(paletteItems.first(where: isSelected)?.title ?? "自选颜色")
                     }
                 }
-                Button(action: onTapCustomColor) {
-                    Image(systemName: "eyedropper")
-                }
-                .markdownGlassButton()
-                .accessibilityLabel("自选颜色")
-                .help("自选颜色")
+                .accessibilityLabel("颜色")
+            }
+
+            HStack(spacing: 6) {
+                effect("背景条", field: $style.backgroundBand, fallback: defaultBand)
+                effect("加粗", field: $style.bold, fallback: defaultBold)
+                effect("下划线", field: $style.underline)
+                effect("高亮", field: $style.highlight)
             }
 
             Divider()
 
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 128), spacing: 10)], alignment: .leading, spacing: 12) {
-                MarkdownStyleNumberField(title: "字号", unit: "pt", value: $style.fontSize, range: 10...56,
-                                         presets: [10, 12, 14, 15, 16, 18, 20, 22, 24, 28, 32, 40, 56])
-                MarkdownStyleNumberField(title: "段前", unit: "pt", value: $layout.before, range: 0...60,
-                                         presets: pointPresets)
-                MarkdownStyleNumberField(title: "段后", unit: "pt", value: $layout.after, range: 0...60,
-                                         presets: pointPresets)
-                MarkdownStyleNumberField(title: "行距", unit: "×", value: $layout.lineHeight, range: 1...3,
-                                         presets: [1, 1.15, 1.25, 1.5, 1.62, 1.75, 2, 2.5, 3])
-                MarkdownStyleNumberField(title: "缩进增加量", unit: "pt", value: $layout.indentStep, range: 0...50,
-                                         presets: pointPresets.filter { $0 <= 50 })
+            ScrollView(.horizontal) {
+                HStack(alignment: .top, spacing: 6) {
+                    MarkdownStyleNumberField(title: "字号", unit: "pt", value: $style.fontSize, range: 10...56,
+                                             presets: [10, 12, 14, 15, 16, 18, 20, 22, 24, 28, 32, 40, 56])
+                        .frame(minWidth: 86)
+                    MarkdownStyleNumberField(title: "段前", unit: "pt", value: $layout.before, range: 0...60,
+                                             presets: pointPresets)
+                        .frame(minWidth: 86)
+                    MarkdownStyleNumberField(title: "段后", unit: "pt", value: $layout.after, range: 0...60,
+                                             presets: pointPresets)
+                        .frame(minWidth: 86)
+                    MarkdownStyleNumberField(title: "行距", unit: "×", value: $layout.lineHeight, range: 1...3,
+                                             presets: [1, 1.15, 1.25, 1.5, 1.62, 1.75, 2, 2.5, 3])
+                        .frame(minWidth: 86)
+                    MarkdownStyleNumberField(title: "缩进增加量", unit: "pt", value: $layout.indentStep, range: 0...50,
+                                             presets: pointPresets.filter { $0 <= 50 })
+                        .frame(minWidth: 86)
+                }
+                .frame(minWidth: 465)
             }
+            .scrollIndicators(.hidden)
         }
         .padding(12)
         .markdownStyleSurface(radius: 14)
+    }
+
+    private func isSelected(_ palette: MarkdownPaletteItem) -> Bool {
+        if palette.semanticColor == .adaptiveBlackWhite { return style.semanticColor == .adaptiveBlackWhite }
+        return style.semanticColor == nil && markdownWebColorHex(style.color) == markdownWebColorHex(palette.color)
+    }
+
+    private func effect(_ title: String, field: Binding<Bool?>, fallback: Bool = false) -> some View {
+        let enabled = field.wrappedValue ?? fallback
+        return Button {
+            field.wrappedValue = !enabled
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "checkmark").opacity(enabled ? 1 : 0).accessibilityHidden(true)
+                Text(title).lineLimit(1)
+            }
+            .font(.caption.weight(.medium))
+            .foregroundStyle(enabled ? Color.accentColor : .secondary)
+            .frame(maxWidth: .infinity, minHeight: 25)
+            .background((enabled ? Color.accentColor.opacity(0.17) : Color.primary.opacity(0.06)),
+                        in: RoundedRectangle(cornerRadius: 7))
+            .contentShape(RoundedRectangle(cornerRadius: 7))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(enabled ? .isSelected : [])
     }
 }
 
@@ -3373,6 +3437,14 @@ func styledAttributedString(from source: String, style: MarkdownDocumentStyle) -
     #endif
 }
 
+private func markdownFormattingRole(heading: Int?, line: String, literal: Bool) -> MarkdownStyleRole {
+    guard !literal else { return .body }
+    if let heading, (1...6).contains(heading) { return MarkdownStyleRole.headings[heading - 1] }
+    if line.trimmingCharacters(in: .whitespaces).hasPrefix(">") { return .comment }
+    guard let prefix = markdownSourceHangingPrefix(in: line), !prefix.hasPrefix("#") else { return .body }
+    return MarkdownStyleRole.bodyLevels[min(4, prefix.prefix(while: { $0 == " " }).count / 2)]
+}
+
 private func markdownSourceHangingPrefix(in line: String) -> String? {
     var headingLevel = 0
     for character in line {
@@ -3443,11 +3515,11 @@ func parseCommentLine(_ line: String) -> String? {
 
 private func applyRoleStyle(_ style: MarkdownRoleStyle, to text: NSMutableAttributedString, range: NSRange) {
     let font = markdownResolvedFont(name: style.fontName, size: style.fontSize)
-    let color = NSColor(style.renderedColor)
-    text.addAttributes([
-        .font: font,
-        .foregroundColor: color
-    ], range: range)
+    let renderedFont = style.bold == true ? NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask) : font
+    var attributes: [NSAttributedString.Key: Any] = [.font: renderedFont, .foregroundColor: NSColor(style.renderedColor)]
+    if style.underline == true { attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue }
+    if style.highlight == true { attributes[.backgroundColor] = NSColor(markdownHexColor(0xF0C847)) }
+    text.addAttributes(attributes, range: range)
 }
 
 func markdownResolvedFont(name: String, size: Double) -> NSFont {
@@ -4192,8 +4264,8 @@ private func markdownIOSStyledAttributedString(from source: String, style: Markd
     while cursor < nsText.length {
         let lineRange = nsText.lineRange(for: NSRange(location: cursor, length: 0))
         let rawLine = nsText.substring(with: lineRange).trimmingCharacters(in: .newlines)
-        let roleStyle = syntax.isLiteral(at: lineRange.location) ? style.body
-            : (headings[lineRange.location].map { style.headingStyle(level: $0) } ?? markdownIOSRoleStyle(forLine: rawLine, documentStyle: style))
+        let role = markdownFormattingRole(heading: headings[lineRange.location], line: rawLine, literal: syntax.isLiteral(at: lineRange.location))
+        let roleStyle = style.renderedRole(role)
         attributed.addAttributes(
             markdownIOSTextAttributes(
                 for: roleStyle,
@@ -4203,9 +4275,7 @@ private func markdownIOSStyledAttributedString(from source: String, style: Markd
             ),
             range: lineRange
         )
-        if style.showsLessonHeadingBands, let level = headings[lineRange.location], level <= 3 {
-            attributed.addAttribute(.backgroundColor, value: UIColor(roleStyle.renderedColor).withAlphaComponent(0.16), range: lineRange)
-        }
+
         let next = NSMaxRange(lineRange)
         if next <= cursor { break }
         cursor = next
@@ -4268,7 +4338,9 @@ private func markdownIOSLineText(at location: Int, in source: String) -> String 
 }
 
 private func markdownIOSTextAttributes(for style: MarkdownRoleStyle, line: String? = nil, progressivelyIndentHeadings: Bool = false, progressiveIndentStep: Double = 24) -> [NSAttributedString.Key: Any] {
-    let font = markdownIOSResolvedFont(name: style.fontName, size: style.fontSize)
+    let baseFont = markdownIOSResolvedFont(name: style.fontName, size: style.fontSize)
+    let boldDescriptor = style.bold == true ? baseFont.fontDescriptor.withSymbolicTraits(.traitBold) : nil
+    let font = boldDescriptor.map { UIFont(descriptor: $0, size: baseFont.pointSize) } ?? baseFont
     let paragraph = NSMutableParagraphStyle()
     paragraph.lineBreakMode = .byWordWrapping
     if let line {
@@ -4282,11 +4354,18 @@ private func markdownIOSTextAttributes(for style: MarkdownRoleStyle, line: Strin
             paragraph.headIndent += ceil((prefix as NSString).size(withAttributes: [.font: font]).width)
         }
     }
-    return [
+    var attributes: [NSAttributedString.Key: Any] = [
         .font: font,
         .foregroundColor: UIColor(style.renderedColor),
         .paragraphStyle: paragraph
     ]
+    if style.underline == true { attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue }
+    if style.highlight == true {
+        attributes[.backgroundColor] = UIColor(markdownHexColor(0xF0C847))
+    } else if style.backgroundBand == true {
+        attributes[.backgroundColor] = UIColor(style.renderedColor).withAlphaComponent(0.16)
+    }
+    return attributes
 }
 
 private func markdownIOSResolvedFont(name: String, size: Double) -> UIFont {
@@ -4672,10 +4751,10 @@ extension MarkdownWebRenderCoordinator: WKScriptMessageHandler {
 func markdownWebBootstrapHTML(
     style: MarkdownDocumentStyle, preferredScheme: ColorScheme?, usesLocalImages: Bool = false
 ) -> String {
-    let classes = [
-        preferredScheme == .dark ? "dark" : "",
-        style.showsLessonHeadingBands ? "lesson-heading-bands" : ""
-    ].joined(separator: " ")
+    let highlightedLevels = MarkdownStyleRole.layoutRoles.enumerated().compactMap { index, role in
+        style.style(for: role).highlight == true ? String(index + 1) : nil
+    }.joined(separator: " ")
+    let classes = preferredScheme == .dark ? "dark" : ""
     let properties = style.webLayoutProperties.sorted { $0.key < $1.key }
         .map { "\($0.key):\($0.value)" }.joined(separator: ";")
     let layouts = MarkdownStyleRole.layoutRoles.enumerated().map { index, role -> String in
@@ -4689,6 +4768,10 @@ func markdownWebBootstrapHTML(
           --md-after: var(--layout-\(level)-after, 0px);
           --md-height: var(--layout-\(level)-height, 1.62);
           --md-indent: var(--layout-\(level)-indent, 0px);
+          --md-band: var(--layout-\(level)-band, transparent);
+          --md-weight: var(--layout-\(level)-weight, 400);
+          --md-decoration: var(--layout-\(level)-decoration, none);
+          --md-level-highlight: var(--layout-\(level)-highlight, transparent);
           font-family: \(font); font-size: \(typography.fontSize)px; color: \(color);
         }
         """
@@ -4723,7 +4806,7 @@ func markdownWebBootstrapHTML(
       \(markdownWebInlineScriptTag(fileName: "markdown-content.js"))
       \(markdownWebInlineScriptTag(fileName: "markdown-renderer.js"))
     </head>
-    <body><div id="md-root" data-local-images="\(usesLocalImages)"></div></body>
+    <body><div id="md-root" data-local-images="\(usesLocalImages)" data-level-highlights="\(highlightedLevels)"></div></body>
     </html>
     """
 }
@@ -6124,7 +6207,7 @@ final class MarkdownTextKit2PlainTextView: NSTextView {
 
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
-        guard let style = currentDocumentStyle, style.showsLessonHeadingBands,
+        guard let style = currentDocumentStyle, MarkdownStyleRole.layoutRoles.contains(where: style.roleHasBand),
               let manager = textLayoutManager, let content = manager.textContentManager,
               let viewport = manager.textViewportLayoutController.viewportRange,
               let storage = textStorage else { return }
@@ -6137,10 +6220,11 @@ final class MarkdownTextKit2PlainTextView: NSTextView {
             guard (0..<storage.length).contains(offset), !isSemanticLiteral(at: offset) else { return true }
             let line = storage.mutableString.lineRange(for: NSRange(location: offset, length: 0))
             let rawLine = storage.mutableString.substring(with: line)
-            guard let level = semanticSnapshot?.headingLevel(at: line.location) ?? parseHeadingLevelForStyling(in: rawLine),
-                  level <= 3 else { return true }
+            let heading = semanticSnapshot?.headingLevel(at: line.location) ?? parseHeadingLevelForStyling(in: rawLine)
+            let role = markdownFormattingRole(heading: heading, line: rawLine, literal: false)
+            guard style.roleHasBand(role) else { return true }
             let band = NSRect(x: origin.x, y: frame.minY, width: max(0, bounds.width - 2 * origin.x), height: frame.height)
-            NSColor(style.headingStyle(level: level).renderedColor).withAlphaComponent(0.16).setFill()
+            NSColor(style.style(for: role).renderedColor).withAlphaComponent(0.16).setFill()
             NSBezierPath(roundedRect: band, xRadius: 5, yRadius: 5).fill()
             return true
         }
@@ -6994,18 +7078,10 @@ final class MarkdownTextKit2PlainTextView: NSTextView {
         lineRange: NSRange,
         style: MarkdownDocumentStyle
     ) {
-        let roleStyle: MarkdownRoleStyle
-        if isSemanticLiteral(at: lineRange.location) {
-            roleStyle = style.body
-        } else if let headingLevel = semanticSnapshot?.headingLevel(at: lineRange.location) ?? parseHeadingLevelForStyling(in: rawLine) {
-            roleStyle = style.headingStyle(level: headingLevel)
-            applyRoleStyle(roleStyle, to: textStorage, range: lineRange)
-        } else if parseCommentLine(rawLine) != nil {
-            roleStyle = style.comment
-            applyRoleStyle(roleStyle, to: textStorage, range: lineRange)
-        } else {
-            roleStyle = style.body
-        }
+        let heading = semanticSnapshot?.headingLevel(at: lineRange.location) ?? parseHeadingLevelForStyling(in: rawLine)
+        let role = markdownFormattingRole(heading: heading, line: rawLine, literal: isSemanticLiteral(at: lineRange.location))
+        let roleStyle = style.renderedRole(role)
+        applyRoleStyle(roleStyle, to: textStorage, range: lineRange)
 
         textStorage.addAttributes(
             [.paragraphStyle: textKit2ParagraphStyle(

@@ -31,7 +31,6 @@ body { background: var(--paper); color: var(--ink); }
   font-size: var(--md-body-size);
   color: var(--md-body-color);
 }
-.cm-editor .md-heading { font-weight: 650; }
 .cm-editor .md-heading span:not(.md-link, .md-underline) { text-decoration: none; }
 .cm-editor .md-h1 { font-family: var(--h1-font, inherit); font-size: var(--h1-size, inherit); color: var(--h1-color, inherit); }
 .cm-editor .md-h2 { font-family: var(--h2-font, inherit); font-size: var(--h2-size, inherit); color: var(--h2-color, inherit); }
