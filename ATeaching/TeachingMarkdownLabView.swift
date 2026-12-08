@@ -215,6 +215,7 @@ struct TeachingMarkdownLabView: View {
                 try TeachingMarkdownLabStorage.writeAssignedIDs(Data(after.utf8), replacing: Data(before.source.utf8), in: plan)
             }
             let registered = try TeachingMarkdownLabDocument(source: after)
+            try TeachingMarkdownLabStorage.syncLessonPlanChecklistTemplate(document: registered, planURL: plan)
             updateStatus = "已入库 \(registered.packages.compactMap(\.id).count - before.packages.compactMap(\.id).count) 题。"
         }, reloadAfterSave: true)
     }
@@ -458,6 +459,30 @@ enum TeachingMarkdownLabStorage {
             }
         }
         return url
+    }
+
+    static func lessonPlanChecklistTemplateURL(for planURL: URL) -> URL {
+        let baseName = planURL.deletingPathExtension().lastPathComponent
+        return planURL.deletingLastPathComponent()
+            .appendingPathComponent("\(baseName)·完成清单模板.csv")
+    }
+
+    static func syncLessonPlanChecklistTemplate(
+        document: TeachingMarkdownLabDocument,
+        planURL: URL
+    ) throws {
+        let templateURL = lessonPlanChecklistTemplateURL(for: planURL)
+        let sourcePath = "教案/\(planURL.lastPathComponent)"
+        let rows = document.checklistRows(sourcePath: sourcePath, completedIDs: [])
+        let existingMeta = (try? ArchiveStorage.readChecklistDocument(fileURL: templateURL))?.1
+        let meta = existingMeta ?? ChecklistDocumentMeta(
+            id: UUID().uuidString,
+            title: "\(planURL.deletingPathExtension().lastPathComponent)·完成清单模板",
+            templateID: planURL.lastPathComponent,
+            createdAt: ISO8601DateFormatter().string(from: Date()),
+            type: "template"
+        )
+        try ArchiveStorage.writeChecklistDocument(fileURL: templateURL, rows: rows, meta: meta)
     }
 
     static func completionChecklistURL(for student: Int) throws -> URL {

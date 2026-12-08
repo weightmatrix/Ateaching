@@ -2027,6 +2027,9 @@ struct MarkdownEditorView: View {
                 try TeachingMarkdownLabStorage.writeAssignedIDs(data, replacing: current, in: fileURL)
                 self.lessonDocument = updated
                 markdownDiskDigest = TeachingCloudFileAccess.digest(data)
+                if !deletesLessonPackageOnHeadingRemoval {
+                    try? TeachingMarkdownLabStorage.syncLessonPlanChecklistTemplate(document: updated, planURL: fileURL)
+                }
                 return
             }
             let data = Data(markdownText.utf8)
