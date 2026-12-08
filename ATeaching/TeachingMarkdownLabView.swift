@@ -2111,8 +2111,14 @@ struct TeachingMarkdownCourseView: View {
     var initialMode: TeachingCoursePageView.CourseMode = .teaching
     var isEmbedded: Bool = false
     var onClose: (() -> Void)? = nil
+    var startsTeachingOnAppear = false
     var onStudentRenamed: ((UUID, String) -> Void)? = nil
 
+    #if os(macOS)
+    @Environment(\.openWindow) private var openWindow
+    #else
+    @State private var showsClassroom = false
+    #endif
     @Environment(\.colorScheme) private var systemColorScheme
     @AppStorage("TeachingMarkdown.courseColorScheme") private var courseColorScheme = NodeMarkdownPreferredScheme.system
     @AppStorage("TeachingMarkdown.courseBackground") private var courseBackgroundData = Data()
@@ -2132,6 +2138,8 @@ struct TeachingMarkdownCourseView: View {
     @State private var updateStatus: String?
     @State private var errorMessage: String?
     @State private var isLoadingLessonPackages = false
+    @State private var isPreparingClass = false
+    @State private var classroomPreparationAttempt = 0
     @State private var isFinishing = false
     @State private var exportedPDF: URL?
     @State private var isShowingStudentSettings = false
@@ -2228,6 +2236,12 @@ struct TeachingMarkdownCourseView: View {
         #endif
     }
 
+    private var pageTitle: String {
+        if notebookURL != nil { return "随堂笔记" }
+        if exportedPDF != nil, startsTeachingOnAppear { return "下课完成" }
+        return isShowingStudentSettings ? "设置学生" : "上课准备"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -2235,11 +2249,11 @@ struct TeachingMarkdownCourseView: View {
                     Button {
                         onClose()
                     } label: {
-                        Label("返回名单", systemImage: "chevron.left")
+                        Label(startsTeachingOnAppear ? "返回学生页" : "返回名单", systemImage: "chevron.left")
                     }
                     .appGlassButtonStyle()
                 }
-                Text("\(student.name) · \(notebookURL == nil ? (isShowingStudentSettings ? "设置学生" : "上课准备") : "随堂笔记")")
+                Text("\(student.name) · \(pageTitle)")
                     .font(.headline)
                 Spacer()
                 if let notebook = notebookURL {
@@ -2286,20 +2300,38 @@ struct TeachingMarkdownCourseView: View {
                     courseBackground: courseBackground
                 )
                 .id(notebook)
+            } else if startsTeachingOnAppear {
+                VStack(spacing: 12) {
+                    if let exportedPDF {
+                        ShareLink(item: exportedPDF) {
+                            Label("分享随堂笔记 PDF", systemImage: "square.and.arrow.up")
+                        }
+                    } else if isPreparingClass || !didApplyInitialMode {
+                        ProgressView("正在准备上课…")
+                    } else {
+                        Button("重新准备上课", systemImage: "arrow.clockwise") {
+                            didApplyInitialMode = false
+                            classroomPreparationAttempt += 1
+                        }
+                        .appGlassButtonStyle(.prominent)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
                         Button {
                             isShowingStudentSettings = false
-                            startClass(createClassInfo: true)
+                            openClassroom()
                         } label: {
                             Label("开始上课", systemImage: "play.fill")
                         }
                         .appGlassButtonStyle(.prominent)
+                        .disabled(isPreparingClass)
 
                         Button {
                             isShowingStudentSettings = false
-                            startClass(createClassInfo: false)
+                            Task { await startClass(createClassInfo: false) }
                         } label: {
                             Label("编辑笔记", systemImage: "square.and.pencil")
                         }
@@ -2419,14 +2451,34 @@ struct TeachingMarkdownCourseView: View {
         }
         .preference(key: MainWindowSubpages.self, value: [student.name])
         .onAppear {
-            if !didApplyInitialMode {
-                didApplyInitialMode = true
-                if initialMode == .initialize {
-                    isShowingStudentSettings = true
-                }
-            }
-            reloadStudentFiles()
+            if !startsTeachingOnAppear { reloadStudentFiles() }
         }
+        .task(id: classroomPreparationAttempt) {
+            guard !didApplyInitialMode else { return }
+            didApplyInitialMode = true
+            if startsTeachingOnAppear {
+                await startClass(createClassInfo: true)
+            } else if initialMode == .initialize {
+                isShowingStudentSettings = true
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .teachingClassSessionDidChange)) { _ in
+            if !startsTeachingOnAppear, notebookURL == nil, TeachingClassSessionCenter.shared.session == nil {
+                reloadStudentFiles()
+            }
+        }
+        #if os(iOS)
+        .fullScreenCover(isPresented: $showsClassroom) {
+            NavigationStack {
+                TeachingMarkdownCourseView(
+                    student: student,
+                    onClose: { showsClassroom = false },
+                    startsTeachingOnAppear: true
+                )
+            }
+            .interactiveDismissDisabled()
+        }
+        #endif
         .onDisappear {
             if let notebookURL, TeachingClassSessionCenter.shared.isActive(for: notebookURL.path) {
                 TeachingClassSessionCenter.shared.end()
@@ -2549,55 +2601,76 @@ struct TeachingMarkdownCourseView: View {
         return (plans, active)
     }
 
-    private func startClass(createClassInfo: Bool) {
-        Task {
-            do {
-                let folder = try TeachingMarkdownLabStorage.realStudentFolder(for: student)
-                let (_, activePlan) = try resolvePlansAndDefault()
-                let result = try await TeachingMarkdownFolderLock.shared.withLock(folderURL: folder) {
-                    try TeachingMarkdownLabStorage.prepareForTeaching(
-                        in: folder,
-                        studentName: student.name,
-                        planURL: activePlan,
-                        createClassInfo: createClassInfo
-                    )
-                }
-                notebookEdit = nil
-                exportedPDF = nil
-                if let initialDoc = try? TeachingMarkdownLabStorage.readDocument(result.notebook) {
-                    sessionPackageBaseline = TeachingMarkdownLabDocument.Update.packageBaseline(for: initialDoc)
-                } else {
-                    sessionPackageBaseline = [:]
-                }
-                notebookURL = result.notebook
-                TeachingClassSessionCenter.shared.start(
-                    kind: createClassInfo ? .teaching : .notes,
-                    notebookPath: result.notebook.path,
+    private func openClassroom() {
+        #if os(macOS)
+        openWindow(id: "teaching-classroom", value: student.id.uuidString)
+        #else
+        showsClassroom = true
+        #endif
+    }
+
+    private func startClass(createClassInfo: Bool) async {
+        guard !isPreparingClass else { return }
+        guard TeachingClassSessionCenter.shared.session == nil else {
+            updateStatus = "已有课堂或笔记打开，请先退出当前会话。"
+            return
+        }
+        isPreparingClass = true
+        updateStatus = nil
+        defer { isPreparingClass = false }
+        do {
+            let folder = try TeachingMarkdownLabStorage.realStudentFolder(for: student)
+            let (_, activePlan) = try resolvePlansAndDefault()
+            let result = try await TeachingMarkdownFolderLock.shared.withLock(folderURL: folder) {
+                try TeachingMarkdownLabStorage.prepareForTeaching(
+                    in: folder,
                     studentName: student.name,
-                    onOpenLessonChecklist: {
-                        Task { await chooseLessonPackages(for: result.notebook) }
-                    },
-                    onUpdate: {
-                        previewUpdate(result.notebook)
-                    },
-                    onOpenReflection: {
-                        openTodayClassInfo()
-                    },
-                    onFinishClass: {
-                        finishClass(result.notebook)
-                    },
-                    onExitSession: {
-                        exitClass(result.notebook)
-                    }
+                    planURL: activePlan,
+                    createClassInfo: createClassInfo
                 )
-                var parts = ["完成清单 \(result.completedCount) 项"]
-                if result.updatedCount > 0 { parts.append("同步 \(result.updatedCount) 题") }
-                if result.removedCount > 0 { parts.append("清理已删母本 \(result.removedCount) 题") }
-                if result.classInfoCreated { parts.append("已建当日上课信息") }
-                updateStatus = (createClassInfo ? "开课就绪：" : "已刷新并打开随堂笔记：") + parts.joined(separator: "，") + "。"
-            } catch {
-                errorMessage = error.localizedDescription
             }
+            try Task.checkCancellation()
+            guard TeachingClassSessionCenter.shared.session == nil else {
+                updateStatus = "已有课堂或笔记打开，请先退出当前会话。"
+                return
+            }
+            notebookEdit = nil
+            exportedPDF = nil
+            if let initialDoc = try? TeachingMarkdownLabStorage.readDocument(result.notebook) {
+                sessionPackageBaseline = TeachingMarkdownLabDocument.Update.packageBaseline(for: initialDoc)
+            } else {
+                sessionPackageBaseline = [:]
+            }
+            notebookURL = result.notebook
+            TeachingClassSessionCenter.shared.start(
+                kind: createClassInfo ? .teaching : .notes,
+                notebookPath: result.notebook.path,
+                studentName: student.name,
+                onOpenLessonChecklist: {
+                    Task { await chooseLessonPackages(for: result.notebook) }
+                },
+                onUpdate: {
+                    previewUpdate(result.notebook)
+                },
+                onOpenReflection: {
+                    openTodayClassInfo()
+                },
+                onFinishClass: {
+                    finishClass(result.notebook)
+                },
+                onExitSession: {
+                    exitClass(result.notebook)
+                }
+            )
+            var parts = ["完成清单 \(result.completedCount) 项"]
+            if result.updatedCount > 0 { parts.append("同步 \(result.updatedCount) 题") }
+            if result.removedCount > 0 { parts.append("清理已删母本 \(result.removedCount) 题") }
+            if result.classInfoCreated { parts.append("已建当日上课信息") }
+            updateStatus = (createClassInfo ? "开课就绪：" : "已刷新并打开随堂笔记：") + parts.joined(separator: "，") + "。"
+        } catch is CancellationError {
+            return
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 
@@ -2863,8 +2936,12 @@ struct TeachingMarkdownCourseView: View {
             lastInsertBackup = nil
             notebookURL = nil
             notebookEdit = nil
-            reloadStudentFiles()
-            updateStatus = "已保存随堂笔记并退出上课。"
+            if startsTeachingOnAppear {
+                onClose?()
+            } else {
+                reloadStudentFiles()
+                updateStatus = "已保存随堂笔记并退出上课。"
+            }
         })
     }
 
@@ -2895,7 +2972,7 @@ struct TeachingMarkdownCourseView: View {
             notebookURL = nil
             isFinishing = false
             notebookEdit = nil
-            reloadStudentFiles()
+            if !startsTeachingOnAppear { reloadStudentFiles() }
             updateStatus = "下课已导出整份 PDF、HTML 及 \(exportResult.splitCount) 份按天切分。"
         })
     }

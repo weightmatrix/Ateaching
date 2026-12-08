@@ -1265,6 +1265,8 @@ private struct TeachingCourseNotesPanel: View {
 #if os(macOS)
 struct TeachingCoursePageWindowHostView: View {
     let studentID: String
+    var startsTeaching = false
+    @Environment(\.dismissWindow) private var dismissWindow
     @State private var student: TeachingStudentItem?
     @State private var initialMode: TeachingCoursePageView.CourseMode = .teaching
     @State private var loadError = ""
@@ -1272,7 +1274,17 @@ struct TeachingCoursePageWindowHostView: View {
     var body: some View {
         Group {
             if let student {
-                TeachingMarkdownCourseView(student: student, initialMode: initialMode)
+                if startsTeaching {
+                    NavigationStack {
+                        TeachingMarkdownCourseView(
+                            student: student,
+                            onClose: { dismissWindow(id: "teaching-classroom", value: studentID) },
+                            startsTeachingOnAppear: true
+                        )
+                    }
+                } else {
+                    TeachingMarkdownCourseView(student: student, initialMode: initialMode)
+                }
             } else if !loadError.isEmpty {
                 ContentUnavailableView("无法打开课程页", systemImage: "exclamationmark.triangle", description: Text(loadError))
             } else {

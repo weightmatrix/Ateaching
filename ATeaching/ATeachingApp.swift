@@ -77,6 +77,18 @@ struct ATeachingApp: App {
             CommandGroup(replacing: .systemServices) { }
         }
 
+        WindowGroup("上课", id: "teaching-classroom", for: String.self) { $studentID in
+            if let studentID {
+                TeachingCoursePageWindowHostView(studentID: studentID, startsTeaching: true)
+                    .environment(\.font, .system(size: 14, weight: .regular))
+                    .modifier(TeachingSkinAppearance())
+            }
+        }
+        .defaultSize(width: 1080, height: 760)
+        .restorationBehavior(.disabled)
+        .defaultLaunchBehavior(.suppressed)
+        .handlesExternalEvents(matching: [])
+
         WindowGroup(id: "teaching-course-page", for: String.self) { $studentID in
             if let studentID {
                 TeachingCoursePageWindowHostView(studentID: studentID)
