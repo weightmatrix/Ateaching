@@ -80,21 +80,81 @@ final class ExcalidrawBoardBridge: NSObject, WKScriptMessageHandler, DrawingBoar
     }
 }
 
+private final class ExcalidrawBundleSchemeHandler: NSObject, WKURLSchemeHandler {
+    private let bundleURL: URL
+
+    init(bundleURL: URL) {
+        self.bundleURL = bundleURL
+    }
+
+    func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
+        guard let url = urlSchemeTask.request.url else {
+            urlSchemeTask.didFailWithError(URLError(.badURL))
+            return
+        }
+        var relativePath = url.path
+        if relativePath.isEmpty || relativePath == "/" {
+            relativePath = "/index.html"
+        }
+        while relativePath.hasPrefix("/") {
+            relativePath.removeFirst()
+        }
+        let fileURL = bundleURL.appendingPathComponent(relativePath)
+        guard let data = try? Data(contentsOf: fileURL) else {
+            urlSchemeTask.didFailWithError(URLError(.fileDoesNotExist))
+            return
+        }
+        let mime = Self.mimeType(for: fileURL.pathExtension.lowercased())
+        let response = HTTPURLResponse(
+            url: url,
+            statusCode: 200,
+            httpVersion: "HTTP/1.1",
+            headerFields: [
+                "Content-Type": mime,
+                "Content-Length": "\(data.count)",
+                "Access-Control-Allow-Origin": "*",
+            ]
+        )!
+        urlSchemeTask.didReceive(response)
+        urlSchemeTask.didReceive(data)
+        urlSchemeTask.didFinish()
+    }
+
+    func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {}
+
+    private static func mimeType(for ext: String) -> String {
+        switch ext {
+        case "html": "text/html; charset=utf-8"
+        case "js", "mjs": "application/javascript; charset=utf-8"
+        case "css": "text/css; charset=utf-8"
+        case "json": "application/json; charset=utf-8"
+        case "woff2": "font/woff2"
+        case "woff": "font/woff"
+        case "ttf": "font/ttf"
+        case "svg": "image/svg+xml"
+        case "png": "image/png"
+        default: "application/octet-stream"
+        }
+    }
+}
+
 struct ExcalidrawWebView: NSViewRepresentable {
     let bridge: ExcalidrawBoardBridge
 
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.userContentController.add(bridge, name: "drawingBoard")
-        config.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
+
+        if let bundleURL = Bundle.main.url(forResource: "ExcalidrawBoard", withExtension: "bundle") {
+            config.setURLSchemeHandler(ExcalidrawBundleSchemeHandler(bundleURL: bundleURL), forURLScheme: "ateaching-board")
+        }
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.setValue(false, forKey: "drawsBackground")
         bridge.webView = webView
 
-        if let bundleURL = Bundle.main.url(forResource: "ExcalidrawBoard", withExtension: "bundle") {
-            let indexURL = bundleURL.appendingPathComponent("index.html")
-            webView.loadFileURL(indexURL, allowingReadAccessTo: bundleURL)
+        if let url = URL(string: "ateaching-board://app/index.html") {
+            webView.load(URLRequest(url: url))
         }
         return webView
     }
