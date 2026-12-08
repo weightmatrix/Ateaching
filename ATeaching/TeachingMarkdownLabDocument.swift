@@ -534,9 +534,25 @@ nonisolated struct TeachingMarkdownLabDocument {
                 let expected = TeachingMarkdownLabDocument.rebasingInlineLinks(
                     in: plan.visiblePackage(original), from: planURL, to: notebookURL
                 )
-                return expected == notebook.visiblePackage(package) ? nil
+                return Self.normalizedPackageText(expected) == Self.normalizedPackageText(notebook.visiblePackage(package)) ? nil
                     : Item(id: index, title: title.isEmpty ? "空标题" : title, isNew: false)
             }
+        }
+
+        private static func normalizedPackageText(_ text: String) -> String {
+            text
+                .replacingOccurrences(of: "\r\n", with: "\n")
+                .replacingOccurrences(of: "\r", with: "\n")
+                .split(separator: "\n", omittingEmptySubsequences: false)
+                .map { line in
+                    var s = String(line)
+                    while let last = s.last, last == " " || last == "\t" {
+                        s.removeLast()
+                    }
+                    return s
+                }
+                .joined(separator: "\n")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
         func applying(
