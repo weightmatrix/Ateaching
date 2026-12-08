@@ -168,7 +168,7 @@ struct TeachingMarkdownLabView: View {
             notebookEdit = nil
             exportedPDF = nil
             updateStatus = nil
-            classroom.notebook = try TeachingMarkdownLabStorage.newNotebook(for: student)
+            classroom.notebook = try TeachingMarkdownLabStorage.notebook(for: student)
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -438,10 +438,16 @@ enum TeachingMarkdownLabStorage {
         return url
     }
 
-    static func newNotebook(for student: Int) throws -> URL {
+    static func notebook(for student: Int) throws -> URL {
         let folder = try directory("随堂笔记/学生\(student)")
-        let url = folder.appendingPathComponent("随堂笔记-\(UUID().uuidString).md")
-        try Data("# 学生\(student) 随堂笔记\n\n".utf8).write(to: url, options: .withoutOverwriting)
+        let url = folder.appendingPathComponent("随堂笔记.md")
+        if !FileManager.default.fileExists(atPath: url.path) {
+            do {
+                try Data("# 学生\(student) 随堂笔记\n\n".utf8).write(to: url, options: .withoutOverwriting)
+            } catch CocoaError.fileWriteFileExists {
+                // Another window has already created the notebook.
+            }
+        }
         return url
     }
 
