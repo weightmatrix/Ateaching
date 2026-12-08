@@ -314,20 +314,20 @@ struct TeachingMarkdownLabView: View {
         }, afterSave: { text in
             var style = MarkdownEditorSettingsCenter.shared.lessonDocumentStyle
             style.showsLessonHeadingBands = true
-            let data = try MarkdownExportRenderer.renderLessonPDF(
-                source: text, style: style, baseURL: notebook.deletingLastPathComponent()
+            let exportResult = try TeachingMarkdownLabStorage.exportLessonOutputs(
+                source: text,
+                notebookURL: notebook,
+                style: style
             )
-            guard data.starts(with: Data("%PDF-".utf8)) else { throw CocoaError(.fileWriteUnknown) }
-            let destination = notebook.deletingPathExtension().appendingPathExtension("pdf")
-            try data.write(to: destination, options: .atomic)
             if let student {
                 try? TeachingMarkdownLabStorage.syncStudentCompletionChecklist(for: student)
             }
-            exportedPDF = destination
+            exportedPDF = exportResult.pdfURL
             lastInsertBackup = nil
             classroom.notebook = nil
             isFinishing = false
             notebookEdit = nil
+            updateStatus = "下课已导出整份 PDF、HTML 及 \(exportResult.splitCount) 份按天切分。"
         })
     }
 
@@ -715,6 +715,77 @@ enum TeachingMarkdownLabStorage {
             type: "tablelist"
         )
         try ArchiveStorage.writeChecklistDocument(fileURL: checklistURL, rows: completionRows, meta: meta)
+    }
+
+    /// Exports full PDF, full HTML, and per-H1 (daily) split PDF & HTML files on class finish.
+    static func exportLessonOutputs(
+        source: String,
+        notebookURL: URL,
+        style: MarkdownDocumentStyle
+    ) throws -> (pdfURL: URL, htmlURL: URL, splitCount: Int) {
+        let baseURL = notebookURL.deletingLastPathComponent()
+        let pdfData = try MarkdownExportRenderer.renderLessonPDF(source: source, style: style, baseURL: baseURL)
+        guard pdfData.starts(with: Data("%PDF-".utf8)) else { throw CocoaError(.fileWriteUnknown) }
+        let pdfURL = notebookURL.deletingPathExtension().appendingPathExtension("pdf")
+        try pdfData.write(to: pdfURL, options: .atomic)
+
+        let html = MarkdownExportRenderer.renderedHTML(source: source, style: style, preferredScheme: .light)
+        let htmlURL = notebookURL.deletingPathExtension().appendingPathExtension("html")
+        try Data(html.utf8).write(to: htmlURL, options: .atomic)
+
+        let sections = splitMarkdownByH1(source)
+        let splitFolder = baseURL.appendingPathComponent("按天导出", isDirectory: true)
+        let fm = FileManager.default
+        if fm.fileExists(atPath: splitFolder.path) {
+            try? fm.removeItem(at: splitFolder)
+        }
+        try fm.createDirectory(at: splitFolder, withIntermediateDirectories: true)
+
+        for (index, section) in sections.enumerated() {
+            let safeTitle = sanitizeExportFilename(section.title)
+            let prefix = String(format: "%02d-%@", index + 1, safeTitle.isEmpty ? "第\(index + 1)部分" : safeTitle)
+            let sectionPDF = try MarkdownExportRenderer.renderLessonPDF(source: section.content, style: style, baseURL: baseURL)
+            if sectionPDF.starts(with: Data("%PDF-".utf8)) {
+                try sectionPDF.write(to: splitFolder.appendingPathComponent("\(prefix).pdf"), options: .atomic)
+            }
+            let sectionHTML = MarkdownExportRenderer.renderedHTML(source: section.content, style: style, preferredScheme: .light)
+            try Data(sectionHTML.utf8).write(to: splitFolder.appendingPathComponent("\(prefix).html"), options: .atomic)
+        }
+
+        return (pdfURL, htmlURL, sections.count)
+    }
+
+    private static func splitMarkdownByH1(_ source: String) -> [(title: String, content: String)] {
+        let lines = source.components(separatedBy: "\n")
+        var sections: [(title: String, lines: [String])] = []
+        var currentTitle: String?
+        var currentLines: [String] = []
+        for line in lines {
+            if line.hasPrefix("# "), !line.hasPrefix("##") {
+                if let title = currentTitle {
+                    sections.append((title, currentLines))
+                } else if !currentLines.joined().trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    sections.append(("导言", currentLines))
+                }
+                currentTitle = String(line.dropFirst(2)).trimmingCharacters(in: .whitespacesAndNewlines)
+                currentLines = [line]
+            } else {
+                currentLines.append(line)
+            }
+        }
+        if let title = currentTitle {
+            sections.append((title, currentLines))
+        } else if !currentLines.isEmpty {
+            sections.append(("随堂笔记", currentLines))
+        }
+        return sections.map { ($0.title, $0.lines.joined(separator: "\n")) }
+    }
+
+    private static func sanitizeExportFilename(_ raw: String) -> String {
+        let invalid = CharacterSet(charactersIn: "/:\\?%*|\"<>")
+        let cleaned = raw.components(separatedBy: invalid).joined(separator: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return String(cleaned.prefix(60))
     }
 
     /// Replicates NodeMarkdown's 5-step class-start preparation:
