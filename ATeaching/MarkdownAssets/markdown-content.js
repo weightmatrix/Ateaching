@@ -319,5 +319,60 @@
         return prefix + number + suffix;
     }
 
-    window.markdownContent = {fragment, mathAt, renderMathText, parse, safeURL, levelPrefixLabel, levelPrefixUsesOrdinal};
+    const chineseDigits = "零一二三四五六七八九"
+    const financialDigits = "零壹贰叁肆伍陆柒捌玖"
+    const greekDigits = "αβγδεζηθικλμνξοπρστυφχψω"
+    const romanDigits = [["M",1000],["CM",900],["D",500],["CD",400],["C",100],["XC",90],["L",50],
+      ["XL",40],["X",10],["IX",9],["V",5],["IV",4],["I",1]]
+
+    function parseChineseOrdinal(text) {
+      const units = {"十":10,"拾":10,"百":100,"佰":100,"千":1000,"仟":1000}
+      let sum = 0, digit = 0
+      for (const char of text) {
+        if (units[char]) {
+          sum += (digit || 1) * units[char]
+          digit = 0
+        } else {
+          digit = Math.max(chineseDigits.indexOf(char), financialDigits.indexOf(char))
+          if (digit < 0) return 0
+        }
+      }
+      return sum + digit
+    }
+
+    function nextOrdinal(value, render) {
+      if (/^\d{1,9}$/.test(value)) return String(Number(value) + 1).padStart(value.length, "0")
+      if (/^[IVXLCDM]+$/i.test(value)) {
+        let rest = value.toUpperCase(), n = 0
+        for (const [letter, weight] of romanDigits) {
+          while (rest.startsWith(letter)) { n += weight; rest = rest.slice(letter.length) }
+        }
+        if (rest || n < 1 || n >= 3999) return null
+        const label = render(["", "roman", ""], n + 1)
+        return value === value.toLowerCase() ? label.toLowerCase() : label
+      }
+      if ([...value.toLowerCase()].every(char => greekDigits.includes(char))) {
+        const n = [...value.toLowerCase()].reduce((sum,char) => sum * greekDigits.length + greekDigits.indexOf(char) + 1, 0)
+        if (!Number.isSafeInteger(n) || n >= 1000000) return null
+        const label = render(["", "greek", ""], n + 1)
+        return value === value.toUpperCase() ? label.toUpperCase() : label
+      }
+      const n = parseChineseOrdinal(value)
+      if (n > 0 && n < 9999) {
+        return render(["", /[壹贰叁肆伍陆柒捌玖拾佰仟]/.test(value) ? "financial" : "chinese", ""], n + 1)
+      }
+      const stems = "甲乙丙丁戊己庚辛壬癸"
+      const stem = stems.indexOf(value)
+      return value.length === 1 && stem >= 0 ? render(["", "heavenlyStems", ""], stem + 2) : null
+    }
+
+    const ordinalPattern = /^([第（(【\[]?)([0-9]+|[IVXLCDM]+|[α-ωΑ-Ω]+|[零一二三四五六七八九十百千壹贰叁肆伍陆柒捌玖拾佰仟]+|[甲乙丙丁戊己庚辛壬癸])([章节篇题条项部分、.．:：)）】\]]*(?:[ \t]+|(?=$))|[章节篇题条项部分、.．:：)）】\]]+)/i
+
+    function nextNumberedPrefix(text) {
+      const match = ordinalPattern.exec(text)
+      const next = match && nextOrdinal(match[2], levelPrefixLabel)
+      return next ? {length: match[0].length, next: match[1] + next + match[3]} : null
+    }
+
+    window.markdownContent = {fragment, mathAt, renderMathText, parse, safeURL, levelPrefixLabel, levelPrefixUsesOrdinal, nextNumberedPrefix};
 })();

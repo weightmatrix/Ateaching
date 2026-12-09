@@ -122,6 +122,8 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
     let onRequestMotherDeleteLine: ((Int) -> Void)?
     let onScroll: (Int) -> Void
     let onFailure: () -> Void
+    @AppStorage(MarkdownShortcutDefaults.plainBody) var plainBodyShortcut = "r"
+    @AppStorage(MarkdownShortcutDefaults.continueNumber) var continueNumberShortcut = "t"
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -139,6 +141,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
         private var parent: ImmersiveMarkdownSurface
         private weak var webView: WKWebView?
         private var indexURL: URL?
+        private var lastShortcuts: [String: String] = [:]
         private var ready = false
         private var didOpen = false
         private var epoch = 0
@@ -241,6 +244,11 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                     "diagramURL": markdownWebAssetURL(fileName: "mermaid.min.js")?.absoluteString ?? ""
                 ])
                 didOpen = true
+            }
+            let shortcuts = ["plain": parent.plainBodyShortcut, "continue": parent.continueNumberShortcut]
+            if lastShortcuts != shortcuts {
+                lastShortcuts = shortcuts
+                send("window.immersive.shortcuts(keys)", ["keys": shortcuts])
             }
             if parent.quickInputSettings != lastQuickInputSettings,
                let data = try? JSONEncoder().encode(parent.quickInputSettings),

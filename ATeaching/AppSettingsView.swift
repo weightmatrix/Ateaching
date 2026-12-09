@@ -31,6 +31,9 @@ struct AppSettingsView: View {
                 NavigationLink { ProjectUsageSettingsView() } label: {
                     Label("项目设置", systemImage: "square.grid.2x2")
                 }
+                NavigationLink { MarkdownShortcutSettingsView() } label: {
+                    Label("MD 快捷键", systemImage: "keyboard")
+                }
             } header: {
                 Text("使用设置")
                     .font(.title2.bold())
@@ -112,6 +115,10 @@ struct AppSettingsView: View {
             Divider()
             macSettingsLink(title: "项目设置", subtitle: "常用栏、投屏与项目显示", systemImage: "square.grid.2x2") {
                 ProjectUsageSettingsView()
+            }
+            Divider()
+            macSettingsLink(title: "MD 快捷键", subtitle: "保存、正文与编号续写", systemImage: "keyboard") {
+                MarkdownShortcutSettingsView()
             }
         }
     }

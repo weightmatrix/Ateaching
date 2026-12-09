@@ -13,10 +13,10 @@ import "./editor.css"
 import {installScrollThumb} from "./scroll-thumb.js"
 import {createLessonInk} from "./lesson-ink.js"
 
-const {fragment, mathAt, renderMathText, levelPrefixLabel, levelPrefixUsesOrdinal} = window.markdownContent
+const {fragment, mathAt, renderMathText, levelPrefixLabel, levelPrefixUsesOrdinal, nextNumberedPrefix} = window.markdownContent
 
 let removeScrollThumb
-import {classroomEnter, hierarchyTab, normalizeClassroomParagraphs, protectClassroomHierarchy} from "./hierarchy.js"
+import {classroomEnter, classroomPlainMarker, continueOrdinal, hierarchyTab, normalizeClassroomParagraphs, protectClassroomHierarchy, usePlainBody} from "./hierarchy.js"
 import {configureQuickInput, quickInput, finishQuickInputComposition} from "./quick-input.js"
 
 const formula = {
@@ -169,6 +169,7 @@ let highlightedLevels = new Set()
 let levelPrefixes = []
 let protectedH3Lines = new Set()
 let classroomHierarchy = false
+let markdownShortcuts = {plain: "r", continue: "t"}
 const nativeSearch = StateField.define({
   create: () => Decoration.none,
   update(value, tr) {
@@ -523,7 +524,7 @@ const preview = ViewPlugin.fromClass(class {
       }
     }
     const laidOut = new Set()
-    const layoutBlock = (from, to, level, visible) => {
+    const layoutBlock = (from, to, level, visible, extraIndent = "") => {
       const first = state.doc.lineAt(from).number
       const last = state.doc.lineAt(Math.max(from, to - 1)).number
       const start = Math.max(first, state.doc.lineAt(visible.from).number)
@@ -533,7 +534,9 @@ const preview = ViewPlugin.fromClass(class {
         if (laidOut.has(position)) continue
         laidOut.add(position)
         const key = "--layout-" + level + "-"
-        const style = "--md-indent:var(" + key + "indent,0px);--md-height:var(" + key + "height,1.62)" +
+        const inset = "var(" + key + "indent,0px)"
+        const style = "--md-indent:" + (extraIndent ? "calc(" + inset + " + " + extraIndent + ")" : inset) +
+          ";--md-height:var(" + key + "height,1.62)" +
           ";--md-band:var(" + key + "band,none);--md-weight:var(" + key + "weight," + (level <= 6 ? "650" : "400") + ")" +
           ";--md-decoration:var(" + key + "decoration,none);--md-level-highlight:var(" + key + "highlight,transparent)" +
           (number === first ? ";--md-before:var(" + key + "before,0px)" : "") +
@@ -550,28 +553,66 @@ const preview = ViewPlugin.fromClass(class {
         }
       }
     }
-    const previousLineIndentLevel = from => {
+    const previousLineLayout = (from, alignContent = false) => {
       const tree = syntaxTree(state)
       let number = state.doc.lineAt(from).number - 1
       while (number >= 1) {
         const line = state.doc.line(number)
-        if (line.text.trim().length > 0) {
-          let cursor = tree.resolveInner(line.from, 1)
+        if (line.text.trim().length > 0 && (!classroomHierarchy || line.text.trim() !== classroomPlainMarker)) {
+          const start = classroomHierarchy ? line.from + line.text.search(/\S/) : line.from
+          const cursor = tree.resolveInner(start, 1)
+          if (classroomHierarchy && alignContent) {
+            let alignedBlock = null
+            for (let cur = cursor; cur; cur = cur.parent) {
+              if (cur.name === "Table" || cur.name === "Paragraph" && isImageOnlyParagraph(cur) ||
+                  cur.name === "HTMLBlock" && /^<img\b/i.test(state.sliceDoc(cur.from, cur.to).trim())) {
+                alignedBlock = cur
+                break
+              }
+            }
+            if (alignedBlock) {
+              number = state.doc.lineAt(alignedBlock.from).number - 1
+              continue
+            }
+          }
           let depth = 0
           let quoted = false
           for (let cur = cursor; cur; cur = cur.parent) {
             const h = headingLevel(cur.name)
-            if (h) return h
+            if (h) return [h]
             if (cur.name === "Blockquote") quoted = true
             if (cur.name === "ListItem") depth++
           }
-          if (quoted) return 12
-          if (depth > 0) return 6 + Math.min(5, depth)
-          return 13
+          if (quoted) return [12, classroomHierarchy && alignContent ? "15px" : ""]
+          if (depth > 0) {
+            const level = 6 + Math.min(5, depth)
+            const marker = /^([ \t]*)(?:[-+*]|\d{1,9}[.)])[ \t]+/.exec(line.text)
+            if (classroomHierarchy && alignContent && marker) {
+              let indent = 0
+              for (const char of marker[1]) indent += char === "\t" ? 4 - indent % 4 : 1
+              let item = cursor
+              while (item && item.name !== "ListItem") item = item.parent
+              const list = item?.parent
+              const head = item?.getChild("ListMark")
+              const template = levelPrefixes[level - 1]
+              const ordinal = template && levelPrefixUsesOrdinal(template) && list && item
+                ? listPrefixOrdinal(state, list, item) : 1
+              const label = template ? levelPrefixLabel(template, ordinal) : head ? listMarker(state, head) : "•"
+              const width = label && !item?.getChild("Task") ? Math.max(3, label.length + 1) * .65 : 0
+              return [level, indent + "ch + " + width + "em"]
+            }
+            return [level]
+          }
+          return [13]
         }
         number--
       }
-      return 13
+      return [13]
+    }
+    const previousLineIndentLevel = from => previousLineLayout(from)[0]
+    const layoutAfterPreviousContent = (from, to, visible) => {
+      const [level, extra] = previousLineLayout(from, true)
+      layoutBlock(from, to, level, visible, extra)
     }
     const isImageOnlyParagraph = paragraph => {
       const raw = state.sliceDoc(paragraph.from, paragraph.to).trim()
@@ -609,17 +650,22 @@ const preview = ViewPlugin.fromClass(class {
             if (parent.name === "Blockquote") quoted = true
           }
           if (!quoted) {
+            if (classroomHierarchy && name === "Paragraph" && isImageOnlyParagraph(node.node)) {
+              layoutAfterPreviousContent(from, to, visible)
+            }
             const level = depth > 0
               ? 6 + Math.min(5, depth)
               : (name === "Paragraph" && isImageOnlyParagraph(node.node) ? previousLineIndentLevel(from) : 13)
             layoutBlock(from, to, level, visible)
           }
         }
-        if (name === "Table") {
-          layoutBlock(from, to, previousLineIndentLevel(from), visible)
+        if (name === "Table" || name === "HTMLBlock" && /^<img\b/i.test(state.sliceDoc(from, to).trim())) {
+          layoutAfterPreviousContent(from, to, visible)
         }
-        if (name === "HTMLBlock" && /^<img\b/i.test(state.sliceDoc(from, to).trim())) {
-          layoutBlock(from, to, previousLineIndentLevel(from), visible)
+        if (classroomHierarchy && name === "HTMLBlock" && state.sliceDoc(from, to).trim() === classroomPlainMarker) {
+          lineClass(from, "md-classroom-plain-marker")
+          concealHierarchy(from, to)
+          return false
         }
         if (name === "Blockquote") layoutBlock(from, to, 12, visible)
         if (name === "Blockquote" || name === "CodeBlock" || name === "FencedCode") {
@@ -629,7 +675,10 @@ const preview = ViewPlugin.fromClass(class {
             const fences = node.node.getChildren("CodeMark")
             return Boolean(info && text && fences.length === 2 && state.sliceDoc(info.from, info.to).trim() === "mermaid")
           })()
-          if (name === "CodeBlock" || name === "FencedCode") {
+          if (classroomHierarchy && name === "FencedCode" &&
+              state.sliceDoc(node.node.getChild("CodeInfo")?.from ?? from, node.node.getChild("CodeInfo")?.to ?? from).trim() === "mermaid") {
+            layoutAfterPreviousContent(from, to, visible)
+          } else if (name === "CodeBlock" || name === "FencedCode") {
             layoutBlock(from, to, previousLineIndentLevel(from), visible)
           }
           const first = state.doc.lineAt(Math.max(from, visible.from))
@@ -663,6 +712,12 @@ const preview = ViewPlugin.fromClass(class {
           while (end < line.to && /[ \t]/.test(state.sliceDoc(end, end + 1))) end++
           const active = editing(from, to)
           const item = node.node.parent
+          const paragraph = item?.getChild("Paragraph")
+          if (classroomHierarchy && paragraph && isImageOnlyParagraph(paragraph)) {
+            layoutAfterPreviousContent(from, line.to, visible)
+            concealHierarchy(/^\s*$/.test(state.sliceDoc(line.from, from)) ? line.from : from, end)
+            return false
+          }
           const task = item?.getChild("Task")
           if (end === line.to && !task && !item?.getChild("Paragraph")) {
             let depth = 0
@@ -1140,6 +1195,15 @@ window.immersive = {
           },
           ...foldKeymap
         ]),
+        EditorView.domEventHandlers({
+          keydown(event, view) {
+            if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.isComposing) return false
+            const key = event.key.toLowerCase()
+            if (key === markdownShortcuts.plain) return usePlainBody(view, classroomHierarchy, row => protectedH3Lines.has(row))
+            if (key === markdownShortcuts.continue) return continueOrdinal(view, nextNumberedPrefix)
+            return false
+          }
+        }),
         nativeSearch, preview, followLink, quickInput, protectImageLinks, stableMouseSelection,
         EditorView.domEventObservers({
           scroll: scheduleScroll,
@@ -1272,6 +1336,7 @@ window.immersive = {
     })
   },
   highlight(from, to) { editor?.dispatch({effects: updateSearch.of([from, to])}) },
+  shortcuts(keys) { markdownShortcuts = keys },
   setProtectedH3Lines(lines) { protectedH3Lines = new Set(Array.isArray(lines) ? lines : []) }
 }
 send({kind: "ready"})

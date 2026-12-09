@@ -1096,6 +1096,11 @@ struct MarkdownEditorView: View {
     private let deletesLessonPackageOnHeadingRemoval: Bool
     private let courseAppearance: Binding<MarkdownCourseAppearance>?
     private let lessonTrailingActions: AnyView?
+    private let onSaveLessonPackages: (() -> Void)?
+    @AppStorage(MarkdownShortcutDefaults.save) private var markdownSaveShortcut = "s"
+    private var usesFloatingLightToolbar: Bool {
+        AppBackgroundSettingsStore.load().designStyle == .floatingLight
+    }
     private var usesLessonControls: Bool { courseAppearance != nil || isLessonLab }
     private var courseColorScheme: NodeMarkdownPreferredScheme? { courseAppearance?.wrappedValue.colorScheme }
     private var courseBackground: MarkdownColorRecord? { courseAppearance?.wrappedValue.background }
@@ -1121,6 +1126,7 @@ struct MarkdownEditorView: View {
     @State private var lastKnownFileModificationDate: Date?
     @State private var showExternalChangeDialog = false
     @State private var pendingSaveAfterExternalChangeChoice = false
+    @State private var pendingLessonPackageUpdate = false
 
     @State private var renderMode: MarkdownRenderMode = .dual
     @State private var lessonInkTool: TeachingAnnotationTool?
@@ -1196,6 +1202,7 @@ struct MarkdownEditorView: View {
         isLessonLab: Bool = false,
         deletesLessonPackageOnHeadingRemoval: Bool = false,
         courseAppearance: Binding<MarkdownCourseAppearance>? = nil,
+        onSaveLessonPackages: (() -> Void)? = nil,
         lessonTrailingActions: AnyView? = nil
     ) {
         self.fileURL = fileURL
@@ -1206,6 +1213,7 @@ struct MarkdownEditorView: View {
         self.deletesLessonPackageOnHeadingRemoval = deletesLessonPackageOnHeadingRemoval
         self.courseAppearance = courseAppearance
         self.lessonTrailingActions = lessonTrailingActions
+        self.onSaveLessonPackages = onSaveLessonPackages
         _textKit2CommitBridge = StateObject(wrappedValue: Self.makeCommitBridge(requestedAt: openRequestedAt))
         let mode = Self.restoredRenderMode(isCourse: courseAppearance != nil)
         _renderMode = State(initialValue: mode)
@@ -1335,11 +1343,14 @@ struct MarkdownEditorView: View {
             .buttonStyle(.plain)
             .menuStyle(.borderlessButton)
             .focusEffectDisabled()
+            .markdownToolbarGroup(.purple, enabled: usesFloatingLightToolbar)
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 12)
 
             if let lessonTrailingActions {
                 lessonTrailingActions
+                    .labelStyle(.iconOnly)
+                    .markdownToolbarGroup(.teal, enabled: usesFloatingLightToolbar)
             }
         }
         .padding(.horizontal, 10)
@@ -1756,18 +1767,22 @@ struct MarkdownEditorView: View {
         .alert("文件已在外部修改", isPresented: $showExternalChangeDialog) {
             Button("重新载入") {
                 pendingSaveAfterExternalChangeChoice = false
+                pendingLessonPackageUpdate = false
                 loadFile()
             }
             Button("保留当前内容并覆盖") {
                 let shouldSave = pendingSaveAfterExternalChangeChoice
+                let shouldUpdate = pendingLessonPackageUpdate
                 pendingSaveAfterExternalChangeChoice = false
+                pendingLessonPackageUpdate = false
                 refreshKnownModificationDate()
                 if shouldSave {
-                    saveFile(allowExternalOverwrite: true)
+                    saveFile(allowExternalOverwrite: true, updateLessonPackages: shouldUpdate)
                 }
             }
             Button("取消", role: .cancel) {
                 pendingSaveAfterExternalChangeChoice = false
+                pendingLessonPackageUpdate = false
             }
         } message: {
             Text("磁盘上的文件比当前编辑器最后保存的版本更新。请选择重新载入，或用当前内容覆盖磁盘文件。")
@@ -1886,6 +1901,7 @@ struct MarkdownEditorView: View {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .focusEffectDisabled()
+        .markdownToolbarGroup(.blue, enabled: usesFloatingLightToolbar)
     }
 
     private var compactDocumentMenu: some View {
@@ -2331,13 +2347,13 @@ struct MarkdownEditorView: View {
 
     private var saveButton: some View {
         Button {
-            saveFile()
+            saveFile(updateLessonPackages: renderMode == .immersive && usesLessonControls)
         } label: {
             Image(systemName: saveIconName)
         }
         .accessibilityLabel("保存")
         .help("保存")
-        .keyboardShortcut("s", modifiers: .command)
+        .keyboardShortcut(KeyEquivalent(markdownSaveShortcut.first ?? "s"), modifiers: .command)
     }
 
     private var saveIconName: String {
@@ -2396,11 +2412,18 @@ struct MarkdownEditorView: View {
         }
     }
 
-    private func saveFile(allowExternalOverwrite: Bool = false) {
+    private func saveFile(allowExternalOverwrite: Bool = false, updateLessonPackages: Bool = false) {
         textKit2CommitBridge.commitPendingText()
         pendingAutoSaveWorkItem?.cancel()
         pendingAutoSaveWorkItem = nil
         performSave(allowExternalOverwrite: allowExternalOverwrite, promptOnExternalChange: true)
+        if updateLessonPackages {
+            if showExternalChangeDialog {
+                pendingLessonPackageUpdate = true
+            } else if saveState == .clean {
+                onSaveLessonPackages?()
+            }
+        }
     }
 
     private func saveSilently() {
@@ -2724,6 +2747,25 @@ struct MarkdownEditorView: View {
             }
         } catch {
             saveState = .failed
+        }
+    }
+}
+
+extension View {
+    @ViewBuilder
+    fileprivate func markdownToolbarGroup(_ tint: Color, enabled: Bool) -> some View {
+        if enabled {
+            self
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .floatingLightGlass(in: Capsule())
+                .background(tint.opacity(0.06), in: Capsule())
+                .overlay {
+                    Capsule().strokeBorder(tint.opacity(0.24), lineWidth: 1)
+                        .allowsHitTesting(false)
+                }
+        } else {
+            self
         }
     }
 }
@@ -4766,6 +4808,28 @@ private extension NSRange {
 // MARK: - iOS富文本编辑器 - v1 - 按文档样式渲染Markdown行级字体颜色字号
 private final class MarkdownImagePasteTextView: UITextView {
     var teachingImagePolicy: TeachingMarkdownImagePolicy?
+
+    override var keyCommands: [UIKeyCommand]? {
+        (super.keyCommands ?? []) + [
+            UIKeyCommand(input: MarkdownNativeShortcuts.key(.plainBody), modifierFlags: .command,
+                         action: #selector(enterPlainBody)),
+            UIKeyCommand(input: MarkdownNativeShortcuts.key(.continueNumber), modifierFlags: .command,
+                         action: #selector(continueNumber))
+        ]
+    }
+
+    @objc private func enterPlainBody() { applyShortcut(.plainBody) }
+    @objc private func continueNumber() { applyShortcut(.continueNumber) }
+
+    private func applyShortcut(_ command: MarkdownNativeShortcuts.Command) {
+        guard isEditable, markedTextRange == nil,
+              let edit = MarkdownNativeShortcuts.change(command, source: text, selection: selectedRange),
+              let start = position(from: beginningOfDocument, offset: edit.range.location),
+              let end = position(from: start, offset: edit.range.length),
+              let range = textRange(from: start, to: end) else { return }
+        replace(range, withText: edit.text)
+        selectedRange = NSRange(location: edit.range.location + edit.text.utf16.count, length: 0)
+    }
 
     override func paste(_ sender: Any?) {
         guard let policy = teachingImagePolicy, UIPasteboard.general.hasImages else {
@@ -7164,6 +7228,7 @@ final class MarkdownTextKit2PlainTextView: NSTextView {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if MarkdownNativeShortcuts.handle(event, in: self) { return true }
         if handleMarkdownImagePasteShortcut(event) { return true }
         return super.performKeyEquivalent(with: event)
     }

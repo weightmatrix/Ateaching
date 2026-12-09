@@ -283,6 +283,10 @@ struct MiaoYanNativeMarkdownEditor: NSViewRepresentable {
 
 /// Native key dispatch from the MiaoYan editor, with the host's no-disk list rule.
 final class MiaoYanNativeEditTextView: NSTextView {
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        MarkdownNativeShortcuts.handle(event, in: self) || super.performKeyEquivalent(with: event)
+    }
+
     var interactionTrace: MarkdownInteractionTrace?
 
     override func draw(_ dirtyRect: NSRect) {

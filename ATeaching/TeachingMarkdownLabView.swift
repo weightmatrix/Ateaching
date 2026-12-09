@@ -289,7 +289,21 @@ struct TeachingMarkdownLabView: View {
                     isEmbedded: true,
                     sourceEdit: notebookEdit,
                     isLessonLab: true,
-                    deletesLessonPackageOnHeadingRemoval: true
+                    deletesLessonPackageOnHeadingRemoval: true,
+                    onSaveLessonPackages: {
+                        do {
+                            let result = try TeachingMarkdownLabStorage.updateDirtyLinkedPackages(
+                                in: notebook, plans: TeachingMarkdownLabStorage.lessonPlans(),
+                                baseline: sessionPackageBaseline
+                            ) { plan in
+                                try TeachingMarkdownLabStorage.syncStudentCompletionChecklist(for: student, planURL: plan)
+                            }
+                            sessionPackageBaseline = result.baseline
+                            if result.count > 0 { updateStatus = "已保存并回写 \(result.count) 题。" }
+                        } catch {
+                            errorMessage = error.localizedDescription
+                        }
+                    }
                 )
                 .id(notebook)
             } else {
@@ -1426,6 +1440,46 @@ enum TeachingMarkdownLabStorage {
         return chapterURL.deletingPathExtension().lastPathComponent
     }
 
+    static func updateDirtyLinkedPackages(
+        in notebook: URL,
+        plans: [URL],
+        baseline: [UUID: String],
+        syncChecklist: (URL) throws -> Void
+    ) throws -> (count: Int, baseline: [UUID: String]) {
+        let document = try readDocument(notebook)
+        let snapshot = TeachingMarkdownLabDocument.Update.packageBaseline(for: document)
+        let dirtyLinks = document.packages.compactMap { package -> TeachingMarkdownLabDocument.Source? in
+            guard let link = package.source, snapshot[link.id] != baseline[link.id] else { return nil }
+            return link
+        }
+        let grouped = Dictionary(grouping: dirtyLinks, by: \.path)
+        try grouped.forEach { path, links in
+            let exact = plans.filter { sourcePath(for: $0) == path }
+            let matches = exact.isEmpty ? plans.filter { "教案/\($0.lastPathComponent)" == path } : exact
+            guard matches.count == 1 else { throw TeachingMarkdownLabDocument.DocumentError.missingPackage(links[0].id) }
+        }
+        var synchronized = baseline
+        var count = 0
+        for (path, links) in grouped.sorted(by: { $0.key < $1.key }) {
+            guard let plan = plans.first(where: { sourcePath(for: $0) == path }) ??
+                    plans.first(where: { "教案/\($0.lastPathComponent)" == path }) else { continue }
+            let notebookDocument = try readDocument(notebook)
+            let update = try TeachingMarkdownLabDocument.Update(
+                notebook: notebookDocument, plan: readDocument(plan), notebookURL: notebook,
+                planURL: plan, baselineByID: baseline, linkedSourcePath: path
+            )
+            let result = try update.applying(newItems: [])
+            if result.updated > 0 {
+                try commitUpdate(update, notebook: result.notebook, plan: result.plan)
+                count += result.updated
+            }
+            // Rebuild even after a prior attempt wrote the plan and failed refreshing its checklist.
+            try syncChecklist(plan)
+            for link in links { synchronized[link.id] = snapshot[link.id] }
+        }
+        return (count, synchronized)
+    }
+
     static func sourcePath(for chapterURL: URL) -> String {
         if let folder = lessonPlanFolder(for: chapterURL) {
             let stem = chapterURL.deletingPathExtension().lastPathComponent
@@ -2354,25 +2408,30 @@ struct TeachingMarkdownCourseView: View {
                     isLessonLab: true,
                     deletesLessonPackageOnHeadingRemoval: true,
                     courseAppearance: courseAppearance,
+                    onSaveLessonPackages: { saveDirtyLessonPackages(notebook) },
                     lessonTrailingActions: AnyView(
                         HStack(spacing: 6) {
                             Button("随堂", systemImage: "list.bullet.rectangle") {
                                 Task { await chooseLessonPackages(for: notebook) }
                             }
+                            .help("随堂")
                             .disabled(isLoadingLessonPackages)
-                            Button("更新", systemImage: "arrow.clockwise") { previewUpdate(notebook) }
-                            Button("上课信息", systemImage: "doc.text") { openTodayClassInfo() }
+                            Button("更新", systemImage: "arrow.clockwise") { previewUpdate(notebook) }.help("更新")
+                            Button("上课信息", systemImage: "doc.text") { openTodayClassInfo() }.help("上课信息")
                             if lastInsertBackup?.notebook == notebook {
-                                Button("撤销插入", systemImage: "arrow.uturn.backward") { undoLastInsertion() }
+                                Button("撤销插入", systemImage: "arrow.uturn.backward") { undoLastInsertion() }.help("撤销插入")
                             }
                             Button("退出", systemImage: "rectangle.portrait.and.arrow.right") {
                                 exitClass(notebook)
                             }
+                            .help("退出")
                             Button(isFinishing ? "正在导出…" : "下课", systemImage: "stop.fill") {
                                 finishClass(notebook)
                             }
+                            .help("下课")
                             .disabled(isFinishing)
                         }
+                        .labelStyle(.iconOnly)
                         .buttonStyle(.borderless)
                         .focusEffectDisabled()
                         .disabled(isFinishing)
@@ -2941,6 +3000,24 @@ struct TeachingMarkdownCourseView: View {
             }
             updateStatus = "已撤销上次插入并同步完成清单。"
         })
+    }
+
+    private func saveDirtyLessonPackages(_ notebook: URL) {
+        do {
+            let (plans, _) = try resolvePlansAndDefault()
+            let folder = try TeachingMarkdownLabStorage.realStudentFolder(for: student)
+            let result = try TeachingMarkdownLabStorage.updateDirtyLinkedPackages(
+                in: notebook, plans: plans, baseline: sessionPackageBaseline
+            ) { plan in
+                try TeachingMarkdownLabStorage.syncStudentCompletionChecklist(
+                    in: folder, studentName: student.name, planURL: plan
+                )
+            }
+            sessionPackageBaseline = result.baseline
+            if result.count > 0 { updateStatus = "已保存并回写 \(result.count) 题。" }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 
     private func previewUpdate(_ notebook: URL) {

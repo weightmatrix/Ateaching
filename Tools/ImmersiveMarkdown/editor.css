@@ -168,3 +168,5 @@ body { background: var(--paper); color: var(--ink); }
 .md-lesson-ink.md-ink-active { pointer-events: auto; touch-action: none; cursor: crosshair; }
 .md-lesson-ink.md-ink-eraser { cursor: cell; }
 .md-lesson-ink.md-ink-whiteboard { background: var(--paper); }
+
+.cm-editor .md-classroom-plain-marker { font-size: 0; line-height: 0; padding-block: 0; }

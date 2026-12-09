@@ -641,13 +641,14 @@ nonisolated struct TeachingMarkdownLabDocument {
             plan: TeachingMarkdownLabDocument,
             notebookURL: URL,
             planURL: URL,
-            baselineByID: [UUID: String]? = nil
+            baselineByID: [UUID: String]? = nil,
+            linkedSourcePath: String? = nil
         ) throws {
             self.notebook = notebook
             self.plan = plan
             self.notebookURL = notebookURL
             self.planURL = planURL
-            let path = "教案/\(planURL.lastPathComponent)"
+            let path = linkedSourcePath ?? "教案/\(planURL.lastPathComponent)"
             sourcePath = path
             let originals = TeachingMarkdownLabDocument.indexedPackages(plan.packages)
             items = try notebook.packages.enumerated().compactMap { index, package in

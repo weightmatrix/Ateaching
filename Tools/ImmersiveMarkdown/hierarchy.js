@@ -147,6 +147,16 @@ function classroomMarker(state, line) {
   return classroomLiteral(state, line.from + marker[1].length) ? null : marker[0]
 }
 
+export const classroomPlainMarker = "<!-- ateaching:plain -->"
+
+function isExplicitPlain(state, position) {
+  for (let number = state.doc.lineAt(position).number - 1; number > 0; number--) {
+    const text = state.doc.line(number).text.trim()
+    if (text) return text === classroomPlainMarker
+  }
+  return false
+}
+
 function classroomNormalization(state, ranges) {
   if (!ranges.length) return []
   const end = ranges.at(-1).to
@@ -157,6 +167,8 @@ function classroomNormalization(state, ranges) {
     enter(node) {
       if (node.node.parent?.name !== "Document") return
       if (node.name === "Paragraph") {
+        if (isExplicitPlain(state, node.from) ||
+            /^(?:!\[[^\]]*\]\([^)]*\)(?:\{width=\d+\})?|<img\b[^<>]*>)$/i.test(state.sliceDoc(node.from, node.to).trim())) return false
         changes.set(node.from, {from: node.from, insert: "- "})
         return false
       }
@@ -275,5 +287,60 @@ export function classroomEnter(view) {
     selection: EditorSelection.cursor(start + insert.length),
     userEvent: "input.classroom.enter", scrollIntoView: true
   })
+  return true
+}
+
+
+export function usePlainBody(view, classroom, isProtected) {
+  if (view.composing || view.state.readOnly) return false
+  const {state} = view
+  const line = state.doc.lineAt(state.selection.main.head)
+  if (classroomLiteral(state, line.from) || isProtected?.(line.number)) return true
+  const prefix = classroomMarker(state, line) ?? ""
+  if (classroom && isExplicitPlain(state, line.from)) return true
+  if (!classroom && !prefix) return true
+  const marker = classroom ? classroomPlainMarker + "\n\n" : ""
+  const change = {from: line.from, to: line.from + prefix.length, insert: marker}
+  const position = line.from + marker.length + Math.max(0, state.selection.main.head - line.from - prefix.length)
+  view.dispatch({changes: change, selection: {anchor: position}, userEvent: "input.hierarchy"})
+  return true
+}
+
+export function continueOrdinal(view, nextNumberedPrefix) {
+  if (view.composing || view.state.readOnly) return false
+  const {state} = view
+  const line = state.doc.lineAt(state.selection.main.head)
+  if (classroomLiteral(state, line.from)) return true
+  function entry(row) {
+    const prefix = classroomMarker(state, row) ?? ""
+    const trimmed = prefix.trim()
+    const level = trimmed.startsWith("#") ? trimmed.length : trimmed ? "list:" + prefix.search(/\S/) : "body"
+    return {prefix, level, content: row.text.slice(prefix.length)}
+  }
+  const current = entry(line)
+  for (let n = line.number - 1; n > 0; n--) {
+    const prior = state.doc.line(n)
+    if (!prior.text.trim() || prior.text.trim() === classroomPlainMarker || classroomLiteral(state, prior.from)) continue
+    const previous = entry(prior)
+    if (previous.level !== current.level) continue
+    const next = nextNumberedPrefix(previous.content.trimStart())
+    const listNumber = /^(\s*)(\d{1,9})([.)])([ \t]*)$/.exec(previous.prefix)
+    if (!next && listNumber && current.prefix && !current.prefix.trimStart().startsWith("#")) {
+      const number = Number(listNumber[2]) + 1
+      if (number <= 999999999) {
+        const insert = listNumber[1] + number + listNumber[3] + " "
+        view.dispatch({changes:{from:line.from,to:line.from+current.prefix.length,insert},
+          selection:{anchor:line.from+insert.length},userEvent:"input.hierarchy"})
+      }
+      return true
+    }
+    if (!next) return true
+    const insert = next.next
+    const start = line.from + current.prefix.length
+    const old = nextNumberedPrefix(current.content)?.length ?? 0
+    view.dispatch({changes:{from:start,to:start+old,insert},
+      selection:{anchor:start+insert.length},userEvent:"input.hierarchy"})
+    return true
+  }
   return true
 }
