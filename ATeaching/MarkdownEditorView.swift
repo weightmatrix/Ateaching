@@ -1096,8 +1096,11 @@ struct MarkdownEditorView: View {
     private let deletesLessonPackageOnHeadingRemoval: Bool
     private let courseAppearance: Binding<MarkdownCourseAppearance>?
     private let lessonTrailingActions: ((Bool) -> AnyView)?
-    private let lessonUpdateBaseline: [UUID: String]
-    @State private var updateDocument: TeachingMarkdownLabDocument?
+    private let lessonUpdateContext: TeachingMarkdownLabStorage.ClassroomUpdateContext?
+    private let lessonUpdateRefresh: Int
+    @State private var lessonPlanChangeCount = 0
+    @State private var hasPendingLessonUpdate = false
+    @Environment(\.scenePhase) private var editorScenePhase
     private let onSaveLessonPackages: (() -> Void)?
     @AppStorage(MarkdownShortcutDefaults.save) private var markdownSaveShortcut = "s"
     private var usesFloatingLightToolbar: Bool {
@@ -1205,7 +1208,8 @@ struct MarkdownEditorView: View {
         deletesLessonPackageOnHeadingRemoval: Bool = false,
         courseAppearance: Binding<MarkdownCourseAppearance>? = nil,
         onSaveLessonPackages: (() -> Void)? = nil,
-        lessonUpdateBaseline: [UUID: String] = [:],
+        lessonUpdateContext: TeachingMarkdownLabStorage.ClassroomUpdateContext? = nil,
+        lessonUpdateRefresh: Int = 0,
         lessonTrailingActions: ((Bool) -> AnyView)? = nil
     ) {
         self.fileURL = fileURL
@@ -1216,7 +1220,8 @@ struct MarkdownEditorView: View {
         self.deletesLessonPackageOnHeadingRemoval = deletesLessonPackageOnHeadingRemoval
         self.courseAppearance = courseAppearance
         self.lessonTrailingActions = lessonTrailingActions
-        self.lessonUpdateBaseline = lessonUpdateBaseline
+        self.lessonUpdateContext = lessonUpdateContext
+        self.lessonUpdateRefresh = lessonUpdateRefresh
         self.onSaveLessonPackages = onSaveLessonPackages
         _textKit2CommitBridge = StateObject(wrappedValue: Self.makeCommitBridge(requestedAt: openRequestedAt))
         let mode = Self.restoredRenderMode(isCourse: courseAppearance != nil)
@@ -1264,9 +1269,20 @@ struct MarkdownEditorView: View {
 
     private var floatingClassroomToolbar: Bool { courseAppearance != nil && usesFloatingLightToolbar }
 
-    private var hasPendingLessonUpdate: Bool {
-        guard let document = updateDocument ?? lessonDocument else { return false }
-        return TeachingMarkdownLabDocument.Update.hasPendingPackages(in: document, baseline: lessonUpdateBaseline)
+    private struct LessonUpdateCheck: Equatable {
+        let source: MarkdownEditorSource
+        let storedSource: String?
+        let context: TeachingMarkdownLabStorage.ClassroomUpdateContext?
+        let explicitRefresh: Int
+        let planChangeCount: Int
+    }
+
+    private var lessonUpdateCheck: LessonUpdateCheck? {
+        guard lessonUpdateContext != nil else { return nil }
+        return LessonUpdateCheck(
+            source: markdownSource, storedSource: lessonDocument?.source, context: lessonUpdateContext,
+            explicitRefresh: lessonUpdateRefresh, planChangeCount: lessonPlanChangeCount
+        )
     }
 
     private var lessonInkToolbar: some View {
@@ -1583,14 +1599,21 @@ struct MarkdownEditorView: View {
         .preferredColorScheme(effectiveColorScheme)
         .environment(\.teachingMarkdownImagePolicy, imageInsertionPolicy)
         .task { loadFile() }
-        .task(id: markdownText) {
-            guard courseAppearance != nil else { return }
+        .task(id: lessonUpdateCheck) {
+            guard let context = lessonUpdateContext else { return }
             do {
                 try await Task.sleep(for: .milliseconds(180))
-                updateDocument = try lessonDocument?.storingEditorText(markdownText)
+                guard let draft = try lessonDocument?.storingEditorText(markdownText) else {
+                    hasPendingLessonUpdate = false
+                    return
+                }
+                hasPendingLessonUpdate = try context.prepare(notebook: draft, at: fileURL) != nil
             } catch {
-                if !Task.isCancelled { updateDocument = nil }
+                if !Task.isCancelled { hasPendingLessonUpdate = false }
             }
+        }
+        .onChange(of: editorScenePhase) { _, phase in
+            if phase == .active && lessonUpdateContext != nil { lessonPlanChangeCount += 1 }
         }
         .task { fontCatalog.prewarmIfNeeded() }
         .onChange(of: sourceEdit?.id) { _, _ in
@@ -1779,8 +1802,13 @@ struct MarkdownEditorView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .teachingCloudFileChanged)) { notification in
-            guard let path = notification.userInfo?["filePath"] as? String,
-                  path == fileURL.standardizedFileURL.path else { return }
+            guard let path = notification.userInfo?["filePath"] as? String else { return }
+            if let context = lessonUpdateContext,
+               context.plans.contains(where: { $0.standardizedFileURL.path == path }) ||
+                context.defaultPlan.standardizedFileURL.path == path {
+                lessonPlanChangeCount += 1
+            }
+            guard path == fileURL.standardizedFileURL.path else { return }
             if hasUnsavedChanges { cloudFileError = "iCloud 文件已变化，保留当前编辑；保存前将核对版本。" }
             else { loadFile() }
         }

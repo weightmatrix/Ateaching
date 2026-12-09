@@ -1280,6 +1280,23 @@ enum TeachingMarkdownLabStorage {
         return issuesBefore.count
     }
 
+    struct ClassroomUpdateContext: Equatable {
+        let plans: [URL]
+        let defaultPlan: URL
+        let baseline: [UUID: String]
+
+        func prepare(notebook: TeachingMarkdownLabDocument, at url: URL) throws -> TeachingMarkdownLabDocument.Update? {
+            var chapters = plans.map { ($0, TeachingMarkdownLabStorage.sourcePath(for: $0)) }
+            if !plans.contains(defaultPlan) {
+                chapters.append((defaultPlan, TeachingMarkdownLabStorage.sourcePath(for: defaultPlan)))
+            }
+            return try TeachingMarkdownLabDocument.Update.prepareClassroomUpdate(
+                notebook: notebook, notebookURL: url, chapters: chapters, defaultPlan: defaultPlan,
+                baseline: baseline, readPlan: TeachingMarkdownLabStorage.readDocument
+            )
+        }
+    }
+
     static func readDocument(_ url: URL) throws -> TeachingMarkdownLabDocument {
         try TeachingMarkdownLabDocument(source: String(contentsOf: url, encoding: .utf8))
     }
@@ -2404,6 +2421,7 @@ struct TeachingMarkdownCourseView: View {
     @State private var studentInfoCSVURL: URL?
     @State private var reflectionShowStudentInfo = false
     @State private var lastInsertBackup: (notebook: URL, previousSource: String)?
+    @State private var lessonUpdateRefresh = 0
     @State private var sessionPackageBaseline: [UUID: String] = [:]
     @State private var updateStatus: String?
     @State private var errorMessage: String?
@@ -2511,7 +2529,12 @@ struct TeachingMarkdownCourseView: View {
                     deletesLessonPackageOnHeadingRemoval: true,
                     courseAppearance: courseAppearance,
                     onSaveLessonPackages: { saveDirtyLessonPackages(notebook) },
-                    lessonUpdateBaseline: sessionPackageBaseline,
+                    lessonUpdateContext: currentPlanURL.map {
+                        TeachingMarkdownLabStorage.ClassroomUpdateContext(
+                            plans: availablePlans, defaultPlan: $0, baseline: sessionPackageBaseline
+                        )
+                    },
+                    lessonUpdateRefresh: lessonUpdateRefresh,
                     lessonTrailingActions: { hasPendingUpdate in
                         let floating = AppBackgroundSettingsStore.load().designStyle == .floatingLight
                         return AnyView(HStack(spacing: 6) {
@@ -3132,31 +3155,14 @@ struct TeachingMarkdownCourseView: View {
     private func previewUpdate(_ notebook: URL) {
         notebookEdit = MarkdownEditorView.SourceEdit(apply: { $0 }, onError: { errorMessage = $0.localizedDescription }, afterSave: { _ in
             let (plans, defaultPlan) = try resolvePlansAndDefault()
-            let notebookDoc = try TeachingMarkdownLabStorage.readDocument(notebook)
-            let snapshot = TeachingMarkdownLabDocument.Update.packageBaseline(for: notebookDoc)
-            let dirtyLink = notebookDoc.packages.compactMap(\.source).first {
-                snapshot[$0.id] != sessionPackageBaseline[$0.id]
-            }
-            var activePlan = defaultPlan
-            if let dirtySourcePath = dirtyLink?.path {
-                if let matched = plans.first(where: {
-                    TeachingMarkdownLabStorage.sourcePath(for: $0) == dirtySourcePath
-                        || "教案/\($0.lastPathComponent)" == dirtySourcePath
-                }) {
-                    activePlan = matched
-                }
-            }
-            let update = try TeachingMarkdownLabDocument.Update(
-                notebook: notebookDoc,
-                plan: TeachingMarkdownLabStorage.readDocument(activePlan),
-                notebookURL: notebook,
-                planURL: activePlan,
-                baselineByID: sessionPackageBaseline,
-                linkedSourcePath: dirtyLink.flatMap { link in
-                    link.path == TeachingMarkdownLabStorage.sourcePath(for: activePlan) ||
-                    link.path == "教案/\(activePlan.lastPathComponent)" ? link.path : nil
-                } ?? TeachingMarkdownLabStorage.sourcePath(for: activePlan)
+            let context = TeachingMarkdownLabStorage.ClassroomUpdateContext(
+                plans: plans, defaultPlan: defaultPlan, baseline: sessionPackageBaseline
             )
+            let notebookDoc = try TeachingMarkdownLabStorage.readDocument(notebook)
+            guard let update = try context.prepare(notebook: notebookDoc, at: notebook) else {
+                lessonUpdateRefresh += 1
+                return
+            }
             pendingUpdate = CourseUpdatePresentation(update: update, availablePlans: plans)
         })
     }

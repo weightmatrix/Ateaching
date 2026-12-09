@@ -678,6 +678,38 @@ nonisolated struct TeachingMarkdownLabDocument {
             }
         }
 
+        static func prepareClassroomUpdate(
+            notebook: TeachingMarkdownLabDocument, notebookURL: URL,
+            chapters: [(url: URL, sourcePath: String)], defaultPlan: URL,
+            baseline: [UUID: String], readPlan: (URL) throws -> TeachingMarkdownLabDocument
+        ) throws -> Self? {
+            guard hasPendingPackages(in: notebook, baseline: baseline) else { return nil }
+            let current = packageBaseline(for: notebook)
+            let dirtyPaths = notebook.packages.compactMap { package -> String? in
+                guard let link = package.source, current[link.id] != baseline[link.id] else { return nil }
+                return link.path
+            }
+            var checked = Set<String>()
+            for path in dirtyPaths where !checked.contains(path) {
+                let exact = chapters.filter { $0.sourcePath == path }
+                let matches = exact.isEmpty ? chapters.filter { "教案/\($0.url.lastPathComponent)" == path } : exact
+                guard matches.count == 1, let chapter = matches.first else { continue }
+                checked.insert(path)
+                let update = try Self(
+                    notebook: notebook, plan: readPlan(chapter.url), notebookURL: notebookURL,
+                    planURL: chapter.url, baselineByID: baseline, linkedSourcePath: path
+                )
+                if !update.items.isEmpty { return update }
+            }
+            let path = chapters.first { $0.url == defaultPlan }?.sourcePath ?? "教案/\(defaultPlan.lastPathComponent)"
+            guard !checked.contains(path) else { return nil }
+            let update = try Self(
+                notebook: notebook, plan: readPlan(defaultPlan), notebookURL: notebookURL,
+                planURL: defaultPlan, baselineByID: baseline, linkedSourcePath: path
+            )
+            return update.items.isEmpty ? nil : update
+        }
+
         func baselineAfterApplying(
             to updated: TeachingMarkdownLabDocument, selected: Set<Int>, preserving baseline: [UUID: String]
         ) -> [UUID: String] {
