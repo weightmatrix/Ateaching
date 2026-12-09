@@ -781,6 +781,37 @@ enum MarkdownShortcutEntryMode: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+struct MarkdownLessonStylePresets: Codable, Hashable {
+    struct Preset: Codable, Hashable {
+        var style: MarkdownDocumentStyleRecord
+        var appearance: MarkdownCourseAppearance
+    }
+
+    private(set) var presets: [Preset]
+    private(set) var selected: Int
+
+    init(first: Preset) {
+        presets = [first]
+        selected = 0
+    }
+
+    var active: Preset {
+        get { presets[selected] }
+        set { presets[selected] = newValue }
+    }
+
+    var hasValidSelection: Bool { presets.indices.contains(selected) }
+
+    mutating func select(_ index: Int) {
+        if presets.indices.contains(index) { selected = index }
+    }
+
+    mutating func duplicateActive() {
+        presets.append(active)
+        selected = presets.count - 1
+    }
+}
+
 // MARK: - Markdown设置存储 - v1 - 管理文档样式与快捷输入配置文件读写
 enum MarkdownSettingsStore {
     private static let markdownStyleFilePrefix = "setting-Markdown文档设置"
@@ -799,8 +830,31 @@ enum MarkdownSettingsStore {
         loadDocumentStyle(prefix: lessonMarkdownStyleFilePrefix)
     }
 
-    static func saveLessonDocumentStyle(_ style: MarkdownDocumentStyle) {
-        saveDocumentStyle(style, prefix: lessonMarkdownStyleFilePrefix)
+    private static let lessonPresetsKey = "TeachingMarkdown.lessonStylePresets"
+    private static let lessonPresetsFilePrefix = "setting-上课Markdown文档套装"
+
+    static func loadLessonPresets() -> MarkdownLessonStylePresets? {
+        let local = UserDefaults.standard.data(forKey: lessonPresetsKey)
+        let cloud = (try? markdownDocumentStyleURL(prefix: lessonPresetsFilePrefix))
+            .flatMap { try? Data(contentsOf: $0) }
+        for case let data? in [local, cloud] {
+            if let book = try? JSONDecoder().decode(MarkdownLessonStylePresets.self, from: data),
+               book.hasValidSelection {
+                return book
+            }
+        }
+        return nil
+    }
+
+    static func saveLessonPresets(_ book: MarkdownLessonStylePresets) {
+        guard let data = try? JSONEncoder().encode(book) else { return }
+        do {
+            let url = try markdownDocumentStyleURL(prefix: lessonPresetsFilePrefix)
+            try data.write(to: url, options: .atomic)
+            UserDefaults.standard.removeObject(forKey: lessonPresetsKey)
+        } catch {
+            UserDefaults.standard.set(data, forKey: lessonPresetsKey)
+        }
     }
 
     private static func loadDocumentStyle(prefix: String) -> MarkdownDocumentStyle? {
@@ -864,7 +918,8 @@ final class MarkdownEditorSettingsCenter: ObservableObject {
     static let shared = MarkdownEditorSettingsCenter()
 
     @Published private(set) var documentStyle: MarkdownDocumentStyle
-    @Published private(set) var lessonDocumentStyle: MarkdownDocumentStyle
+    @Published private(set) var lessonPresets: MarkdownLessonStylePresets
+    var lessonDocumentStyle: MarkdownDocumentStyle { lessonPresets.active.style.style }
     @Published private(set) var quickInputSettings: MarkdownQuickInputSettings
 
     private var didBootstrap = false
@@ -872,7 +927,19 @@ final class MarkdownEditorSettingsCenter: ObservableObject {
     private init() {
         let normal = MarkdownSettingsStore.loadDocumentStyle() ?? MarkdownDocumentStyle()
         documentStyle = normal
-        lessonDocumentStyle = MarkdownSettingsStore.loadLessonDocumentStyle() ?? normal
+        if let presets = MarkdownSettingsStore.loadLessonPresets() {
+            lessonPresets = presets
+        } else {
+            let defaults = UserDefaults.standard
+            let scheme = defaults.string(forKey: "TeachingMarkdown.courseColorScheme")
+                .flatMap(NodeMarkdownPreferredScheme.init(rawValue:)) ?? .system
+            let background = defaults.data(forKey: "TeachingMarkdown.courseBackground")
+                .flatMap { try? JSONDecoder().decode(MarkdownColorRecord.self, from: $0) }
+            lessonPresets = MarkdownLessonStylePresets(first: .init(
+                style: MarkdownDocumentStyleRecord(style: MarkdownSettingsStore.loadLessonDocumentStyle() ?? normal),
+                appearance: MarkdownCourseAppearance(colorScheme: scheme, background: background)
+            ))
+        }
         quickInputSettings = MarkdownSettingsStore.loadQuickInputSettings() ?? MarkdownQuickInputSettings()
         didBootstrap = true
     }
@@ -883,11 +950,9 @@ final class MarkdownEditorSettingsCenter: ObservableObject {
 
     func updateDocumentStyle(_ newValue: MarkdownDocumentStyle, isLessonLab: Bool = false) {
         if isLessonLab {
-            guard lessonDocumentStyle != newValue else { return }
-            lessonDocumentStyle = newValue
-            if didBootstrap {
-                MarkdownSettingsStore.saveLessonDocumentStyle(newValue)
-            }
+            var next = lessonPresets
+            next.active.style = MarkdownDocumentStyleRecord(style: newValue)
+            updateLessonPresets(next)
         } else {
             guard documentStyle != newValue else { return }
             documentStyle = newValue
@@ -895,6 +960,30 @@ final class MarkdownEditorSettingsCenter: ObservableObject {
                 MarkdownSettingsStore.saveDocumentStyle(newValue)
             }
         }
+    }
+
+    func updateLessonAppearance(_ appearance: MarkdownCourseAppearance) {
+        var next = lessonPresets
+        next.active.appearance = appearance
+        updateLessonPresets(next)
+    }
+
+    func selectLessonPreset(_ index: Int) {
+        var next = lessonPresets
+        next.select(index)
+        updateLessonPresets(next)
+    }
+
+    func addLessonPreset() {
+        var next = lessonPresets
+        next.duplicateActive()
+        updateLessonPresets(next)
+    }
+
+    private func updateLessonPresets(_ next: MarkdownLessonStylePresets) {
+        guard lessonPresets != next else { return }
+        lessonPresets = next
+        MarkdownSettingsStore.saveLessonPresets(next)
     }
 
     func updateQuickInputSettings(_ newValue: MarkdownQuickInputSettings) {
@@ -1075,24 +1164,19 @@ extension EnvironmentValues {
     }
 }
 
-struct MarkdownCourseAppearance {
+struct MarkdownCourseAppearance: Codable, Hashable {
     var colorScheme: NodeMarkdownPreferredScheme
     var background: MarkdownColorRecord?
 }
 
 struct MarkdownCourseAppearancePreferences: DynamicProperty {
-    @AppStorage("TeachingMarkdown.courseColorScheme") private var colorScheme = NodeMarkdownPreferredScheme.system
-    @AppStorage("TeachingMarkdown.courseBackground") private var backgroundData = Data()
+    @ObservedObject private var settings = MarkdownEditorSettingsCenter.shared
 
     var binding: Binding<MarkdownCourseAppearance> {
         Binding {
-            MarkdownCourseAppearance(
-                colorScheme: colorScheme,
-                background: try? JSONDecoder().decode(MarkdownColorRecord.self, from: backgroundData)
-            )
+            settings.lessonPresets.active.appearance
         } set: { appearance in
-            colorScheme = appearance.colorScheme
-            backgroundData = appearance.background.flatMap { try? JSONEncoder().encode($0) } ?? Data()
+            settings.updateLessonAppearance(appearance)
         }
     }
 }
@@ -2967,6 +3051,7 @@ struct MarkdownStyleSettingsView: View {
     var courseAppearance: Binding<MarkdownCourseAppearance>?
     var modeName = "沉浸编辑"
     let onOpenQuickInput: () -> Void
+    @ObservedObject private var settings = MarkdownEditorSettingsCenter.shared
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -2975,6 +3060,25 @@ struct MarkdownStyleSettingsView: View {
     @State private var activeColorRole: MarkdownStyleRole?
 
     private let paletteItems = markdownPresetPalette()
+
+    private var lessonPresetPicker: some View {
+        HStack(spacing: 12) {
+            Picker("文档设置套装", selection: Binding(
+                get: { settings.lessonPresets.selected },
+                set: { settings.selectLessonPreset($0) }
+            )) {
+                ForEach(settings.lessonPresets.presets.indices, id: \.self) { index in
+                    Text("第\(index + 1)套").tag(index)
+                }
+            }
+            Spacer()
+            Button("新增一套", systemImage: "plus") { settings.addLessonPreset() }
+                .markdownGlassButton()
+                .help("复制当前设置并切换到新的一套")
+        }
+        .padding(14)
+        .markdownStyleSurface(radius: 18)
+    }
 
     private func courseAppearanceSection(_ appearance: Binding<MarkdownCourseAppearance>) -> some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -3054,6 +3158,7 @@ struct MarkdownStyleSettingsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     if let courseAppearance {
+                        lessonPresetPicker
                         courseAppearanceSection(courseAppearance)
                     }
                     VStack(alignment: .leading, spacing: 10) {
