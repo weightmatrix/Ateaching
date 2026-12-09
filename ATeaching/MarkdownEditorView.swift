@@ -1830,7 +1830,14 @@ struct MarkdownEditorView: View {
         #if os(iOS)
         if !isEmbedded {
             ToolbarItem(placement: .cancellationAction) {
-                Button("返回") { dismiss() }
+                if usesLessonControls {
+                    Button { dismiss() } label: {
+                        Image(systemName: "chevron.backward")
+                    }
+                    .accessibilityLabel("返回")
+                } else {
+                    Button("返回") { dismiss() }
+                }
             }
         }
         #endif

@@ -553,6 +553,29 @@ const preview = ViewPlugin.fromClass(class {
         }
       }
     }
+    const headingLabel = (level, from) => {
+      const template = levelPrefixes[level - 1]
+      if (!template) return ""
+      const ordinal = levelPrefixUsesOrdinal(template) ? headingPrefixOrdinal(state, from) : 1
+      return levelPrefixLabel(template, ordinal)
+    }
+    const prefixWidths = new Map()
+    const prefixWidth = (label, lineStyle) => {
+      if (!label) return 0
+      const key = lineStyle + "\0" + label
+      if (!prefixWidths.has(key)) {
+        const sample = document.createElement("div")
+        sample.className = "cm-line " + lineStyle
+        sample.style.cssText = "position:absolute;visibility:hidden;white-space:pre;pointer-events:none"
+        const widget = new LevelPrefixWidget(label, "md-level-prefix md-heading-prefix").toDOM()
+        sample.append(widget)
+        view.scrollDOM.append(sample)
+        const width = widget.getBoundingClientRect().width + parseFloat(getComputedStyle(widget).marginInlineEnd)
+        sample.remove()
+        prefixWidths.set(key, width)
+      }
+      return prefixWidths.get(key)
+    }
     const previousLineLayout = (from, alignContent = false) => {
       const tree = syntaxTree(state)
       let number = state.doc.lineAt(from).number - 1
@@ -579,19 +602,28 @@ const preview = ViewPlugin.fromClass(class {
           let quoted = false
           for (let cur = cursor; cur; cur = cur.parent) {
             const h = headingLevel(cur.name)
-            if (h) return [h]
+            if (h) {
+              const width = classroomHierarchy && alignContent
+                ? prefixWidth(headingLabel(h, cur.from), "md-heading md-h" + h) : 0
+              return [h, width ? width + "px" : ""]
+            }
             if (cur.name === "Blockquote") quoted = true
             if (cur.name === "ListItem") depth++
           }
-          if (quoted) return [12, classroomHierarchy && alignContent ? "15px" : ""]
+          if (quoted) {
+            const width = classroomHierarchy && alignContent
+              ? 15 + prefixWidth(levelPrefixLabel(levelPrefixes[11], 1), "md-quote") : 0
+            return [12, width ? width + "px" : ""]
+          }
           if (depth > 0) {
             const level = 6 + Math.min(5, depth)
-            const marker = /^([ \t]*)(?:[-+*]|\d{1,9}[.)])[ \t]+/.exec(line.text)
+            let item = cursor
+            while (item && item.name !== "ListItem") item = item.parent
+            const itemLine = item ? state.doc.lineAt(item.from) : line
+            const marker = /^([ \t]*)(?:[-+*]|\d{1,9}[.)])[ \t]+/.exec(itemLine.text)
             if (classroomHierarchy && alignContent && marker) {
               let indent = 0
               for (const char of marker[1]) indent += char === "\t" ? 4 - indent % 4 : 1
-              let item = cursor
-              while (item && item.name !== "ListItem") item = item.parent
               const list = item?.parent
               const head = item?.getChild("ListMark")
               const template = levelPrefixes[level - 1]
@@ -627,10 +659,8 @@ const preview = ViewPlugin.fromClass(class {
         if (level) {
           lineClass(from, "md-heading md-h" + level)
           layoutBlock(from, state.doc.lineAt(from).to, level, visible)
-          const template = levelPrefixes[level - 1]
-          if (template && from >= visible.from && from <= visible.to && (classroomHierarchy || !editing(from, to))) {
-            const ordinal = levelPrefixUsesOrdinal(template) ? headingPrefixOrdinal(state, from) : 1
-            const label = levelPrefixLabel(template, ordinal)
+          if (from >= visible.from && from <= visible.to && (classroomHierarchy || !editing(from, to))) {
+            const label = headingLabel(level, from)
             if (label) {
               result.push(Decoration.widget({
                 widget: new LevelPrefixWidget(label, "md-level-prefix md-heading-prefix"),
@@ -1328,7 +1358,7 @@ window.immersive = {
     highlightedLevels = levels
     levelPrefixes = prefixes
     const effects = anchor ? [anchor] : []
-    if (highlightsChanged || prefixesChanged) effects.push(refreshPreviewDecorations.of(null))
+    if (highlightsChanged || prefixesChanged || anchor && classroomHierarchy) effects.push(refreshPreviewDecorations.of(null))
     if (effects.length) editor?.dispatch({effects})
     editor?.requestMeasure()
   },
