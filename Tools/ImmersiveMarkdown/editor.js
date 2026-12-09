@@ -1392,6 +1392,9 @@ window.immersive = {
   style(properties, dark, lineNumbers = true, prefixes = []) {
     document.documentElement.classList.toggle("hide-line-numbers", !lineNumbers)
     document.documentElement.classList.toggle("dark", dark)
+    const indicator = properties["--lecture-edit-indicator"]
+    document.documentElement.classList.toggle("md-editor-indicator-off", indicator === "off")
+    document.documentElement.classList.toggle("md-editor-indicator-wash", indicator === "wash")
     const nextGeometry = JSON.stringify(Object.entries(properties).filter(([key]) =>
       key.startsWith("--layout-") || key.startsWith("--lecture-") || key.endsWith("-size") || key.endsWith("-font")))
     const anchor = editor && geometry !== nextGeometry ? editor.scrollSnapshot() : null

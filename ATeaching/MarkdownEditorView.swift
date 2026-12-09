@@ -438,6 +438,20 @@ struct MarkdownLectureLayout: Codable, Hashable {
     var numberSpacing: Double = 0.62
     var accent: MarkdownColorRecord?
     var numberColor: MarkdownColorRecord?
+
+    enum EditIndicator: String, Codable, CaseIterable, Identifiable {
+        case dot, wash, off
+        var id: Self { self }
+        var label: String {
+            switch self {
+            case .dot: "边缘标点"
+            case .wash: "淡色底纹"
+            case .off: "关闭"
+            }
+        }
+    }
+
+    var editIndicator: EditIndicator?
 }
 
 struct MarkdownDocumentStyle: Hashable {
@@ -545,6 +559,7 @@ extension MarkdownDocumentStyle {
             properties["--paper"] = "rgb(\(rgb[0]), \(rgb[1]), \(rgb[2]))"
         }
         let lecture = lectureLayout
+        if let indicator = lecture.editIndicator { properties["--lecture-edit-indicator"] = indicator.rawValue }
         func color(_ value: MarkdownColorRecord?, fallback: String) -> String {
             guard let value else { return fallback }
             let rgb = [value.red, value.green, value.blue].map { Int((min(1, max(0, $0)) * 255).rounded()) }
@@ -846,6 +861,7 @@ struct MarkdownLessonStylePresets: Codable, Hashable {
         var style: MarkdownDocumentStyleRecord
         var appearance: MarkdownCourseAppearance
         var name: String? = nil
+        var isInkBlueTemplate: Bool? = nil
     }
 
     private(set) var presets: [Preset]
@@ -870,16 +886,31 @@ struct MarkdownLessonStylePresets: Codable, Hashable {
     mutating func duplicateActive() {
         var copy = active
         copy.name = nil
+        copy.isInkBlueTemplate = nil
         append(copy)
     }
 
-    mutating func selectInkBlue() {
+    mutating func rename(_ index: Int, to title: String) {
+        guard presets.indices.contains(index) else { return }
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        presets[index].name = trimmed
+    }
+
+    mutating func installInkBlue() {
         let name = "墨蓝讲义"
+        if presets.contains(where: { $0.isInkBlueTemplate == true }) { return }
         if let existing = presets.firstIndex(where: { $0.name == name }) {
-            selected = existing
+            var style = presets[existing].style.style
+            // Retune the old factory hierarchy only if the original title sizes are intact.
+            if MarkdownStyleRole.headings.map({ style.style(for: $0).fontSize }) == [32, 26, 22, 19, 17, 16] {
+                Self.applyLectureHierarchy(to: &style)
+                presets[existing].style = MarkdownDocumentStyleRecord(style: style)
+            }
+            presets[existing].isInkBlueTemplate = true
             return
         }
-        var style = active.style.style
+        var style = presets[0].style.style
         style.progressivelyIndentHeadings = false
         style.listMarkerColor = markdownHexColor(0x596D82)
         style.lectureLayout.limitsWidth = true
@@ -888,9 +919,22 @@ struct MarkdownLessonStylePresets: Codable, Hashable {
         style.lectureLayout.styledNumbers = true
         style.lectureLayout.accent = MarkdownColorRecord(color: markdownHexColor(0x738AA2), semanticColor: nil)
         style.lectureLayout.numberColor = MarkdownColorRecord(color: markdownHexColor(0x566C82), semanticColor: nil)
-        let headingSizes: [Double] = [32, 26, 22, 19, 17, 16]
-        let headingColors: [UInt32] = [0x172A43, 0x254462, 0x344C65, 0x394958, 0x45515C, 0x4D5862]
-        let headingSpacing: [Double] = [28, 22, 17, 12, 9, 7]
+        Self.applyLectureHierarchy(to: &style)
+        presets.append(Preset(
+            style: MarkdownDocumentStyleRecord(style: style),
+            appearance: MarkdownCourseAppearance(
+                colorScheme: .light,
+                background: MarkdownColorRecord(color: markdownHexColor(0xF5F3EF), semanticColor: nil)
+            ),
+            name: name,
+            isInkBlueTemplate: true
+        ))
+    }
+
+    private static func applyLectureHierarchy(to style: inout MarkdownDocumentStyle) {
+        let headingSizes: [Double] = [23, 17, 32, 16, 21, 20]
+        let headingColors: [UInt32] = [0x506174, 0x56687A, 0x172A43, 0x536274, 0x284B6A, 0x293039]
+        let headingSpacing: [Double] = [19, 12, 24, 9, 12, 6]
         for (index, role) in MarkdownStyleRole.headings.enumerated() {
             var text = style.style(for: role)
             text.fontSize = headingSizes[index]
@@ -899,42 +943,26 @@ struct MarkdownLessonStylePresets: Codable, Hashable {
             text.backgroundBand = false
             text.highlight = false
             text.underline = false
-            text.bold = index < 4
+            text.bold = role == .h1 || role == .h3 || role == .h5
             style.update(text, for: role)
             style.immersiveLayouts[index] = MarkdownLevelLayout(
-                before: headingSpacing[index], after: 5, lineHeight: 1.38
+                before: headingSpacing[index], after: role == .h6 ? 8 : 5,
+                lineHeight: role == .h6 ? 1.58 : 1.38
             )
         }
-        for (index, role) in MarkdownStyleRole.bodyLevels.enumerated() {
+        for (index, role) in (MarkdownStyleRole.bodyLevels + [.plainBody]).enumerated() {
             var text = style.style(for: role)
-            text.fontSize = 16
-            text.color = markdownHexColor(0x293039)
+            text.fontSize = 14
+            text.color = markdownHexColor(0x586575)
             text.semanticColor = nil
             text.backgroundBand = false
             text.highlight = false
+            text.bold = false
             style.update(text, for: role)
-            style.immersiveLayouts[MarkdownStyleRole.headings.count + index] = MarkdownLevelLayout(
-                before: 3, after: 5, lineHeight: 1.65, indentStep: 0
-            )
+            let layoutIndex = role == .plainBody
+                ? MarkdownStyleRole.layoutRoles.count - 1 : MarkdownStyleRole.headings.count + index
+            style.immersiveLayouts[layoutIndex] = MarkdownLevelLayout(before: 3, after: 5, lineHeight: 1.52)
         }
-        var plain = style.plainBody
-        plain.fontSize = 16
-        plain.color = markdownHexColor(0x293039)
-        plain.semanticColor = nil
-        plain.backgroundBand = false
-        plain.highlight = false
-        style.plainBody = plain
-        style.immersiveLayouts[MarkdownStyleRole.layoutRoles.count - 1] = MarkdownLevelLayout(
-            before: 3, after: 5, lineHeight: 1.65
-        )
-        append(Preset(
-            style: MarkdownDocumentStyleRecord(style: style),
-            appearance: MarkdownCourseAppearance(
-                colorScheme: .light,
-                background: MarkdownColorRecord(color: markdownHexColor(0xF5F3EF), semanticColor: nil)
-            ),
-            name: name
-        ))
     }
 
     private mutating func append(_ preset: Preset) {
@@ -1072,6 +1100,7 @@ final class MarkdownEditorSettingsCenter: ObservableObject {
             ))
         }
         quickInputSettings = MarkdownSettingsStore.loadQuickInputSettings() ?? MarkdownQuickInputSettings()
+        lessonPresets.installInkBlue()
         didBootstrap = true
     }
 
@@ -1111,9 +1140,9 @@ final class MarkdownEditorSettingsCenter: ObservableObject {
         updateLessonPresets(next)
     }
 
-    func selectInkBlueLessonPreset() {
+    func renameLessonPreset(_ index: Int, to title: String) {
         var next = lessonPresets
-        next.selectInkBlue()
+        next.rename(index, to: title)
         updateLessonPresets(next)
     }
 
@@ -3195,6 +3224,9 @@ struct MarkdownStyleSettingsView: View {
     @State private var expandedRole: MarkdownStyleRole?
     @State private var activeFontRole: MarkdownStyleRole?
     @State private var activeColorRole: MarkdownStyleRole?
+    @State private var isRenamingPreset = false
+    @State private var presetToRename = 0
+    @State private var presetName = ""
 
     private let paletteItems = markdownPresetPalette()
 
@@ -3209,13 +3241,30 @@ struct MarkdownStyleSettingsView: View {
                 }
             }
             Spacer()
-            Menu("新增一套", systemImage: "plus") {
-                Button("复制当前套装") { settings.addLessonPreset() }
-                Button("墨蓝讲义") { settings.selectInkBlueLessonPreset() }
+            Button {
+                presetToRename = settings.lessonPresets.selected
+                presetName = settings.lessonPresets.active.name ?? "第\(presetToRename + 1)套"
+                isRenamingPreset = true
+            } label: {
+                Label("改名", systemImage: "pencil").labelStyle(.iconOnly)
             }
+            .markdownGlassButton()
+            Button {
+                settings.addLessonPreset()
+            } label: {
+                Label("新增一套", systemImage: "plus").labelStyle(.iconOnly)
+            }
+            .markdownGlassButton()
+            .help("复制当前套装")
         }
         .padding(14)
         .markdownStyleSurface(radius: 18)
+        .alert("套装改名", isPresented: $isRenamingPreset) {
+            TextField("名称", text: $presetName)
+            Button("保存") { settings.renameLessonPreset(presetToRename, to: presetName) }
+                .disabled(presetName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Button("取消", role: .cancel) {}
+        }
     }
 
     private func courseAppearanceSection(_ appearance: Binding<MarkdownCourseAppearance>) -> some View {
@@ -3357,6 +3406,17 @@ struct MarkdownStyleSettingsView: View {
                                     .labelsHidden()
                             }
                             Divider()
+                            if courseAppearance != nil {
+                                Picker("编辑行提示", selection: Binding(
+                                    get: { documentStyle.lectureLayout.editIndicator ?? .dot },
+                                    set: { documentStyle.lectureLayout.editIndicator = $0 }
+                                )) {
+                                    ForEach(MarkdownLectureLayout.EditIndicator.allCases) { indicator in
+                                        Text(indicator.label).tag(indicator)
+                                    }
+                                }
+                                Divider()
+                            }
                             LabeledContent("列表标记颜色") {
                                 ColorPicker("列表标记颜色", selection: $documentStyle.listMarkerColor, supportsOpacity: false)
                                     .labelsHidden()

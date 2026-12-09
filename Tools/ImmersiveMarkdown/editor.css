@@ -21,7 +21,7 @@ body { background: var(--paper); color: var(--ink); }
   margin-inline-end: var(--lecture-number-spacing);
   font-size: var(--lecture-number-size);
 }
-.md-lecture-editor.md-lecture-number-style .cm-editor .md-heading:not(.md-classroom-active-line) .md-heading-prefix {
+.md-lecture-editor.md-lecture-number-style .cm-editor .md-heading .md-heading-prefix {
   color: var(--lecture-number-color);
 }
 .md-lecture-editor .cm-editor :is(.md-h2, .md-lecture-question) {
@@ -77,30 +77,23 @@ body { background: var(--paper); color: var(--ink); }
 }
 .cm-editor .md-heading-prefix { margin-inline-end: 0.5em; }
 .cm-editor .md-classroom-active-line {
-  --classroom-glow-cyan: #64cfd439;
-  --classroom-glow-blue: #7299ed25;
-  --classroom-glow-lilac: #b397ef27;
-  --classroom-prefix-ink: #465a80;
-  --classroom-prefix-glow: #679cea90;
-  border-radius: 10px;
-  background-image:
-    radial-gradient(ellipse at 8% 0%, var(--classroom-glow-cyan), transparent 56%),
-    radial-gradient(ellipse at 48% 100%, var(--classroom-glow-lilac), transparent 66%),
-    linear-gradient(100deg, var(--classroom-glow-blue), transparent 94%);
+  --editing-dot: #4e7f9d;
+  --editing-wash: #7fa8ca24;
 }
 .dark .cm-editor .md-classroom-active-line {
-  --classroom-glow-cyan: #59dbc936;
-  --classroom-glow-blue: #75a3fa30;
-  --classroom-glow-lilac: #ae88f638;
-  --classroom-prefix-ink: #c6dbff;
-  --classroom-prefix-glow: #7faffe9e;
+  --editing-dot: #9dc7e1;
+  --editing-wash: #75a9cf2f;
+}
+html:not(.md-editor-indicator-off, .md-editor-indicator-wash) .cm-editor .md-classroom-active-line {
+  background-image: radial-gradient(circle at 5px calc(var(--md-before, 0px) + 0.8em),
+    var(--editing-dot) 2px, transparent 2.6px);
+}
+.md-editor-indicator-wash .cm-editor .md-classroom-active-line {
+  background-image: linear-gradient(to right, var(--editing-wash), transparent 85%);
 }
 .cm-editor .md-heading span:not(.md-link, .md-underline, .md-code) { text-decoration: none; color: inherit; }
-.cm-editor .md-classroom-active-line span.md-level-prefix:not(.md-link) {
-  color: var(--classroom-prefix-ink);
-  text-shadow: 0 0 0.55em var(--classroom-prefix-glow);
-  text-decoration: underline dotted var(--classroom-prefix-glow);
-  text-underline-offset: 0.23em;
+.cm-editor .md-classroom-active-line .md-level-prefix {
+  opacity: 0.84;
   user-select: none;
   cursor: default;
 }
