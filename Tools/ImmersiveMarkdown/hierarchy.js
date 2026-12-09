@@ -298,10 +298,10 @@ export function classroomBackspace(view, isProtected, notifyProtected) {
   if (!prefix || main.head > line.from + prefix.length) return false
 
   const next = line.number < doc.lines ? doc.line(line.number + 1) : null
-  const previous = !next && line.number > 1 ? doc.line(line.number - 1) : null
-  const from = previous?.to ?? line.from
+  const previous = line.number > 1 ? doc.line(line.number - 1) : null
+  const from = next ? line.from : (previous?.to ?? line.from)
   const to = next?.from ?? line.to
-  const anchor = from + (next ? (classroomMarker(state, next)?.length ?? 0) : 0)
+  const anchor = previous?.to ?? (next ? (classroomMarker(state, next)?.length ?? 0) : 0)
   view.dispatch({
     changes: {from, to}, selection: EditorSelection.cursor(anchor),
     userEvent: "delete.classroom.line", scrollIntoView: true
