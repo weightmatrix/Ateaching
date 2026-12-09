@@ -130,6 +130,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
     let onRequestMotherDeleteLine: ((Int) -> Void)?
     let onScroll: (Int) -> Void
     let onFailure: () -> Void
+    @AppStorage("Markdown.diagnoseBodyFlicker") var diagnoseBodyFlicker = false
     @AppStorage(MarkdownShortcutDefaults.plainBody) var plainBodyShortcut = "r"
     @AppStorage(MarkdownShortcutDefaults.continueNumber) var continueNumberShortcut = "t"
 
@@ -149,6 +150,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
         private var parent: ImmersiveMarkdownSurface
         private weak var webView: WKWebView?
         private var indexURL: URL?
+        private var lastBodyFlickerDiagnostics = false
         private var lastShortcuts: [String: String] = [:]
         private var ready = false
         private var didOpen = false
@@ -267,6 +269,11 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 lastProtectedH3Lines = parent.protectedH3Lines
                 didOpen = true
             }
+            let diagnose = parent.isLessonLab && parent.diagnoseBodyFlicker
+            if diagnose != lastBodyFlickerDiagnostics {
+                send("window.immersive.diagnoseBodyFlicker(enabled)", ["enabled": diagnose])
+                lastBodyFlickerDiagnostics = diagnose
+            }
             let shortcuts = ["plain": parent.plainBodyShortcut, "continue": parent.continueNumberShortcut]
             if lastShortcuts != shortcuts {
                 lastShortcuts = shortcuts
@@ -360,7 +367,9 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 case .success where opening:
                     self.openedSource = true
                     self.recordOpen("WebKit 打开教案完成", since: started)
-                    if let id = self.parent.lessonPlanOpenID { LessonPlanOpenDiagnostics.exportAutomatically(id) }
+                    if !self.parent.diagnoseBodyFlicker, let id = self.parent.lessonPlanOpenID {
+                        LessonPlanOpenDiagnostics.exportAutomatically(id)
+                    }
                 case .success:
                     break
                 case .failure(let error):
@@ -395,6 +404,14 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 recordOpen("WebKit 已就绪", since: pageStarted)
                 parent.commitBridge.commitHandler = { [weak self] in self?.publishSource() }
                 sync()
+                return
+            }
+            if kind == "bodyFlickerTrace", parent.isLessonLab, parent.diagnoseBodyFlicker,
+               let traceEpoch = data["epoch"] as? Int, traceEpoch <= epoch,
+               let events = data["events"] as? [[String: Any]], !events.isEmpty {
+                LessonPlanOpenDiagnostics.exportBodyFlicker(
+                    events: events, epoch: traceEpoch, isLessonPlan: parent.isLessonPlanMother
+                )
                 return
             }
             guard didOpen, data["epoch"] as? Int == epoch else { return }
