@@ -934,6 +934,8 @@ struct MarkdownLessonStylePresets: Codable, Hashable {
     struct Preset: Codable, Hashable {
         var style: MarkdownDocumentStyleRecord
         var appearance: MarkdownCourseAppearance
+        var quickInput: MarkdownQuickInputSettings? = nil
+        var tocMaxLevel: Int? = nil
         var name: String? = nil
         var isInkBlueTemplate: Bool? = nil
         var isSlateTemplate: Bool? = nil
@@ -949,8 +951,20 @@ struct MarkdownLessonStylePresets: Codable, Hashable {
     }
 
     var active: Preset {
-        get { presets[selected] }
-        set { presets[selected] = newValue }
+        get { self[selected] }
+        set { self[selected] = newValue }
+    }
+
+    subscript(index: Int) -> Preset {
+        get { presets[index] }
+        set { presets[index] = newValue }
+    }
+
+    mutating func migrateSharedSettings(quickInput: MarkdownQuickInputSettings, tocMaxLevel: Int) {
+        for index in presets.indices {
+            if presets[index].quickInput == nil { presets[index].quickInput = quickInput }
+            if presets[index].tocMaxLevel == nil { presets[index].tocMaxLevel = tocMaxLevel }
+        }
     }
 
     var hasValidSelection: Bool { presets.indices.contains(selected) }
@@ -1249,7 +1263,8 @@ final class MarkdownEditorSettingsCenter: ObservableObject {
     private init() {
         let normal = MarkdownSettingsStore.loadDocumentStyle() ?? MarkdownDocumentStyle()
         documentStyle = normal
-        if let presets = MarkdownSettingsStore.loadLessonPresets() {
+        let savedPresets = MarkdownSettingsStore.loadLessonPresets()
+        if let presets = savedPresets {
             lessonPresets = presets
         } else {
             let defaults = UserDefaults.standard
@@ -1263,9 +1278,15 @@ final class MarkdownEditorSettingsCenter: ObservableObject {
             ))
         }
         quickInputSettings = MarkdownSettingsStore.loadQuickInputSettings() ?? MarkdownQuickInputSettings()
+        let previousPresets = lessonPresets
         lessonPresets.installInkBlue()
         lessonPresets.installSlate()
         lessonPresets.installStructuredPresets()
+        let oldDepth = UserDefaults.standard.object(forKey: "MarkdownEditor.tocMaxLevel") as? Int ?? 3
+        lessonPresets.migrateSharedSettings(quickInput: quickInputSettings, tocMaxLevel: min(6, max(1, oldDepth)))
+        if savedPresets != nil, lessonPresets != previousPresets {
+            MarkdownSettingsStore.saveLessonPresets(lessonPresets)
+        }
         didBootstrap = true
     }
 
@@ -1273,10 +1294,10 @@ final class MarkdownEditorSettingsCenter: ObservableObject {
         isLessonLab ? lessonDocumentStyle : documentStyle
     }
 
-    func updateDocumentStyle(_ newValue: MarkdownDocumentStyle, isLessonLab: Bool = false) {
-        if isLessonLab {
+    func updateDocumentStyle(_ newValue: MarkdownDocumentStyle, presetIndex: Int? = nil) {
+        if let presetIndex {
             var next = lessonPresets
-            next.active.style = MarkdownDocumentStyleRecord(style: newValue)
+            next[presetIndex].style = MarkdownDocumentStyleRecord(style: newValue)
             updateLessonPresets(next)
         } else {
             guard documentStyle != newValue else { return }
@@ -1287,9 +1308,15 @@ final class MarkdownEditorSettingsCenter: ObservableObject {
         }
     }
 
-    func updateLessonAppearance(_ appearance: MarkdownCourseAppearance) {
+    func updateLessonAppearance(_ appearance: MarkdownCourseAppearance, presetIndex: Int? = nil) {
         var next = lessonPresets
-        next.active.appearance = appearance
+        next[presetIndex ?? next.selected].appearance = appearance
+        updateLessonPresets(next)
+    }
+
+    func updateLessonTOCDepth(_ depth: Int, presetIndex: Int) {
+        var next = lessonPresets
+        next[presetIndex].tocMaxLevel = depth
         updateLessonPresets(next)
     }
 
@@ -1317,7 +1344,13 @@ final class MarkdownEditorSettingsCenter: ObservableObject {
         MarkdownSettingsStore.saveLessonPresets(next)
     }
 
-    func updateQuickInputSettings(_ newValue: MarkdownQuickInputSettings) {
+    func updateQuickInputSettings(_ newValue: MarkdownQuickInputSettings, presetIndex: Int? = nil) {
+        if let presetIndex {
+            var next = lessonPresets
+            next[presetIndex].quickInput = newValue
+            updateLessonPresets(next)
+            return
+        }
         guard quickInputSettings != newValue else { return }
         quickInputSettings = newValue
         if didBootstrap {
@@ -2209,22 +2242,24 @@ struct MarkdownEditorView: View {
             scheduleScreenCastPublish(source: markdownText)
         }
         .sheet(isPresented: $showStyleSheet) {
+            let presetIndex = isLessonLab ? settingsCenter.lessonPresets.selected : nil
             MarkdownStyleSettingsView(
-                documentStyle: documentStyleBinding,
+                documentStyle: documentStyleBinding(presetIndex: presetIndex),
                 fontOptions: fontCatalog.fontOptions,
-                courseAppearance: effectiveCourseAppearance,
-                modeName: isLessonPlanMother ? "教案模式" : courseAppearance == nil ? "沉浸编辑" : "上课模式"
+                courseAppearance: presetIndex.map { lessonAppearanceBinding(presetIndex: $0) },
+                modeName: isLessonPlanMother ? "教案模式" : isLessonLab ? "上课模式" : "沉浸编辑"
             ) {
                 showStyleSheet = false
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                     showQuickInputSheet = true
                 }
             }
+            .id(presetIndex)
             .markdownAdaptiveSheetSize(width: 760, height: 700)
         }
         .sheet(isPresented: $showQuickInputSheet) {
             MarkdownQuickInputSettingsView(
-                settings: quickInputSettingsBinding,
+                settings: quickInputSettingsBinding(presetIndex: isLessonLab ? settingsCenter.lessonPresets.selected : nil),
                 onFinish: { showQuickInputSheet = false }
             )
             .markdownAdaptiveSheetSize(width: 520, height: 460)
@@ -2673,24 +2708,44 @@ struct MarkdownEditorView: View {
     private var documentStyle: MarkdownDocumentStyle { exportDocumentStyle }
 
     private var quickInputSettings: MarkdownQuickInputSettings {
-        settingsCenter.quickInputSettings
+        isLessonLab ? (settingsCenter.lessonPresets.active.quickInput ?? .init()) : settingsCenter.quickInputSettings
     }
 
-    private var documentStyleBinding: Binding<MarkdownDocumentStyle> {
+    private func documentStyleBinding(presetIndex: Int?) -> Binding<MarkdownDocumentStyle> {
         Binding(
-            get: { baseDocumentStyle },
+            get: {
+                guard let presetIndex else { return settingsCenter.documentStyle }
+                return settingsCenter.lessonPresets[presetIndex].style.style
+            },
             set: { value in
-                var preferences = value
-                preferences.showsLessonHeadingBands = false
-                settingsCenter.updateDocumentStyle(preferences, isLessonLab: isLessonLab)
+                settingsCenter.updateDocumentStyle(value, presetIndex: presetIndex)
             }
         )
     }
 
-    private var quickInputSettingsBinding: Binding<MarkdownQuickInputSettings> {
+    private func lessonAppearanceBinding(presetIndex: Int) -> Binding<MarkdownCourseAppearance> {
         Binding(
-            get: { settingsCenter.quickInputSettings },
-            set: { settingsCenter.updateQuickInputSettings($0) }
+            get: { settingsCenter.lessonPresets[presetIndex].appearance },
+            set: { settingsCenter.updateLessonAppearance($0, presetIndex: presetIndex) }
+        )
+    }
+
+    private func quickInputSettingsBinding(presetIndex: Int?) -> Binding<MarkdownQuickInputSettings> {
+        Binding(
+            get: {
+                guard let presetIndex else { return settingsCenter.quickInputSettings }
+                return settingsCenter.lessonPresets[presetIndex].quickInput ?? .init()
+            },
+            set: { settingsCenter.updateQuickInputSettings($0, presetIndex: presetIndex) }
+        )
+    }
+
+    private var tocDepthBinding: Binding<Int> {
+        guard isLessonLab else { return $tocMaxLevel }
+        let presetIndex = settingsCenter.lessonPresets.selected
+        return Binding(
+            get: { settingsCenter.lessonPresets[presetIndex].tocMaxLevel ?? 3 },
+            set: { settingsCenter.updateLessonTOCDepth($0, presetIndex: presetIndex) }
         )
     }
 
@@ -2699,7 +2754,7 @@ struct MarkdownEditorView: View {
     }
 
     private var headings: [MarkdownHeading] {
-        syntaxHeadings.filter { $0.level <= tocMaxLevel }
+        syntaxHeadings.filter { $0.level <= tocDepthBinding.wrappedValue }
     }
 
     private var searchButton: some View {
@@ -2794,7 +2849,7 @@ struct MarkdownEditorView: View {
             MarkdownTOCPanelView(
                 headings: headings,
                 lessonStyle: usesLessonControls ? documentStyle : nil,
-                maxLevel: $tocMaxLevel,
+                maxLevel: tocDepthBinding,
                 allowsReordering: !isLessonInkActive,
                 onMove: moveOutlineSection
             ) { selected in

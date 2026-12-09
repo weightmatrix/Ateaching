@@ -489,6 +489,7 @@ const preview = ViewPlugin.fromClass(class {
   update(update) {
     if (update.docChanged) {
       this.editingCursors = this.editingCursors.map(position => update.changes.mapPos(position))
+      if (this.activeLine != null) this.activeLine = update.changes.mapPos(this.activeLine, -1)
     }
     if (update.docChanged || update.selectionSet || update.viewportChanged || update.focusChanged ||
         update.startState.readOnly !== update.state.readOnly ||
@@ -501,10 +502,15 @@ const preview = ViewPlugin.fromClass(class {
   compute(view) {
     this.composing = view.composing
     const {state} = view
-    if (!view.hasFocus && !(classroomHierarchy && view.composing)) {
+    const composing = classroomHierarchy && (view.composing || view.dom.classList.contains("md-ime-composing"))
+    if (!view.hasFocus && !composing) {
       this.editingCursors = []
-    } else if (state.selection.ranges.every(range => range.empty)) {
+    } else if (!composing && state.selection.ranges.every(range => range.empty)) {
       this.editingCursors = state.selection.ranges.map(range => range.head)
+    }
+    if (!composing || this.activeLine == null) {
+      this.activeLine = (view.hasFocus || composing) && (state.selection.main.empty || composing)
+        ? state.doc.lineAt(state.selection.main.head).from : null
     }
     // Keep existing source markers in place while extending a selection, so selecting
     // more text doesn't reveal every marker and reflow its visual lines.
@@ -1052,8 +1058,8 @@ const preview = ViewPlugin.fromClass(class {
         }
       }
     }
-    if (classroomHierarchy && (view.hasFocus || view.composing) && !state.readOnly && state.selection.main.empty) {
-      lineClass(state.selection.main.head, "md-classroom-active-line")
+    if (classroomHierarchy && this.activeLine != null && !state.readOnly) {
+      lineClass(this.activeLine, "md-classroom-active-line")
     }
     this.tableCells = Decoration.set(tableCells, true)
     this.hierarchyAtoms = Decoration.set(hierarchyAtoms, true)
@@ -1350,6 +1356,7 @@ window.immersive = {
               clearTimeout(restoreSelectionBackground)
               restoreSelectionBackground = setTimeout(() => {
                 view.dom.classList.remove("md-ime-composing")
+                if (view === editor) view.dispatch({effects: refreshPreviewDecorations.of(null)})
               }, 60)
             },
             blur(_event, view) {

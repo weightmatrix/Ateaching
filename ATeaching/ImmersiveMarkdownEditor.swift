@@ -3,6 +3,7 @@ import WebKit
 import UniformTypeIdentifiers
 #if os(macOS)
 import AppKit
+import ObjectiveC
 #else
 import UIKit
 #endif
@@ -81,6 +82,29 @@ private typealias ImmersiveMarkdownRepresentable = UIViewRepresentable
 private final class ImmersiveMarkdownWebView: WKWebView {
     var pasteImage: (() -> Bool)?
     var showEditorMenu: ((NSPoint) -> Void)?
+    var hidesMarkedTextDecoration = false
+
+    @objc(setMarkedText:selectedRange:replacementRange:)
+    private func receiveMarkedText(_ value: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        // WKWebView implements this AppKit selector in Objective-C but does not expose it on its Swift class.
+        let selector = #selector(NSTextInputClient.setMarkedText(_:selectedRange:replacementRange:))
+        guard let implementation = class_getMethodImplementation(WKWebView.self, selector) else { return }
+        typealias SetMarkedText = @convention(c) (AnyObject, Selector, AnyObject, NSRange, NSRange) -> Void
+        var payload = value
+        if hidesMarkedTextDecoration,
+           let attributed = (value as? NSAttributedString)?.mutableCopy() as? NSMutableAttributedString
+                ?? (value as? String).map({ NSMutableAttributedString(string: $0) }),
+           attributed.length > 0 {
+            let range = NSRange(location: 0, length: attributed.length)
+            attributed.removeAttribute(.backgroundColor, range: range)
+            attributed.removeAttribute(.foregroundColor, range: range)
+            attributed.addAttributes([.underlineStyle: NSUnderlineStyle.single.rawValue, .underlineColor: NSColor.clear],
+                                     range: range)
+            payload = attributed
+        }
+        unsafeBitCast(implementation, to: SetMarkedText.self)(self, selector, payload as AnyObject,
+                                                              selectedRange, replacementRange)
+    }
 
     override func rightMouseDown(with event: NSEvent) {
         presentEditorMenu(for: event)
@@ -198,6 +222,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
             configuration.userContentController.add(self, name: "immersive")
             #if os(macOS)
             let view = ImmersiveMarkdownWebView(frame: .zero, configuration: configuration)
+            view.hidesMarkedTextDecoration = parent.isLessonLab
             view.pasteImage = { [weak self] in self?.requestNativeImagePaste() ?? false }
             view.showEditorMenu = { [weak self] point in
                 guard let self, self.ready, self.didOpen else { return }
