@@ -34,6 +34,24 @@ body { background: var(--paper); color: var(--ink); }
 }
 .cm-editor .md-heading-prefix { margin-inline-end: 0.5em; }
 .cm-editor .md-classroom-prefix-editing { visibility: hidden; }
+.cm-editor .md-classroom-active-line {
+  --classroom-active-edge: #467ddbba;
+  --classroom-active-outline: #608be34d;
+  --classroom-active-cool: #56cdd322;
+  --classroom-active-warm: #9a73ed24;
+  border-radius: 5px;
+  box-shadow: inset 3px 0 var(--classroom-active-edge),
+              inset 0 0 0 1px var(--classroom-active-outline),
+              inset 18px 0 24px -20px var(--classroom-active-cool),
+              inset -20px 0 26px -20px var(--classroom-active-warm);
+}
+.dark .cm-editor .md-classroom-active-line {
+  --classroom-active-edge: #83b8ffff;
+  --classroom-active-outline: #8caeff66;
+  --classroom-active-cool: #4cdacf35;
+  --classroom-active-warm: #b395ff42;
+}
+
 .cm-editor .md-heading span:not(.md-link, .md-underline, .md-code) { text-decoration: none; color: inherit; }
 .cm-editor .md-h1 { font-family: var(--h1-font, inherit); font-size: var(--h1-size, inherit); color: var(--h1-color, inherit); }
 .cm-editor .md-h2 { font-family: var(--h2-font, inherit); font-size: var(--h2-size, inherit); color: var(--h2-color, inherit); }

@@ -440,6 +440,7 @@ const preview = ViewPlugin.fromClass(class {
       this.editingCursors = this.editingCursors.map(position => update.changes.mapPos(position))
     }
     if (update.docChanged || update.selectionSet || update.viewportChanged || update.focusChanged ||
+        update.startState.readOnly !== update.state.readOnly ||
         syntaxTree(update.startState) !== syntaxTree(update.state) ||
         update.transactions.some(transaction => transaction.effects.some(effect => effect.is(refreshPreviewDecorations))) ||
         update.view.composing !== this.composing) {
@@ -864,6 +865,9 @@ const preview = ViewPlugin.fromClass(class {
         }
       }
     })
+    if (classroomHierarchy && view.hasFocus && !state.readOnly && state.selection.main.empty) {
+      lineClass(state.selection.main.head, "md-classroom-active-line")
+    }
     this.tableCells = Decoration.set(tableCells, true)
     this.hierarchyAtoms = Decoration.set(hierarchyAtoms, true)
     return Decoration.set(result, true)
