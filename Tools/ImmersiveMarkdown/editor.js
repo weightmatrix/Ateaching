@@ -1333,7 +1333,7 @@ window.immersive = {
         lessonInkEditing.of(lessonInkInputExtensions(lessonInk.blocksEditing())),
         classroomHierarchy ? [
           protectedH3Offsets.init(state => offsetsForProtectedH3Rows(state.doc, protectedRows)),
-          protectClassroomHierarchy,
+          protectClassroomHierarchy(isProtectedH3, () => send({kind: "protectedH3BackspaceBlocked", epoch})),
           Prec.highest(keymap.of([{key: "Enter", run: view => classroomEnter(view, isProtectedH3)}])),
           Prec.highest(keymap.of([{key: "Backspace", run: deleteClassroomLine}])),
           Prec.highest(EditorView.domEventHandlers({

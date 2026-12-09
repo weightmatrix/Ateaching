@@ -2642,7 +2642,7 @@ struct MarkdownEditorView: View {
     private func showProtectedH3EditBlockedToast(isDeletion: Bool) {
         protectedH3ToastTask?.cancel()
         withAnimation(.easeOut(duration: 0.18)) {
-            protectedH3ToastMessage = isDeletion ? "已登记的 H3 题目受保护，无法用退格删除"
+            protectedH3ToastMessage = isDeletion ? "已登记的 H3 题目受保护，无法删除或替换"
                 : "选区包含受保护的 H3 题目节点，无法批量调整层级"
         }
         protectedH3ToastTask = Task {

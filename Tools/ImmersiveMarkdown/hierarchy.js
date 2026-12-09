@@ -1,4 +1,4 @@
-import {ChangeSet, EditorSelection, EditorState, Transaction} from "@codemirror/state"
+import {ChangeSet, EditorSelection, EditorState, StateEffect, Transaction} from "@codemirror/state"
 import {ensureSyntaxTree, syntaxTree} from "@codemirror/language"
 
 function numbered(text) {
@@ -198,7 +198,17 @@ export function normalizeClassroomParagraphs(view, entireDocument = true) {
   })
 }
 
-export const protectClassroomHierarchy = EditorState.transactionFilter.of(tr => {
+function selectionTouchesProtectedHeading(state, range, isProtected) {
+  if (range.empty) return false
+  const {doc} = state
+  const first = doc.lineAt(range.from), last = doc.lineAt(range.to)
+  for (let row = first.number; row <= last.number; row++) {
+    if (range.to > doc.line(row).from && isProtected(state, row)) return true
+  }
+  return false
+}
+
+export const protectClassroomHierarchy = (isProtected, notifyProtected) => EditorState.transactionFilter.of(tr => {
   if (!tr.docChanged) {
     if (!tr.selection) return tr
     const state = tr.startState
@@ -217,12 +227,54 @@ export const protectClassroomHierarchy = EditorState.transactionFilter.of(tr => 
       tr.isUserEvent("delete.classroom.line")) return tr
 
   const {startState} = tr
-  const {doc} = startState
+  const {doc, selection} = startState
+  if (selection.ranges.some(range => selectionTouchesProtectedHeading(startState, range, isProtected))) {
+    notifyProtected()
+    return []
+  }
   const changed = []
+  const markerRepairs = []
   let blocked = false
   tr.changes.iterChanges((from, to, start, end, inserted) => {
     const first = doc.lineAt(from), last = doc.lineAt(to)
-    for (let number = first.number; number <= last.number; number++) {
+    const prefix = classroomMarker(startState, first)
+    const replacesSelection = from < to && selection.ranges.some(range =>
+      !range.empty && from <= range.from && to >= range.to)
+    const endsBeforeLine = to === last.from
+    const removesCompleteRows = replacesSelection && !inserted.length &&
+      first.number !== last.number && from <= first.from + (prefix?.length ?? 0) &&
+      (endsBeforeLine || to === last.to)
+    let restoredPrefix = ""
+    if (replacesSelection) {
+      const prefixEnd = first.from + (prefix?.length ?? 0)
+      if (removesCompleteRows) {
+        // The selection contains whole visible rows. Remove the first hidden
+        // prefix and the extra separator left by deleting the selected text.
+        const trailingBreak = !endsBeforeLine && to < doc.length ? 1 : 0
+        const leadingBreak = !endsBeforeLine && to === doc.length && first.from > 0 ? 1 : 0
+        const repairFrom = start - (from - first.from) - leadingBreak
+        if (repairFrom < end + trailingBreak) markerRepairs.push({from: repairFrom, to: end + trailingBreak})
+      } else {
+        const removedPrefix = Math.min(to, prefixEnd) - from
+        if (removedPrefix > 0) {
+          restoredPrefix = doc.sliceString(from, from + removedPrefix)
+          markerRepairs.push({from: start, insert: restoredPrefix})
+        }
+        if (first.number !== last.number) {
+          const lastPrefix = classroomMarker(startState, last)
+          const remainingPrefix = last.from + (lastPrefix?.length ?? 0) - to
+          if (remainingPrefix > 0) {
+            if (isProtected(startState, last.number)) {
+              notifyProtected()
+              blocked = true
+              return
+            }
+            markerRepairs.push({from: end, to: end + remainingPrefix})
+          }
+        }
+      }
+    }
+    for (let number = first.number; !replacesSelection && number <= last.number; number++) {
       const line = doc.line(number), prefix = classroomMarker(startState, line)
       if (!prefix) continue
       const wholeLine = from <= line.from && (to > line.to || to === doc.length && to === line.to)
@@ -236,13 +288,14 @@ export const protectClassroomHierarchy = EditorState.transactionFilter.of(tr => 
     // paragraphs split or formed by a deletion.
     const newDoc = tr.newDoc
     const newFirst = newDoc.lineAt(start), newLast = newDoc.lineAt(end)
-    const prefix = classroomMarker(startState, first)
-    if (prefix && !prefix.trimStart().startsWith("#") && newFirst.text.startsWith(prefix)) {
+    const firstText = newFirst.text.slice(0, start - newFirst.from) + restoredPrefix +
+      newFirst.text.slice(start - newFirst.from)
+    if (!removesCompleteRows && prefix && !prefix.trimStart().startsWith("#") && firstText.startsWith(prefix)) {
       // A heading typed at the start of list content would be parsed inside
       // the list item and acquire heading layout without going through Tab.
       const headingAtBodyStart = /^#{1,6}[ \t]/
       if (!headingAtBodyStart.test(first.text.slice(prefix.length)) &&
-          headingAtBodyStart.test(newFirst.text.slice(prefix.length))) {
+          headingAtBodyStart.test(firstText.slice(prefix.length))) {
         blocked = true
         return
       }
@@ -264,9 +317,22 @@ export const protectClassroomHierarchy = EditorState.transactionFilter.of(tr => 
     }
   })
   if (blocked) return []
+  const repair = markerRepairs.length ? tr.state.changes(markerRepairs) : null
+  if (repair) {
+    tr = startState.update({
+      changes: tr.changes.compose(repair),
+      selection: tr.newSelection.map(repair, 1),
+      annotations: tr.annotations,
+      effects: StateEffect.mapEffects(tr.effects, repair),
+      scrollIntoView: tr.scrollIntoView,
+      filter: false
+    })
+  }
   if (tr.isUserEvent("input.type.compose")) return tr
   if (!changed.length) return tr
-  const changes = classroomNormalization(tr.state, changed)
+  const changes = classroomNormalization(tr.state, repair ? changed.map(({from, to}) => ({
+    from: repair.mapPos(from, -1), to: repair.mapPos(to, 1)
+  })) : changed)
   if (!changes.length) return tr
   const mapping = tr.state.changes(changes)
   return [tr, {changes: mapping, selection: tr.newSelection.map(mapping, 1), sequential: true}]
@@ -277,25 +343,14 @@ export function classroomBackspace(view, isProtected, notifyProtected) {
   const {state} = view
   const {doc} = state
   const {main, ranges} = state.selection
-  for (const range of ranges) {
-    const first = doc.lineAt(range.from)
-    const last = doc.lineAt(range.to)
-    for (let row = first.number; row <= last.number; row++) {
-      if (!isProtected(state, row)) continue
-      const line = doc.line(row)
-      const prefix = classroomMarker(state, line)
-      if (prefix && range.from <= line.from + prefix.length &&
-          (range.empty || range.from < line.from + prefix.length)) {
-        notifyProtected()
-        return true
-      }
-    }
-  }
-
   if (!main.empty || ranges.length !== 1) return false
   const line = doc.lineAt(main.head)
   const prefix = classroomMarker(state, line)
   if (!prefix || main.head > line.from + prefix.length) return false
+  if (isProtected(state, line.number)) {
+    notifyProtected()
+    return true
+  }
 
   const next = line.number < doc.lines ? doc.line(line.number + 1) : null
   const previous = line.number > 1 ? doc.line(line.number - 1) : null
@@ -351,6 +406,7 @@ function insertAfterProtectedQuestion(view, line, prefix) {
 export function classroomEnter(view, isProtected = () => false) {
   if (view.composing || view.state.readOnly || view.state.selection.ranges.length !== 1) return false
   const {state} = view
+  if (selectionTouchesProtectedHeading(state, state.selection.main, isProtected)) return true
   const {from, to} = state.selection.main
   const line = state.doc.lineAt(from)
   if (state.doc.lineAt(to).number !== line.number) return false
