@@ -18,15 +18,14 @@ enum TeachingStudentRenameService {
         let parent: URL
 
         var errorDescription: String? {
-            "改名需要“\(parent.lastPathComponent)”目录的写入权限。"
+            "改名需要“\(parent.lastPathComponent)”目录的写入权限。请重新授权该目录或它的上级目录后重试。"
         }
-
-
     }
 
     private struct FileMove {
         let source: URL
         let destination: URL
+        var syncRoot: URL? = nil
     }
 
     private struct FileRewrite {
@@ -222,10 +221,12 @@ enum TeachingStudentRenameService {
             } else if scheduleIdentity == nil || fileManager.fileExists(atPath: newStudentFolder.path) {
                 throw RenameError.archiveFolderMissing(oldStudentFolder.path)
             }
+            var syncMoves: [FileMove] = []
             try preparePersonalSyncChanges(
                 profile: &newProfile, oldName: oldName, newName: newName,
-                moves: &moves, fileManager: fileManager
+                moves: &syncMoves, fileManager: fileManager
             )
+            moves.insert(contentsOf: syncMoves, at: 0)
         }
         if let scheduleIdentity {
             newSnapshot.students[studentIndex].id = newID
@@ -280,18 +281,17 @@ enum TeachingStudentRenameService {
         var completedRewrites: [FileRewrite] = []
         var writtenDigests: [String: String] = [:]
         do {
-            for rewrite in rewrites.values {
-                try TeachingCloudFileAccess.write(rewrite.updatedData, to: rewrite.url,
-                    expectedDigest: TeachingCloudFileAccess.digest(rewrite.originalData))
+            for move in moves.prefix(while: { $0.syncRoot != nil }) {
+                completedMoves.append(try performMove(move, fileManager: fileManager))
+            }
+            for rewrite in rewrites.values where rewrite.updatedData != rewrite.originalData {
+                try LatestCloudFile.replaceForRename(
+                    rewrite.updatedData, at: rewrite.url, matching: rewrite.originalData
+                )
                 completedRewrites.append(rewrite)
             }
-            for move in moves {
-                do {
-                    completedMoves.append(try performMove(move, fileManager: fileManager))
-                } catch where TeachingSecurityScopedAccess.isPermissionError(error)
-                    && move.destination.path == newProfile.syncBaseFolderPath {
-                    throw SyncFolderPermissionError(parent: move.source.deletingLastPathComponent())
-                }
+            for move in moves where move.syncRoot == nil {
+                completedMoves.append(try performMove(move, fileManager: fileManager))
             }
             writtenDigests[lessonRecordsURL.path] = try TeachingLessonStatisticsStore.saveLessonRecords(newLessonRecords, fileManager: fileManager)
             writtenDigests[planningRecordsURL.path] = try TeachingLessonPlanningStore.save(newPlanningRecords, kind: .planning, fileManager: fileManager)
@@ -391,6 +391,7 @@ enum TeachingStudentRenameService {
         legacyNameKeys: Set<String>,
         newName: String
     ) throws -> FileRewrite {
+        try TeachingCloudFileAccess.ensureReady(url)
         let originalData = try Data(contentsOf: url)
         guard let text = String(data: originalData, encoding: .utf8) else {
             throw RenameError.unreadableCSV(url.path)
@@ -439,13 +440,15 @@ enum TeachingStudentRenameService {
         let oldFolder = URL(fileURLWithPath: rawPath, isDirectory: true)
         let oldSuffix = "-\(oldName)"
         guard oldFolder.lastPathComponent.hasSuffix(oldSuffix) else { return }
-        let parentPath = oldFolder.deletingLastPathComponent().path
-        try TeachingSecurityScopedAccess.withWritableAccess(toPath: parentPath) { writableParentURL in
+        let parent = oldFolder.deletingLastPathComponent()
+        try withSyncAccess(parent) { writableParentURL in
             let resolvedOldFolder = writableParentURL.appendingPathComponent(
                 oldFolder.lastPathComponent,
                 isDirectory: true
             )
-            guard fileManager.fileExists(atPath: resolvedOldFolder.path) else {
+            do {
+                _ = try fileManager.attributesOfItem(atPath: resolvedOldFolder.path)
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
                 throw RenameError.syncFolderMissing(resolvedOldFolder.path)
             }
 
@@ -458,20 +461,28 @@ enum TeachingStudentRenameService {
                 "随堂笔记·\(oldName).pdf": "随堂笔记·\(newName).pdf",
                 "随堂笔记·\(oldName).html": "随堂笔记·\(newName).html"
             ]
+            var enumerationFailure: Error?
             if let enumerator = fileManager.enumerator(
                 at: resolvedOldFolder,
                 includingPropertiesForKeys: [.isRegularFileKey],
-                options: [.skipsHiddenFiles]
+                options: [.skipsHiddenFiles],
+                errorHandler: { _, error in
+                    enumerationFailure = error
+                    return false
+                }
             ) {
                 for case let source as URL in enumerator {
                     let lowerName = source.lastPathComponent.lowercased()
-                    guard let entry = exactFileNames.first(where: { $0.key.lowercased() == lowerName }) else { continue }
+                    guard let entry = exactFileNames.first(where: { $0.key.lowercased() == lowerName }),
+                          try source.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { continue }
                     moves.append(FileMove(
                         source: source,
-                        destination: source.deletingLastPathComponent().appendingPathComponent(entry.value)
+                        destination: source.deletingLastPathComponent().appendingPathComponent(entry.value),
+                        syncRoot: writableParentURL
                     ))
                 }
             }
+            if let enumerationFailure { throw enumerationFailure }
             let lessonFolder = resolvedOldFolder.appendingPathComponent("1·教案", isDirectory: true)
             let splitNotebookSuffix = "·笔记按天切分内容相同"
             let splitNotebook = lessonFolder.appendingPathComponent(
@@ -483,10 +494,11 @@ enum TeachingStudentRenameService {
                     source: splitNotebook,
                     destination: lessonFolder.appendingPathComponent(
                         "随堂笔记·\(newName)\(splitNotebookSuffix)", isDirectory: true
-                    )
+                    ),
+                    syncRoot: writableParentURL
                 ))
             }
-            moves.append(FileMove(source: resolvedOldFolder, destination: resolvedNewFolder))
+            moves.append(FileMove(source: resolvedOldFolder, destination: resolvedNewFolder, syncRoot: writableParentURL))
             profile.syncBaseFolderPath = resolvedNewFolder.path
         }
     }
@@ -497,7 +509,9 @@ enum TeachingStudentRenameService {
             try withResolvedMove(move) { resolvedMove in
                 let sourcePath = resolvedMove.source.standardizedFileURL.path
                 let destinationPath = resolvedMove.destination.standardizedFileURL.path
-                guard fileManager.fileExists(atPath: sourcePath) else {
+                if resolvedMove.syncRoot != nil {
+                    _ = try fileManager.attributesOfItem(atPath: sourcePath)
+                } else if !fileManager.fileExists(atPath: sourcePath) {
                     throw RenameError.archiveFolderMissing(sourcePath)
                 }
                 guard destinations.insert(destinationPath).inserted else {
@@ -510,10 +524,30 @@ enum TeachingStudentRenameService {
         }
     }
 
+    private static func withSyncAccess<T>(_ root: URL, _ body: (URL) throws -> T) throws -> T {
+        do {
+            return try TeachingSecurityScopedAccess.withWritableAccess(toPath: root.path, body)
+        } catch where TeachingSecurityScopedAccess.isPermissionError(error) {
+            throw SyncFolderPermissionError(parent: root)
+        }
+    }
+
     private static func withResolvedMove<T>(
         _ move: FileMove,
         _ body: (FileMove) throws -> T
     ) throws -> T {
+        if let root = move.syncRoot {
+            return try withSyncAccess(root) { authorizedRoot in
+                func remap(_ url: URL) -> URL {
+                    let relative = url.pathComponents.dropFirst(root.pathComponents.count)
+                    let remapped = relative.reduce(authorizedRoot) { $0.appendingPathComponent($1) }
+                    return URL(fileURLWithPath: remapped.path, isDirectory: url.hasDirectoryPath)
+                }
+                return try body(FileMove(
+                    source: remap(move.source), destination: remap(move.destination), syncRoot: authorizedRoot
+                ))
+            }
+        }
         let sourceParent = move.source.deletingLastPathComponent()
         let destinationParent = move.destination.deletingLastPathComponent()
         guard sourceParent.standardizedFileURL.path == destinationParent.standardizedFileURL.path else {
@@ -530,8 +564,29 @@ enum TeachingStudentRenameService {
 
     private static func performMove(_ move: FileMove, fileManager: FileManager) throws -> FileMove {
         try withResolvedMove(move) { resolvedMove in
-            try fileManager.moveItem(at: resolvedMove.source, to: resolvedMove.destination)
-            return resolvedMove
+            guard resolvedMove.syncRoot != nil else {
+                try fileManager.moveItem(at: resolvedMove.source, to: resolvedMove.destination)
+                return resolvedMove
+            }
+            let coordinator = NSFileCoordinator()
+            var coordinationError: NSError?
+            var result: Result<FileMove, Error>?
+            coordinator.coordinate(
+                writingItemAt: resolvedMove.source, options: .forMoving,
+                writingItemAt: resolvedMove.destination, options: .forReplacing, error: &coordinationError
+            ) { source, destination in
+                result = Result {
+                    guard !fileManager.fileExists(atPath: destination.path) else {
+                        throw RenameError.destinationExists(destination.path)
+                    }
+                    coordinator.item(at: source, willMoveTo: destination)
+                    try fileManager.moveItem(at: source, to: destination)
+                    coordinator.item(at: source, didMoveTo: destination)
+                    return resolvedMove
+                }
+            }
+            if let result { return try result.get() }
+            throw coordinationError ?? TeachingCloudFileAccess.AccessError.coordination as NSError
         }
     }
 
@@ -565,7 +620,7 @@ enum TeachingStudentRenameService {
         for move in completedMoves.reversed() {
             do {
                 _ = try performMove(
-                    FileMove(source: move.destination, destination: move.source),
+                    FileMove(source: move.destination, destination: move.source, syncRoot: move.syncRoot),
                     fileManager: fileManager
                 )
             } catch {
@@ -574,8 +629,9 @@ enum TeachingStudentRenameService {
         }
         for rewrite in rewrites {
             do {
-                try TeachingCloudFileAccess.write(rewrite.originalData, to: rewrite.url,
-                    expectedDigest: TeachingCloudFileAccess.digest(rewrite.updatedData))
+                try LatestCloudFile.replaceForRename(
+                    rewrite.originalData, at: rewrite.url, matching: rewrite.updatedData, restoring: true
+                )
             } catch {
                 firstError = firstError ?? error
             }

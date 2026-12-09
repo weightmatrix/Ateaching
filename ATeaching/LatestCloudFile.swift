@@ -70,6 +70,32 @@ nonisolated enum LatestCloudFile {
         guard let result else { throw NSError(domain: "LatestCloudFile", code: 2) }
         return try result.get()
     }
+    /// Rename writes are part of a transaction and must never be queued as independent edits.
+    static func replaceForRename(_ data: Data, at url: URL, matching expected: Data, restoring: Bool = false) throws {
+        accessLock.lock(); defer { accessLock.unlock() }
+        var error: NSError?
+        var result: Result<Void, Error>?
+        NSFileCoordinator().coordinate(writingItemAt: url, options: .forReplacing, error: &error) { coordinated in
+            result = Result {
+                // A just-restored iCloud path may temporarily lack a current-version flag.
+                // Only restore bytes when the local file still matches this transaction.
+                if !restoring { try ready(coordinated) }
+                guard (NSFileVersion.unresolvedConflictVersionsOfItem(at: coordinated) ?? []).isEmpty else {
+                    throw TeachingCloudFileAccess.AccessError.conflict(coordinated.lastPathComponent)
+                }
+                let current = try Data(contentsOf: coordinated)
+                if restoring && current == data { return }
+                guard current == expected else {
+                    throw TeachingCloudFileAccess.AccessError.changed(coordinated.lastPathComponent)
+                }
+                try data.write(to: coordinated, options: .atomic)
+            }
+        }
+        if let result { return try result.get() }
+        if let error { throw error }
+        throw TeachingCloudFileAccess.AccessError.coordination
+    }
+
     /// Returns the authoritative snapshot, which can be a newer remote edit.
     static func write(_ data: Data, to url: URL, editedAt: Date, requiresExistingFile: Bool = false) throws -> Snapshot {
         accessLock.lock(); defer { accessLock.unlock() }
