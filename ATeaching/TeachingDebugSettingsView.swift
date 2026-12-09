@@ -10,6 +10,7 @@ struct TeachingDebugSettingsView: View {
     @State private var didLoad = false
     @State private var isExportingFrequentTiming = false
     @State private var frequentTimingMessage = ""
+    @State private var lessonPlanTimingMessage = ""
 
     var body: some View {
         AppSettingsPage(
@@ -61,6 +62,21 @@ struct TeachingDebugSettingsView: View {
                     Text(frequentTimingMessage)
                         .font(.footnote)
                         .textSelection(.enabled)
+                }
+            }
+
+            AppSettingsCard(title: "教案", systemImage: "book") {
+                Button("检测·教案", systemImage: "stopwatch") {
+                    do {
+                        let url = try LessonPlanOpenDiagnostics.export()
+                        lessonPlanTimingMessage = "已覆盖导出：\(url.path)"
+                    } catch {
+                        lessonPlanTimingMessage = error.localizedDescription
+                    }
+                }
+                .appGlassButtonStyle()
+                if !lessonPlanTimingMessage.isEmpty {
+                    Text(lessonPlanTimingMessage).font(.footnote).textSelection(.enabled)
                 }
             }
 
@@ -1485,5 +1501,53 @@ nonisolated enum TeachingNodeToMarkdownMigrationService {
             }
         }
         return path
+    }
+}
+
+
+@MainActor
+enum LessonPlanOpenDiagnostics {
+    private struct Trace {
+        let fileName: String
+        var events: [String] = []
+    }
+
+    private static var traces: [UUID: Trace] = [:]
+    private static var order: [UUID] = []
+
+    static func record(_ id: UUID, file: URL, stage: String, detail: String = "", since: ContinuousClock.Instant? = nil) {
+        if traces[id] == nil {
+            if order.count == 5 { traces.removeValue(forKey: order.removeFirst()) }
+            order.append(id)
+            traces[id] = Trace(fileName: file.lastPathComponent)
+        }
+        let duration = since.map { start in
+            let value = start.duration(to: .now).components
+            return String(format: " %.1f ms", Double(value.seconds) * 1_000 + Double(value.attoseconds) / 1e15)
+        } ?? ""
+        let summary = detail.isEmpty ? "" : " · " + detail
+        guard var trace = traces[id], trace.events.count < 80 else { return }
+        trace.events.append("- \(Date().formatted(.iso8601)) · \(stage)\(duration)\(summary)")
+        traces[id] = trace
+    }
+
+    static func errorDetails(_ error: Error) -> String {
+        let error = error as NSError
+        let line = (error.userInfo["WKJavaScriptExceptionLineNumber"] as? NSNumber)
+            .map { " · JavaScript 行 \($0)" } ?? ""
+        return "\(error.domain) (\(error.code))" + line
+    }
+
+    static func export() throws -> URL {
+        guard let id = order.last, let trace = traces[id] else {
+            throw NSError(domain: "LessonPlanOpenDiagnostics", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "请先从「教案」打开一个 Markdown 文件，再导出检测。"
+            ])
+        }
+        let body = trace.events.joined(separator: "\n")
+        let report = "# 检测·教案\n\n文件 \(trace.fileName)\n\n\(body)\n"
+        let url = try ArchiveStorage.ensureWorkspace().appendingPathComponent("检测.md")
+        try report.write(to: url, atomically: true, encoding: .utf8)
+        return url
     }
 }

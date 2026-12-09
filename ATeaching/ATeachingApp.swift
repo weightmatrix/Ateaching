@@ -60,6 +60,23 @@ struct ATeachingApp: App {
             CommandGroup(replacing: .systemServices) { }
         }
 
+        WindowGroup("教案", id: "lesson-plan-markdown-editor", for: String.self) { $filePath in
+            if let filePath {
+                MarkdownEditorView(fileURL: URL(fileURLWithPath: filePath), isLessonLab: true)
+                    .environment(\.font, .system(size: 14, weight: .regular))
+                    .modifier(TeachingSkinAppearance())
+            } else {
+                Text("未选择教案文件")
+            }
+        }
+        .defaultSize(width: 1080, height: 760)
+        .restorationBehavior(.disabled)
+        .defaultLaunchBehavior(.suppressed)
+        .handlesExternalEvents(matching: [])
+        .commands {
+            CommandGroup(replacing: .systemServices) { }
+        }
+
         WindowGroup(id: "nodemarkdown-editor", for: String.self) { $filePath in
             if let filePath {
                 NodeMarkdownEditorView(fileURL: URL(fileURLWithPath: filePath))

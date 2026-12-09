@@ -14,6 +14,7 @@ nonisolated struct TeachingMarkdownLabDocument {
         let source: Source?
         let range: NSRange
         fileprivate let headingLine: NSRange
+        fileprivate let headingLineIndex: Int
         fileprivate let metadataLine: NSRange?
     }
 
@@ -56,14 +57,11 @@ nonisolated struct TeachingMarkdownLabDocument {
 
     /// 1-based line numbers of protected (registered) H3 headings in `editorText`.
     var protectedH3EditorLines: Set<Int> {
-        let nsSource = source as NSString
         var lines = Set<Int>()
         var hiddenBefore = 0
         for package in packages {
             if package.id != nil {
-                let prefix = nsSource.substring(with: NSRange(location: 0, length: package.headingLine.location))
-                let sourceLine = prefix.reduce(into: 1) { if $1 == "\n" { $0 += 1 } }
-                lines.insert(max(1, sourceLine - hiddenBefore))
+                lines.insert(package.headingLineIndex + 1 - hiddenBefore)
             }
             if package.metadataLine != nil {
                 hiddenBefore += 1
@@ -256,6 +254,7 @@ nonisolated struct TeachingMarkdownLabDocument {
                 source: record?.source,
                 range: NSRange(location: headingLine.location, length: nextHeading - headingLine.location),
                 headingLine: headingLine,
+                headingLineIndex: syntax.lineIndex(at: headingLine.location),
                 metadataLine: record?.line
             ))
         }

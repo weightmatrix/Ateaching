@@ -308,7 +308,7 @@ struct LessonPlanManagementView: View {
 
         if entry.url.pathExtension.lowercased() == "md" {
             #if os(macOS)
-            openWindow(id: "markdown-editor", value: entry.url.path)
+            openWindow(id: "lesson-plan-markdown-editor", value: entry.url.path)
             #else
             markdownNavigationTarget = MarkdownNavigationTarget(id: entry.url.path)
             #endif

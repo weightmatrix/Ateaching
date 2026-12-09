@@ -38,6 +38,8 @@ struct ImmersiveMarkdownEditor: View {
     var onLessonInkEscape: () -> Void = {}
     var isLessonLab: Bool = false
     var isLessonPlanMother: Bool = false
+    var lessonPlanOpenID: UUID?
+    var lessonPlanSourceReady = true
     var protectedH3Lines: Set<Int> = []
     var onProtectedH3TabBlocked: (() -> Void)? = nil
     var onRequestMotherDeleteLine: ((Int) -> Void)? = nil
@@ -48,8 +50,11 @@ struct ImmersiveMarkdownEditor: View {
 
     var body: some View {
         if failed {
-            ContentUnavailableView("无法打开沉浸编辑", systemImage: "exclamationmark.triangle",
-                                   description: Text("可从渲染模式菜单返回原编辑器。"))
+            ContentUnavailableView(isLessonLab ? "无法打开上课模式" : "无法打开沉浸编辑",
+                                   systemImage: "exclamationmark.triangle",
+                                   description: Text(lessonPlanOpenID == nil
+                                        ? "可从渲染模式菜单返回原编辑器。"
+                                        : "可切换渲染模式，或在「设置 → Debug」导出【检测·教案】。"))
         } else {
             ImmersiveMarkdownSurface(
                 source: $source, targetOffset: $targetOffset, quickInputSettings: quickInputSettings, style: style, dark: colorScheme == .dark,
@@ -57,6 +62,7 @@ struct ImmersiveMarkdownEditor: View {
                 documentURL: documentURL, initialLine: initialLine, imageInsertionPolicy: imageInsertionPolicy,
                 lessonInk: lessonInk, onLessonInkEscape: onLessonInkEscape,
                 isLessonLab: isLessonLab, isLessonPlanMother: isLessonPlanMother,
+                lessonPlanOpenID: lessonPlanOpenID, lessonPlanSourceReady: lessonPlanSourceReady,
                 protectedH3Lines: protectedH3Lines, onProtectedH3TabBlocked: onProtectedH3TabBlocked,
                 onRequestMotherDeleteLine: onRequestMotherDeleteLine,
                 onScroll: onScroll, onFailure: { failed = true }
@@ -117,6 +123,8 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
     let onLessonInkEscape: () -> Void
     let isLessonLab: Bool
     let isLessonPlanMother: Bool
+    let lessonPlanOpenID: UUID?
+    let lessonPlanSourceReady: Bool
     let protectedH3Lines: Set<Int>
     let onProtectedH3TabBlocked: (() -> Void)?
     let onRequestMotherDeleteLine: ((Int) -> Void)?
@@ -169,6 +177,8 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
         private var lastTarget: Int?
         private var timeout: Task<Void, Never>?
         private var viewportLine: Int
+        private var pageStarted: ContinuousClock.Instant?
+        private var openedSource = false
 
         init(_ parent: ImmersiveMarkdownSurface) {
             self.parent = parent
@@ -176,6 +186,8 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
         }
 
         func makeWebView() -> WKWebView {
+            pageStarted = .now
+            recordOpen("WebKit 初始化")
             let configuration = WKWebViewConfiguration()
             configuration.websiteDataStore = .nonPersistent()
             configuration.setURLSchemeHandler(MarkdownLocalImageLoader(documentURL: parent.documentURL),
@@ -199,17 +211,18 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 indexURL = url
                 view.loadFileURL(url, allowingReadAccessTo: directory.deletingLastPathComponent())
             } else {
-                Task { @MainActor [weak self] in self?.fail() }
+                Task { @MainActor [weak self] in self?.fail("缺少沉浸编辑资源") }
             }
             timeout = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .seconds(8))
                 guard !Task.isCancelled, let self, !self.ready else { return }
-                self.fail()
+                self.fail("WebKit 就绪超时")
             }
             return view
         }
 
         func close() {
+            recordOpen(openedSource ? "关闭教案编辑器" : "关闭尚未打开的教案编辑器", since: pageStarted)
             timeout?.cancel()
             parent.commitBridge.commitPendingText()
             webView?.configuration.userContentController.removeScriptMessageHandler(forName: "immersive")
@@ -224,7 +237,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
         }
 
         private func sync() {
-            guard ready else { return }
+            guard ready, parent.lessonPlanSourceReady else { return }
             if parent.source != lastPublished {
                 epoch += 1
                 editableSource = NSMutableString(string: parent.source.text)
@@ -236,13 +249,14 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 #else
                 let nativeMenu = false
                 #endif
+                recordOpen("提交教案给 WebKit", detail: "轮次 \(epoch)，受保护 H3 \(parent.protectedH3Lines.count)")
                 send("window.immersive.open(text, epoch, line, diagramURL, nativeMenu, requiresH3ForImages, lessonMode)", [
                     "nativeMenu": nativeMenu,
                     "lessonMode": parent.isLessonLab,
                     "requiresH3ForImages": parent.imageInsertionPolicy != nil,
                     "text": parent.source.text, "epoch": epoch, "line": viewportLine,
                     "diagramURL": markdownWebAssetURL(fileName: "mermaid.min.js")?.absoluteString ?? ""
-                ])
+                ], opening: true)
                 didOpen = true
             }
             let shortcuts = ["plain": parent.plainBodyShortcut, "continue": parent.continueNumberShortcut]
@@ -313,9 +327,25 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
             properties["--\(name)-color"] = "rgb(\(rgb.map { String(Int((min(1, max(0, $0)) * 255).rounded())) }.joined(separator: ",")))"
         }
 
-        private func send(_ script: String, _ values: [String: Any]) {
+        private func recordOpen(_ stage: String, detail: String = "", since: ContinuousClock.Instant? = nil) {
+            guard let id = parent.lessonPlanOpenID else { return }
+            LessonPlanOpenDiagnostics.record(id, file: parent.documentURL, stage: stage, detail: detail, since: since)
+        }
+
+        private func send(_ script: String, _ values: [String: Any], opening: Bool = false) {
+            let started = ContinuousClock.now
             webView?.callAsyncJavaScript(script, arguments: values, in: nil, in: .page) { [weak self] result in
-                if case .failure = result { self?.fail() }
+                guard let self, self.webView != nil else { return }
+                switch result {
+                case .success where opening:
+                    self.openedSource = true
+                    self.recordOpen("WebKit 打开教案完成", since: started)
+                case .success:
+                    break
+                case .failure(let error):
+                    let operation = String(script.prefix(while: { $0 != "(" }))
+                    self.fail("WebKit 调用失败 · " + operation, error: error)
+                }
             }
         }
 
@@ -326,8 +356,10 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
             parent.source = snapshot
         }
 
-        private func fail() {
+        private func fail(_ stage: String, error: Error? = nil) {
             guard webView != nil else { return }
+            let detail = error.map(LessonPlanOpenDiagnostics.errorDetails) ?? ""
+            recordOpen(stage, detail: detail, since: pageStarted)
             parent.commitBridge.commitPendingText()
             parent.onFailure()
         }
@@ -338,6 +370,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
             if kind == "ready", !ready {
                 timeout?.cancel()
                 ready = true
+                recordOpen("WebKit 已就绪", since: pageStarted)
                 parent.commitBridge.commitHandler = { [weak self] in self?.publishSource() }
                 sync()
                 return
@@ -406,7 +439,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                     guard change.count == 3, let start = change[0] as? Int, let end = change[1] as? Int,
                           let text = change[2] as? String,
                           start >= previousEnd, end >= start, end <= editableSource.length else {
-                        fail()
+                        fail("WebKit 编辑偏移无效")
                         return
                     }
                     edits.append((NSRange(location: start, length: end - start), text))
@@ -658,9 +691,15 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
             action.targetFrame?.isMainFrame == true && action.request.url == indexURL ? .allow : .cancel
         }
 
-        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { fail() }
-        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { fail() }
-        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { fail() }
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            fail(openedSource ? "WebKit 已打开后进程退出" : "WebKit 尚未打开时进程退出")
+        }
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            fail("WebKit 导航未启动", error: error)
+        }
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            fail("WebKit 导航失败", error: error)
+        }
     }
 }
 

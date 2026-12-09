@@ -1106,6 +1106,8 @@ struct MarkdownEditorView: View {
     private var usesFloatingLightToolbar: Bool {
         AppBackgroundSettingsStore.load().designStyle == .floatingLight
     }
+    private var isLessonPlanMother: Bool { isLessonLab && !deletesLessonPackageOnHeadingRemoval }
+    @State private var lessonPlanOpenID = UUID()
     private var usesLessonControls: Bool { courseAppearance != nil || isLessonLab }
     private var courseColorScheme: NodeMarkdownPreferredScheme? { courseAppearance?.wrappedValue.colorScheme }
     private var courseBackground: MarkdownColorRecord? { courseAppearance?.wrappedValue.background }
@@ -1224,7 +1226,8 @@ struct MarkdownEditorView: View {
         self.lessonUpdateRefresh = lessonUpdateRefresh
         self.onSaveLessonPackages = onSaveLessonPackages
         _textKit2CommitBridge = StateObject(wrappedValue: Self.makeCommitBridge(requestedAt: openRequestedAt))
-        let mode = Self.restoredRenderMode(isCourse: courseAppearance != nil)
+        let mode: MarkdownRenderMode = isLessonLab && !deletesLessonPackageOnHeadingRemoval
+            ? .immersive : Self.restoredRenderMode(isCourse: courseAppearance != nil)
         _renderMode = State(initialValue: mode)
         #if os(macOS)
         _viewportBridge = StateObject(wrappedValue: MarkdownDualScrollSyncBridge(syncsPanes: mode == .dual))
@@ -1409,7 +1412,9 @@ struct MarkdownEditorView: View {
             documentURL: fileURL, initialLine: viewportBridge.sourceLine ?? 0,
             lessonInk: lessonInk, onLessonInkEscape: stopLessonInk,
             isLessonLab: isLessonLab,
-            isLessonPlanMother: isLessonLab && !deletesLessonPackageOnHeadingRemoval,
+            isLessonPlanMother: isLessonPlanMother,
+            lessonPlanOpenID: isLessonPlanMother ? lessonPlanOpenID : nil,
+            lessonPlanSourceReady: !isLessonPlanMother || lessonDocument != nil,
             protectedH3Lines: isLessonLab ? (lessonDocument?.protectedH3EditorLines(in: markdownSource.text) ?? []) : [],
             onProtectedH3TabBlocked: showProtectedH3TabBlockedToast,
             onRequestMotherDeleteLine: deleteProtectedH3PackageAtEditorLine,
@@ -1465,6 +1470,10 @@ struct MarkdownEditorView: View {
             activeSearchRange: activeSearchRange, commitBridge: textKit2CommitBridge,
             documentURL: fileURL, initialLine: 0,
             lessonInk: lessonInk, onLessonInkEscape: stopLessonInk,
+            isLessonLab: isLessonLab,
+            isLessonPlanMother: isLessonPlanMother,
+            lessonPlanOpenID: isLessonPlanMother ? lessonPlanOpenID : nil,
+            lessonPlanSourceReady: !isLessonPlanMother || lessonDocument != nil,
             protectedH3Lines: isLessonLab ? (lessonDocument?.protectedH3EditorLines(in: markdownSource.text) ?? []) : [],
             onProtectedH3TabBlocked: showProtectedH3TabBlockedToast,
             onScroll: { _ in }
@@ -1740,6 +1749,7 @@ struct MarkdownEditorView: View {
         }
         .onChange(of: renderMode) { _, newValue in
             textKit2CommitBridge.commitPendingText()
+            guard !isLessonPlanMother else { return }
             let key = courseAppearance == nil ? Self.renderModeDefaultsKey : Self.courseRenderModeDefaultsKey
             UserDefaults.standard.set(newValue.rawValue, forKey: key)
         }
@@ -2460,6 +2470,10 @@ struct MarkdownEditorView: View {
     private func loadFile() {
         let traceStart = MarkdownInteractionTrace.now
         let profileStart = MarkdownEditorPerformanceProbe.start()
+        let readStarted = ContinuousClock.now
+        if isLessonPlanMother {
+            LessonPlanOpenDiagnostics.record(lessonPlanOpenID, file: fileURL, stage: "读取开始")
+        }
         do {
             let rawText = try withFileAccess {
                 let data = try TeachingCloudFileAccess.read(fileURL)
@@ -2469,9 +2483,18 @@ struct MarkdownEditorView: View {
             }
             let text: String
             if isLessonLab {
+                let parseStarted = ContinuousClock.now
+                if isLessonPlanMother {
+                    LessonPlanOpenDiagnostics.record(lessonPlanOpenID, file: fileURL, stage: "读取完成",
+                        detail: "UTF-16 \(rawText.utf16.count)", since: readStarted)
+                }
                 let document = try TeachingMarkdownLabDocument(source: rawText)
                 lessonDocument = document
                 text = document.editorText
+                if isLessonPlanMother {
+                    LessonPlanOpenDiagnostics.record(lessonPlanOpenID, file: fileURL, stage: "解析完成",
+                        detail: "H3 \(document.packages.count)，可见 UTF-16 \(text.utf16.count)", since: parseStarted)
+                }
             } else {
                 text = rawText
             }
@@ -2489,6 +2512,10 @@ struct MarkdownEditorView: View {
                 details: MarkdownEditorPerformanceProbe.textDetails(text)
             )
         } catch {
+            if isLessonPlanMother {
+                LessonPlanOpenDiagnostics.record(lessonPlanOpenID, file: fileURL,
+                    stage: "读取或解析失败", detail: LessonPlanOpenDiagnostics.errorDetails(error))
+            }
             textKit2CommitBridge.interactionTrace?.stage("open.readFailed", since: traceStart)
             cloudFileError = error.localizedDescription
             saveState = .failed
