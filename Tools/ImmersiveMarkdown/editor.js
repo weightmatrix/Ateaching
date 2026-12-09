@@ -12,7 +12,7 @@ import "../../ATeaching/MarkdownAssets/markdown-shared.css"
 import "./editor.css"
 import {installScrollThumb} from "./scroll-thumb.js"
 import {createBodyFlickerDiagnostics} from "./body-flicker-diagnostics.js"
-import {createStructuredLecture} from "./structured-lecture.js"
+import {createStructuredLecture, decorateEditableLecture} from "./structured-lecture.js"
 import {createLessonInk} from "./lesson-ink.js"
 
 const {fragment, mathAt, renderMathText, levelPrefixLabel, levelPrefixUsesOrdinal, nextNumberedPrefix} = window.markdownContent
@@ -1023,6 +1023,9 @@ const preview = ViewPlugin.fromClass(class {
         }
       }
     })
+    if (classroomHierarchy && lecturePresentation === "structure") {
+      decorateEditableLecture(syntaxTree(state), state.doc, view.visibleRanges, lineClass)
+    }
     if (classroomHierarchy && lectureDecorationLevels.size) {
       const sections = lectureSections(syntaxTree(state)).filter(section => lectureDecorationLevels.has(section.level))
       for (const visible of view.visibleRanges) {
@@ -1322,6 +1325,7 @@ window.immersive = {
   open(text, nextEpoch, line, bundledDiagramURL, nativeMenu = false, requiresH3ForImages = false, lessonMode = false, protectedRows = []) {
     classroomHierarchy = lessonMode
     document.documentElement.classList.toggle("md-lecture-editor", lessonMode)
+    document.documentElement.classList.toggle("md-lecture-editable", lessonMode && lecturePresentation === "structure")
     diagramURL = bundledDiagramURL
     epoch = nextEpoch
     lastScrollLine = undefined
@@ -1526,10 +1530,14 @@ window.immersive = {
     lectureDecorationLevels = nextLevels
     document.documentElement.classList.toggle("md-lecture-bounded", Boolean(properties["--lecture-width"]))
     document.documentElement.classList.toggle("md-lecture-number-style", Boolean(properties["--lecture-number-size"]))
+    const nextPresentation = properties["--lecture-presentation"]
+    const presentationChanged = nextPresentation !== lecturePresentation
+    lecturePresentation = nextPresentation
+    document.documentElement.classList.toggle("md-lecture-editable", classroomHierarchy && lecturePresentation === "structure")
     const effects = anchor ? [anchor] : []
-    if (highlightsChanged || prefixesChanged || anchor && classroomHierarchy) effects.push(refreshPreviewDecorations.of(null))
+    if (highlightsChanged || prefixesChanged || classroomHierarchy && (anchor || presentationChanged))
+      effects.push(refreshPreviewDecorations.of(null))
     if (effects.length) editor?.dispatch({effects})
-    lecturePresentation = properties["--lecture-presentation"]
     if (editor) {
       const offset = lastScrollLine == null
         ? editor.state.selection.main.head : editor.state.doc.line(Math.min(lastScrollLine + 1, editor.state.doc.lines)).from

@@ -263,7 +263,75 @@ html:not(.md-editor-indicator-off, .md-editor-indicator-wash) .cm-editor .md-cla
 
 .cm-editor .md-classroom-plain-marker { font-size: 0; line-height: 0; padding-block: 0; }
 
-/* Classroom and lesson-plan presentation while the underlying editor keeps its source. */
+/* Editable Structure preset. Keep the source rows in the editor's block flow. */
+.md-lecture-editable {
+  --lecture-tile-accent: #4774aa;
+  --lecture-tile-offset: clamp(24px, 11%, 116px);
+  --lecture-tile-surface: color-mix(in srgb, var(--paper) 94%, var(--ink));
+}
+.md-lecture-editable.dark { --lecture-tile-accent: #8aafe0; }
+.md-lecture-editable .cm-editor .md-lecture-topic-title {
+  box-sizing: border-box;
+  width: fit-content;
+  min-width: min(9em, 100%);
+  max-width: 100%;
+  padding-inline-end: clamp(22px, 4vw, 48px);
+  padding-block-start: max(14px, calc(var(--md-before, 0px) + var(--lecture-row-spacing, 0px)));
+  padding-block-end: max(14px, var(--md-after, 0px));
+  border-radius: 19px;
+  background-color: color-mix(in srgb, var(--lecture-tile-accent) 13%, var(--paper));
+  overflow-wrap: anywhere;
+}
+.md-lecture-editable .cm-editor .md-lecture-category {
+  border-block-start: 1px solid color-mix(in srgb, var(--ink) 13%, transparent);
+  padding-block-start: max(12px, var(--md-before, 0px));
+  padding-block-end: max(7px, var(--md-after, 0px));
+}
+.md-lecture-editable .cm-editor .md-lecture-keyword {
+  box-sizing: border-box;
+  width: fit-content;
+  min-width: min(4.5em, 100%);
+  max-width: calc(100% - var(--lecture-tile-offset));
+  padding-inline-end: 18px;
+  padding-block-start: max(5px, var(--md-before, 0px));
+  padding-block-end: max(5px, var(--md-after, 0px));
+  border-radius: 13px;
+  background-color: color-mix(in srgb, var(--lecture-tile-accent) 10%, var(--paper));
+  overflow-wrap: anywhere;
+}
+.md-lecture-editable .cm-editor .md-lecture-inset { margin-inline-start: var(--lecture-tile-offset); }
+.md-lecture-editable .cm-editor :is(.md-lecture-main-text, .md-lecture-note).md-lecture-start {
+  margin-inline-end: var(--lecture-tile-offset);
+}
+.md-lecture-editable .cm-editor .md-lecture-main-text {
+  padding-inline-end: 16px;
+  padding-block-start: max(6px, var(--md-before, 0px));
+  padding-block-end: max(6px, var(--md-after, 0px));
+  background-color: var(--lecture-tile-surface);
+}
+.md-lecture-editable .cm-editor .md-lecture-main-text.md-lecture-block-first {
+  border-start-start-radius: 16px;
+  border-start-end-radius: 16px;
+}
+.md-lecture-editable .cm-editor .md-lecture-main-text.md-lecture-block-last {
+  border-end-start-radius: 16px;
+  border-end-end-radius: 16px;
+}
+.md-lecture-editable .cm-editor .md-lecture-main-text.md-lecture-block-first.md-lecture-block-last {
+  box-sizing: border-box;
+  width: fit-content;
+  min-width: min(14em, calc(100% - var(--lecture-tile-offset)));
+  max-width: calc(100% - var(--lecture-tile-offset));
+  overflow-wrap: anywhere;
+}
+.md-lecture-editable .cm-editor .md-lecture-note {
+  box-shadow: inset 1px 0 color-mix(in srgb, var(--lecture-tile-accent) 25%, transparent);
+}
+@media (max-width: 620px) {
+  .md-lecture-editable { --lecture-tile-offset: 0px; }
+}
+
+/* The separate Mosaic reading surface. */
 main { position: relative; }
 .cm-editor.md-structure-source-hidden { visibility: hidden; pointer-events: none; }
 .md-structure-panel {
