@@ -2289,7 +2289,7 @@ struct MarkdownEditorView: View {
                     selectRenderMode(mode)
                 } label: {
                     HStack {
-                        Text(mode.menuTitle)
+                        Text(usesLessonControls && mode == .immersive ? "上课模式" : mode.menuTitle)
                         if renderMode == mode {
                             Image(systemName: "checkmark")
                         }
