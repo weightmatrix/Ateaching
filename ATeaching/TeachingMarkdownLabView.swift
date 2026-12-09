@@ -124,6 +124,16 @@ struct TeachingMarkdownLabView: View {
                         notebook: selection.notebook
                     )
                 },
+                onReorder: { sourceID, targetID in
+                    moveLessonPackage(
+                        sourceID: sourceID,
+                        fromPlan: selection.plan,
+                        toPlan: selection.plan,
+                        afterHeadingTitle: nil,
+                        relativeToPackage: targetID,
+                        notebook: selection.notebook
+                    )
+                },
                 onInsert: { ids in
                     lessonSelection = nil
                     requestInsertion(ids, selection: selection)
@@ -526,6 +536,7 @@ struct TeachingMarkdownLabView: View {
         fromPlan: URL,
         toPlan: URL,
         afterHeadingTitle: String?,
+        relativeToPackage: UUID? = nil,
         notebook: URL
     ) {
         guard let student = classroom.student else { return }
@@ -535,9 +546,12 @@ struct TeachingMarkdownLabView: View {
                 fromPlan: fromPlan,
                 toPlan: toPlan,
                 afterHeadingTitle: afterHeadingTitle,
+                relativeToPackage: relativeToPackage,
                 student: student
             )
-            updateStatus = "已将题目移至「\(toPlan.deletingPathExtension().lastPathComponent)」并同步清单。"
+            updateStatus = relativeToPackage == nil
+                ? "已将题目移至「\(toPlan.deletingPathExtension().lastPathComponent)」并同步清单。"
+                : "已调整教案题目顺序并同步清单。"
             Task { await chooseLessonPackages(for: notebook, plan: fromPlan) }
         } catch {
             errorMessage = error.localizedDescription
@@ -863,11 +877,17 @@ private struct TeachingMarkdownLabLessonPicker: View {
     let canUndoLastInsert: Bool
     let onSelectPlan: (URL) -> Void
     let onMovePackage: (UUID, URL, String?) -> Void
+    let onReorder: (UUID, UUID) -> Void
     let onInsert: ([UUID]) -> Void
     let onRemoveCompleted: (UUID) -> Void
     let onUndoLastInsert: () -> Void
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var styleSettings = MarkdownEditorSettingsCenter.shared
     @State private var selected: [UUID] = []
+    @State private var dragScope = UUID().uuidString
+    @State private var dropTarget: UUID?
+
+    private var style: MarkdownDocumentStyle { styleSettings.documentStyle(isLessonLab: true) }
 
     private var otherPlans: [URL] {
         availablePlans.filter { $0.standardizedFileURL != currentPlan.standardizedFileURL }
@@ -903,74 +923,97 @@ private struct TeachingMarkdownLabLessonPicker: View {
             if !rows.contains(where: { $0.level == 3 }) {
                 ContentUnavailableView("教案还没有已入库的题", systemImage: "book.closed")
             } else {
-                List(rows) { row in
-                    if row.level == 1 {
-                        Text(row.task)
-                            .font(.headline)
-                            .padding(.top, 4)
-                    } else if row.level == 2 {
-                        Text(row.task)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .padding(.leading, 10)
-                    } else if let uuid = UUID(uuidString: row.sourceID) {
-                        let isDone = row.status == 1
-                        HStack {
-                            Button {
-                                guard !isDone else { return }
-                                if let index = selected.firstIndex(of: uuid) {
-                                    selected.remove(at: index)
-                                } else {
-                                    selected.append(uuid)
-                                }
-                            } label: {
-                                Label(
-                                    isDone ? "\(row.task) · 已插入" : row.task,
-                                    systemImage: isDone || selected.contains(uuid) ? "checkmark.circle.fill" : "circle"
-                                )
-                                .foregroundStyle(isDone ? .secondary : .primary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(isDone)
-
-                            if !otherPlans.isEmpty {
-                                Menu("移至") {
-                                    ForEach(otherPlans, id: \.self) { plan in
-                                        let headings = (try? TeachingMarkdownLabStorage.readDocument(plan).sectionHeadings) ?? []
-                                        if headings.isEmpty {
-                                            Button(plan.deletingPathExtension().lastPathComponent) {
-                                                onMovePackage(uuid, plan, nil)
-                                            }
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(rows) { row in
+                            if row.level <= 2 {
+                                MarkdownOutlineLabel(title: row.task, level: row.level, style: style)
+                                    .padding(.leading, CGFloat(row.level - 1) * 7)
+                                    .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
+                            } else if let uuid = UUID(uuidString: row.sourceID) {
+                                let isDone = row.status == 1
+                                HStack {
+                                    Button {
+                                        guard !isDone else { return }
+                                        if let index = selected.firstIndex(of: uuid) {
+                                            selected.remove(at: index)
                                         } else {
-                                            Menu(plan.deletingPathExtension().lastPathComponent) {
-                                                Button("教案末尾") {
-                                                    onMovePackage(uuid, plan, nil)
-                                                }
-                                                Divider()
-                                                ForEach(Array(headings.enumerated()), id: \.offset) { _, heading in
-                                                    Button("\(heading.level == 1 ? "# " : "## ")\(heading.title) 之后") {
-                                                        onMovePackage(uuid, plan, heading.title)
+                                            selected.append(uuid)
+                                        }
+                                    } label: {
+                                        Label(
+                                            title: {
+                                                MarkdownOutlineLabel(title: isDone ? "\(row.task) · 已插入" : row.task,
+                                                                     level: row.level, style: style)
+                                            },
+                                            icon: {
+                                                Image(systemName: isDone || selected.contains(uuid) ? "checkmark.circle.fill" : "circle")
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                        )
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(isDone)
+
+                                    if !otherPlans.isEmpty {
+                                        Menu("移至") {
+                                            ForEach(otherPlans, id: \.self) { plan in
+                                                let headings = (try? TeachingMarkdownLabStorage.readDocument(plan).sectionHeadings) ?? []
+                                                if headings.isEmpty {
+                                                    Button(plan.deletingPathExtension().lastPathComponent) {
+                                                        onMovePackage(uuid, plan, nil)
+                                                    }
+                                                } else {
+                                                    Menu(plan.deletingPathExtension().lastPathComponent) {
+                                                        Button("教案末尾") {
+                                                            onMovePackage(uuid, plan, nil)
+                                                        }
+                                                        Divider()
+                                                        ForEach(Array(headings.enumerated()), id: \.offset) { _, heading in
+                                                            Button("\(heading.level == 1 ? "# " : "## ")\(heading.title) 之后") {
+                                                                onMovePackage(uuid, plan, heading.title)
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
                                         }
+                                        .menuStyle(.borderlessButton)
+                                        .controlSize(.small)
+                                    }
+
+                                    if isDone {
+                                        Button("移除", role: .destructive) {
+                                            onRemoveCompleted(uuid)
+                                        }
+                                        .buttonStyle(.borderless)
+                                        .controlSize(.small)
                                     }
                                 }
-                                .menuStyle(.borderlessButton)
-                                .controlSize(.small)
-                            }
-
-                            if isDone {
-                                Button("移除", role: .destructive) {
-                                    onRemoveCompleted(uuid)
+                                .padding(.leading, 14)
+                                .frame(minHeight: 28)
+                                .contentShape(Rectangle())
+                                .background(dropTarget == uuid ? Color.accentColor.opacity(0.12) : Color.clear)
+                                .draggable(dragScope + ":" + uuid.uuidString)
+                                .dropDestination(for: String.self) { items, _ in
+                                    guard items.count == 1, let item = items.first,
+                                          item.hasPrefix(dragScope + ":"),
+                                          let sourceID = UUID(uuidString: String(item.dropFirst(dragScope.count + 1))),
+                                          sourceID != uuid else { return false }
+                                    onReorder(sourceID, uuid)
+                                    return true
+                                } isTargeted: { active in
+                                    if active {
+                                        dropTarget = uuid
+                                    } else if dropTarget == uuid {
+                                        dropTarget = nil
+                                    }
                                 }
-                                .buttonStyle(.borderless)
-                                .controlSize(.small)
                             }
+                            Divider()
                         }
-                        .padding(.leading, 20)
                     }
                 }
             }
@@ -981,6 +1024,8 @@ private struct TeachingMarkdownLabLessonPicker: View {
                     .disabled(selected.isEmpty)
             }
         }
+        .buttonStyle(.borderless)
+        .focusEffectDisabled()
         .padding()
         .frame(minWidth: 460, minHeight: 380)
     }
@@ -1224,13 +1269,32 @@ enum TeachingMarkdownLabStorage {
         return url
     }
 
+    private static func reorderLessonPackage(
+        _ sourceID: UUID, relativeTo targetID: UUID, in plan: URL
+    ) throws {
+        let baseline = try readDocument(plan)
+        let moved = try baseline.movingPackage(sourceID, relativeTo: targetID)
+        if baseline.source != moved.source {
+            try writeAssignedIDs(Data(moved.source.utf8), replacing: Data(baseline.source.utf8), in: plan)
+        }
+    }
+
     static func moveLessonPackage(
         sourceID: UUID,
         fromPlan: URL,
         toPlan: URL,
         afterHeadingTitle: String?,
+        relativeToPackage: UUID? = nil,
         student: Int
     ) throws {
+        if let relativeToPackage {
+            guard fromPlan.standardizedFileURL == toPlan.standardizedFileURL else {
+                throw TeachingMarkdownLabDocument.DocumentError.invalidInsertion
+            }
+            try reorderLessonPackage(sourceID, relativeTo: relativeToPackage, in: fromPlan)
+            try syncStudentCompletionChecklist(for: student, planURL: toPlan)
+            return
+        }
         let fromDoc = try readDocument(fromPlan)
         let (newFromSource, rawPackage) = try fromDoc.removingPackage(id: sourceID)
         let rebasedRaw = TeachingMarkdownLabDocument.rebasingInlineLinks(
@@ -2076,9 +2140,18 @@ extension TeachingMarkdownLabStorage {
         fromPlan: URL,
         toPlan: URL,
         afterHeadingTitle: String?,
+        relativeToPackage: UUID? = nil,
         studentFolder: URL,
         studentName: String
     ) throws {
+        if let relativeToPackage {
+            guard fromPlan.standardizedFileURL == toPlan.standardizedFileURL else {
+                throw TeachingMarkdownLabDocument.DocumentError.invalidInsertion
+            }
+            try reorderLessonPackage(sourceID, relativeTo: relativeToPackage, in: fromPlan)
+            try syncStudentCompletionChecklist(in: studentFolder, studentName: studentName, planURL: toPlan)
+            return
+        }
         let fromDoc = try readDocument(fromPlan)
         let (newFromSource, rawPackage) = try fromDoc.removingPackage(id: sourceID)
         let rebasedRaw = TeachingMarkdownLabDocument.rebasingInlineLinks(
@@ -2301,6 +2374,7 @@ struct TeachingMarkdownCourseView: View {
                             .disabled(isFinishing)
                         }
                         .buttonStyle(.borderless)
+                        .focusEffectDisabled()
                         .disabled(isFinishing)
                     )
                 )
@@ -2501,6 +2575,16 @@ struct TeachingMarkdownCourseView: View {
                         fromPlan: selection.plan,
                         toPlan: targetPlan,
                         afterHeadingTitle: afterHeading,
+                        notebook: selection.notebook
+                    )
+                },
+                onReorder: { sourceID, targetID in
+                    moveLessonPackage(
+                        sourceID: sourceID,
+                        fromPlan: selection.plan,
+                        toPlan: selection.plan,
+                        afterHeadingTitle: nil,
+                        relativeToPackage: targetID,
                         notebook: selection.notebook
                     )
                 },
@@ -2744,6 +2828,7 @@ struct TeachingMarkdownCourseView: View {
         fromPlan: URL,
         toPlan: URL,
         afterHeadingTitle: String?,
+        relativeToPackage: UUID? = nil,
         notebook: URL
     ) {
         Task {
@@ -2755,11 +2840,14 @@ struct TeachingMarkdownCourseView: View {
                         fromPlan: fromPlan,
                         toPlan: toPlan,
                         afterHeadingTitle: afterHeadingTitle,
+                        relativeToPackage: relativeToPackage,
                         studentFolder: folder,
                         studentName: student.name
                     )
                 }
-                updateStatus = "已将题目移至「\(toPlan.deletingPathExtension().lastPathComponent)」并同步清单。"
+                updateStatus = relativeToPackage == nil
+                    ? "已将题目移至「\(toPlan.deletingPathExtension().lastPathComponent)」并同步清单。"
+                    : "已调整教案题目顺序并同步清单。"
                 await chooseLessonPackages(for: notebook, plan: fromPlan)
             } catch {
                 errorMessage = error.localizedDescription

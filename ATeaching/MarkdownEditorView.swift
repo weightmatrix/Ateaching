@@ -307,6 +307,7 @@ struct MarkdownHeading: Identifiable, Hashable {
     let level: Int
     let title: String
     let utf16Offset: Int
+    var isTopLevel = false
 
     var id: String { "\(level)-\(utf16Offset)-\(title)" }
 }
@@ -1148,7 +1149,7 @@ struct MarkdownEditorView: View {
     @State private var pendingSearchResultsWorkItem: DispatchWorkItem?
 
     @State private var showTOCPopover = false
-    @State private var tocMaxLevel = 3
+    @AppStorage("MarkdownEditor.tocMaxLevel") private var tocMaxLevel = 3
 
     @State private var targetUTF16Offset: Int?
 
@@ -1175,6 +1176,7 @@ struct MarkdownEditorView: View {
     @State private var pendingMotherH3DeleteTask: Task<Void, Never>?
     @State private var searchGeneration = 0
     @State private var syntaxHeadings: [MarkdownHeading] = []
+    @State private var outlineSource: MarkdownEditorSource?
     @StateObject private var textKit2CommitBridge: MarkdownTextKit2CommitBridge
     #if os(macOS)
     @StateObject private var viewportBridge: MarkdownDualScrollSyncBridge
@@ -1332,6 +1334,7 @@ struct MarkdownEditorView: View {
             .labelStyle(.iconOnly)
             .buttonStyle(.plain)
             .menuStyle(.borderlessButton)
+            .focusEffectDisabled()
 
             Spacer(minLength: 8)
 
@@ -1617,7 +1620,12 @@ struct MarkdownEditorView: View {
             guard !Task.isCancelled else { return }
             let syntax = await Task.detached(priority: .utility) { NormalMarkdownSyntax.parse(source) }.value
             guard !Task.isCancelled, markdownSource == snapshot else { return }
-            syntaxHeadings = syntax.headings.map { MarkdownHeading(level: $0.level, title: $0.title, utf16Offset: $0.offset) }
+            outlineSource = snapshot
+            let topLevelOffsets = Set(syntax.units.lazy.filter { $0.kind == .heading }.map { $0.range.location })
+            syntaxHeadings = syntax.headings.map {
+                MarkdownHeading(level: $0.level, title: $0.title, utf16Offset: $0.offset,
+                                isTopLevel: topLevelOffsets.contains($0.offset))
+            }
         }
         .onChange(of: markdownSource) { previous, newSource in
             if isLessonLab, let lessonDocument, lessonDocument.packages.contains(where: { $0.id != nil }),
@@ -1877,6 +1885,7 @@ struct MarkdownEditorView: View {
         .buttonStyle(MarkdownToolbarButtonStyle())
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
+        .focusEffectDisabled()
     }
 
     private var compactDocumentMenu: some View {
@@ -2233,13 +2242,39 @@ struct MarkdownEditorView: View {
             MarkdownTOCPanelView(
                 headings: headings,
                 lessonStyle: usesLessonControls ? documentStyle : nil,
-                maxLevel: $tocMaxLevel
+                maxLevel: $tocMaxLevel,
+                allowsReordering: !isLessonInkActive,
+                onMove: moveOutlineSection
             ) { selected in
                 targetUTF16Offset = selected.utf16Offset
                 showTOCPopover = false
             }
             .frame(width: 280, height: 380)
             .padding(12)
+        }
+    }
+
+    private func moveOutlineSection(_ source: MarkdownHeading, relativeTo target: MarkdownHeading) {
+        textKit2CommitBridge.commitPendingText()
+        guard outlineSource == markdownSource,
+              source.isTopLevel, target.isTopLevel, source.level == target.level else { return }
+        let text = markdownSource.text as NSString
+        let from = text.lineRange(for: NSRange(location: source.utf16Offset, length: 0)).location
+        let to = text.lineRange(for: NSRange(location: target.utf16Offset, length: 0)).location
+        do {
+            if isLessonLab, let lessonDocument {
+                let baseline = try lessonDocument.storingEditorText(markdownSource.text)
+                let moved = try baseline.movingSection(from: from, relativeTo: to, inEditorText: true)
+                self.lessonDocument = moved
+                markdownSource.text = moved.editorText
+            } else {
+                markdownSource.text = try TeachingMarkdownLabDocument.reorderingSections(
+                    in: markdownSource.text, from: from, relativeTo: to
+                )
+            }
+            saveFile()
+        } catch {
+            cloudFileError = error.localizedDescription
         }
     }
 
@@ -2696,6 +2731,7 @@ struct MarkdownEditorView: View {
 private struct MarkdownToolbarButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         MarkdownToolbarButtonFace(configuration: configuration)
+            .focusEffectDisabled()
     }
 }
 
@@ -3722,67 +3758,109 @@ func markdownFindSearchRanges(in text: NSString, query: String) -> [NSRange] {
     return ranges
 }
 
-// MARK: - TOC面板视图 - v1 - 显示标题层级过滤与跳转列表
-struct MarkdownTOCPanelView: View {
-    let headings: [MarkdownHeading]
-    let lessonStyle: MarkdownDocumentStyle?
-    @Binding var maxLevel: Int
-    let onSelect: (MarkdownHeading) -> Void
+struct MarkdownOutlineLabel: View {
+    let title: String
+    let level: Int
+    let style: MarkdownDocumentStyle
 
     @ScaledMetric(relativeTo: .body) private var bodySize = 13.0
     @ScaledMetric(relativeTo: .body) private var levelSizeStep = 1.0
 
     var body: some View {
+        Text(title)
+            .lineLimit(1)
+            .font(.system(size: bodySize + Double(max(0, 7 - level)) * levelSizeStep))
+            .foregroundStyle((level <= 6 ? style.headingStyle(level: level) : style.body).renderedColor)
+    }
+}
+
+struct MarkdownTOCPanelView: View {
+    let headings: [MarkdownHeading]
+    let lessonStyle: MarkdownDocumentStyle?
+    @Binding var maxLevel: Int
+    let allowsReordering: Bool
+    let onMove: (MarkdownHeading, MarkdownHeading) -> Void
+    let onSelect: (MarkdownHeading) -> Void
+
+    @State private var dragScope = UUID().uuidString
+    @State private var dropTarget: MarkdownHeading.ID?
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if lessonStyle != nil {
-                HStack(spacing: 4) {
-                    Text("显示到 H\(maxLevel)")
-                    Button {
-                        maxLevel -= 1
-                    } label: {
-                        Image(systemName: "chevron.down")
-                    }
-                    .disabled(maxLevel <= 1)
-                    .accessibilityLabel("减少目录层级")
-                    Button {
-                        maxLevel += 1
-                    } label: {
-                        Image(systemName: "chevron.up")
-                    }
-                    .disabled(maxLevel >= 6)
-                    .accessibilityLabel("增加目录层级")
+            HStack(spacing: 4) {
+                Text("显示到 H\(maxLevel)")
+                Button {
+                    maxLevel -= 1
+                } label: {
+                    Image(systemName: "chevron.down")
                 }
-                .buttonStyle(MarkdownToolbarButtonStyle())
-            } else {
-                Stepper("显示到 H\(maxLevel)", value: $maxLevel, in: 1...6)
+                .disabled(maxLevel <= 1)
+                .accessibilityLabel("减少目录层级")
+                Button {
+                    maxLevel += 1
+                } label: {
+                    Image(systemName: "chevron.up")
+                }
+                .disabled(maxLevel >= 6)
+                .accessibilityLabel("增加目录层级")
             }
+            .buttonStyle(MarkdownToolbarButtonStyle())
             Divider()
             if headings.isEmpty {
                 Text("当前无标题")
                     .foregroundStyle(.secondary)
             } else {
-                List(headings) { heading in
-                    Button {
-                        onSelect(heading)
-                    } label: {
-                        if let lessonStyle {
-                            Text(heading.title)
-                                .lineLimit(1)
-                                .font(.system(size: bodySize + Double(7 - heading.level) * levelSizeStep))
-                                .foregroundStyle(lessonStyle.headingStyle(level: heading.level).renderedColor)
-                                .padding(.leading, CGFloat(max(0, heading.level - 1)) * 7)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .contentShape(Rectangle())
-                        } else {
-                            Text(String(repeating: "  ", count: max(0, heading.level - 1)) + heading.title)
-                                .lineLimit(1)
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(headings) { heading in
+                            if allowsReordering, heading.isTopLevel {
+                                row(heading)
+                                    .background(dropTarget == heading.id ? Color.accentColor.opacity(0.12) : Color.clear)
+                                    .draggable(dragScope + ":" + heading.id)
+                                    .dropDestination(for: String.self) { items, _ in
+                                        guard items.count == 1, let item = items.first,
+                                              let source = headings.first(where: { dragScope + ":" + $0.id == item }),
+                                              source != heading, source.isTopLevel, source.level == heading.level else {
+                                            return false
+                                        }
+                                        onMove(source, heading)
+                                        return true
+                                    } isTargeted: { active in
+                                        if active {
+                                            dropTarget = heading.id
+                                        } else if dropTarget == heading.id {
+                                            dropTarget = nil
+                                        }
+                                    }
+                            } else {
+                                row(heading)
+                            }
+                            Divider()
                         }
                     }
-                    .buttonStyle(.plain)
                 }
-                .listStyle(.plain)
             }
         }
+        .focusEffectDisabled()
+    }
+
+    private func row(_ heading: MarkdownHeading) -> some View {
+        Button {
+            onSelect(heading)
+        } label: {
+            Group {
+                if let lessonStyle {
+                    MarkdownOutlineLabel(title: heading.title, level: heading.level, style: lessonStyle)
+                } else {
+                    Text(heading.title)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.leading, CGFloat(max(0, heading.level - 1)) * 7)
+            .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 

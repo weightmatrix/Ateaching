@@ -430,8 +430,14 @@ function listPrefixOrdinal(state, list, item) {
 }
 
 const preview = ViewPlugin.fromClass(class {
-  constructor(view) { this.decorations = this.compute(view) }
+  constructor(view) {
+    this.editingCursors = []
+    this.decorations = this.compute(view)
+  }
   update(update) {
+    if (update.docChanged) {
+      this.editingCursors = this.editingCursors.map(position => update.changes.mapPos(position))
+    }
     if (update.docChanged || update.selectionSet || update.viewportChanged || update.focusChanged ||
         syntaxTree(update.startState) !== syntaxTree(update.state) ||
         update.transactions.some(transaction => transaction.effects.some(effect => effect.is(refreshPreviewDecorations))) ||
@@ -442,11 +448,14 @@ const preview = ViewPlugin.fromClass(class {
   compute(view) {
     this.composing = view.composing
     const {state} = view
-    const activeLines = view.hasFocus ? state.selection.ranges.map(range => {
-      const first = state.doc.lineAt(range.from)
-      const last = state.doc.lineAt(range.to)
-      return {from: first.from, to: last.to}
-    }) : []
+    if (!view.hasFocus) {
+      this.editingCursors = []
+    } else if (state.selection.ranges.every(range => range.empty)) {
+      this.editingCursors = state.selection.ranges.map(range => range.head)
+    }
+    // Keep existing source markers in place while extending a selection, so selecting
+    // more text doesn't reveal every marker and reflow its visual lines.
+    const activeLines = this.editingCursors.map(position => state.doc.lineAt(position))
     const editing = (from, to) => activeLines.some(line => from <= line.to && to >= line.from)
     const result = []
     const seen = new Set()

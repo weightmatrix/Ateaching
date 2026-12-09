@@ -404,6 +404,85 @@ nonisolated struct TeachingMarkdownLabDocument {
         return result
     }
 
+    func movingPackage(_ sourceID: UUID, relativeTo targetID: UUID) throws -> Self {
+        guard let moving = packages.first(where: { $0.id == sourceID }) else {
+            throw DocumentError.missingPackage(sourceID)
+        }
+        guard let target = packages.first(where: { $0.id == targetID }) else {
+            throw DocumentError.missingPackage(targetID)
+        }
+        return try movingSection(from: moving.headingLine.location, relativeTo: target.headingLine.location, inEditorText: false)
+    }
+
+    func movingSection(from sourceOffset: Int, relativeTo targetOffset: Int, inEditorText: Bool) throws -> Self {
+        let original = Self.sectionBoundaries(in: source)
+        let visible = inEditorText ? Self.sectionBoundaries(in: editorText) : original
+        guard visible.count == original.count,
+              let from = visible.firstIndex(where: { $0.offset == sourceOffset }),
+              let target = visible.firstIndex(where: { $0.offset == targetOffset }),
+              original[from].level == original[target].level else {
+            throw DocumentError.invalidInsertion
+        }
+        let moved = try Self.reorderingSections(in: source, boundaries: original, from: from, target: target)
+        let document = try Self(source: moved)
+        guard Set(document.packages.compactMap(\.id)) == Set(packages.compactMap(\.id)) else {
+            throw DocumentError.invalidInsertion
+        }
+        return document
+    }
+
+    static func reorderingSections(in text: String, from sourceOffset: Int, relativeTo targetOffset: Int) throws -> String {
+        let boundaries = sectionBoundaries(in: text)
+        guard let from = boundaries.firstIndex(where: { $0.offset == sourceOffset }),
+              let target = boundaries.firstIndex(where: { $0.offset == targetOffset }) else {
+            throw DocumentError.invalidInsertion
+        }
+        return try reorderingSections(in: text, boundaries: boundaries, from: from, target: target)
+    }
+
+    private static func sectionBoundaries(in text: String) -> [(offset: Int, level: Int, title: String)] {
+        let syntax = NormalMarkdownSyntax.parse(parsingInput(for: text))
+        let offsets = Set(syntax.units.lazy.filter { $0.kind == .heading }.map { $0.range.location })
+        let source = text as NSString
+        return syntax.headings.filter { offsets.contains($0.offset) }.map {
+            (source.lineRange(for: NSRange(location: $0.offset, length: 0)).location, $0.level, $0.title)
+        }
+    }
+
+    private static func reorderingSections(
+        in text: String, boundaries: [(offset: Int, level: Int, title: String)], from: Int, target: Int
+    ) throws -> String {
+        guard from != target else { return text }
+        let level = boundaries[from].level
+        guard boundaries[target].level == level else { throw DocumentError.invalidInsertion }
+
+        let source = text as NSString
+        func endIndex(after index: Int) -> Int {
+            boundaries.indices.dropFirst(index + 1).first { boundaries[$0].level <= level } ?? boundaries.count
+        }
+        func offset(at index: Int) -> Int {
+            index == boundaries.count ? source.length : boundaries[index].offset
+        }
+        let end = endIndex(after: from)
+        let destination = from < target ? endIndex(after: target) : target
+        let range = NSRange(location: offset(at: from), length: offset(at: end) - offset(at: from))
+        let unaffected = NSMutableString(string: text)
+        let section = source.substring(with: range)
+        unaffected.deleteCharacters(in: range)
+        let adjusted = offset(at: destination) - (destination > from ? range.length : 0)
+        let prefix = unaffected.substring(to: adjusted)
+        let suffix = unaffected.substring(from: adjusted)
+        let moved = prefix + appendSeparator(for: prefix) + section + (suffix.isEmpty ? "" : appendSeparator(for: section)) + suffix
+
+        var expected = Array(boundaries[..<from]) + Array(boundaries[end...])
+        expected.insert(contentsOf: boundaries[from..<end], at: destination - (destination > from ? end - from : 0))
+        let actual = sectionBoundaries(in: moved)
+        guard actual.elementsEqual(expected, by: { $0.level == $1.level && $0.title == $1.title }) else {
+            throw DocumentError.invalidInsertion
+        }
+        return moved
+    }
+
     /// Removes a package by UUID and returns the updated source along with the removed raw package text.
     func removingPackage(id: UUID) throws -> (source: String, rawPackage: String) {
         guard let package = packages.first(where: { $0.id == id }) else {
