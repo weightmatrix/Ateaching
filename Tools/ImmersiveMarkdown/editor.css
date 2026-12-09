@@ -33,26 +33,34 @@ body { background: var(--paper); color: var(--ink); }
   color: var(--md-body-color);
 }
 .cm-editor .md-heading-prefix { margin-inline-end: 0.5em; }
-.cm-editor .md-classroom-prefix-editing { visibility: hidden; }
 .cm-editor .md-classroom-active-line {
-  --classroom-active-edge: #467ddbba;
-  --classroom-active-outline: #608be34d;
-  --classroom-active-cool: #56cdd322;
-  --classroom-active-warm: #9a73ed24;
-  border-radius: 5px;
-  box-shadow: inset 3px 0 var(--classroom-active-edge),
-              inset 0 0 0 1px var(--classroom-active-outline),
-              inset 18px 0 24px -20px var(--classroom-active-cool),
-              inset -20px 0 26px -20px var(--classroom-active-warm);
+  --classroom-glow-cyan: #64cfd439;
+  --classroom-glow-blue: #7299ed25;
+  --classroom-glow-lilac: #b397ef27;
+  --classroom-prefix-ink: #465a80;
+  --classroom-prefix-glow: #679cea90;
+  border-radius: 10px;
+  background-image:
+    radial-gradient(ellipse at 8% 0%, var(--classroom-glow-cyan), transparent 56%),
+    radial-gradient(ellipse at 48% 100%, var(--classroom-glow-lilac), transparent 66%),
+    linear-gradient(100deg, var(--classroom-glow-blue), transparent 94%);
 }
 .dark .cm-editor .md-classroom-active-line {
-  --classroom-active-edge: #83b8ffff;
-  --classroom-active-outline: #8caeff66;
-  --classroom-active-cool: #4cdacf35;
-  --classroom-active-warm: #b395ff42;
+  --classroom-glow-cyan: #59dbc936;
+  --classroom-glow-blue: #75a3fa30;
+  --classroom-glow-lilac: #ae88f638;
+  --classroom-prefix-ink: #c6dbff;
+  --classroom-prefix-glow: #7faffe9e;
 }
-
 .cm-editor .md-heading span:not(.md-link, .md-underline, .md-code) { text-decoration: none; color: inherit; }
+.cm-editor .md-classroom-active-line span.md-level-prefix:not(.md-link) {
+  color: var(--classroom-prefix-ink);
+  text-shadow: 0 0 0.55em var(--classroom-prefix-glow);
+  text-decoration: underline dotted var(--classroom-prefix-glow);
+  text-underline-offset: 0.23em;
+  user-select: none;
+  cursor: default;
+}
 .cm-editor .md-h1 { font-family: var(--h1-font, inherit); font-size: var(--h1-size, inherit); color: var(--h1-color, inherit); }
 .cm-editor .md-h2 { font-family: var(--h2-font, inherit); font-size: var(--h2-size, inherit); color: var(--h2-color, inherit); }
 .cm-editor .md-h3 { font-family: var(--h3-font, inherit); font-size: var(--h3-size, inherit); color: var(--h3-color, inherit); }

@@ -633,8 +633,7 @@ const preview = ViewPlugin.fromClass(class {
             const label = levelPrefixLabel(template, ordinal)
             if (label) {
               result.push(Decoration.widget({
-                widget: new LevelPrefixWidget(label, "md-level-prefix md-heading-prefix" +
-                  (classroomHierarchy && editing(from, to) ? " md-classroom-prefix-editing" : "")),
+                widget: new LevelPrefixWidget(label, "md-level-prefix md-heading-prefix"),
                 side: -1
               }).range(from))
             }
@@ -763,8 +762,7 @@ const preview = ViewPlugin.fromClass(class {
               }
             }
             if (classroomHierarchy) {
-              const widget = new LevelPrefixWidget(label, markerClass + " md-level-prefix" +
-                (active ? " md-classroom-prefix-editing" : ""))
+              const widget = new LevelPrefixWidget(label, markerClass + " md-level-prefix")
               concealHierarchy(from, end, widget)
             } else if (!active) {
               const widget = template
@@ -898,6 +896,16 @@ const preview = ViewPlugin.fromClass(class {
         }
         const style = spanStyles[name]
         if (style && from < to) result.push(Decoration.mark({class: style}).range(from, to))
+        if (classroomHierarchy && name === "QuoteMark" && node.node.parent?.from === from &&
+            from >= visible.from && to <= visible.to) {
+          const label = levelPrefixLabel(levelPrefixes[11], 1)
+          if (label) {
+            let end = to
+            while (state.sliceDoc(end, end + 1) === " ") end++
+            concealHierarchy(from, end, new LevelPrefixWidget(label, "md-level-prefix md-heading-prefix"))
+            return
+          }
+        }
         if (from >= visible.from && to <= visible.to && from < to && !editing(from, to)) {
           const parent = node.node.parent?.name
           if (markers.has(name) ||
