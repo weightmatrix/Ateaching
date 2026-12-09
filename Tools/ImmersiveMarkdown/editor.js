@@ -1261,7 +1261,7 @@ window.immersive = {
         classroomHierarchy ? [
           protectedH3Offsets.init(state => offsetsForProtectedH3Rows(state.doc, protectedRows)),
           protectClassroomHierarchy,
-          keymap.of([{key: "Enter", run: classroomEnter}]),
+          Prec.highest(keymap.of([{key: "Enter", run: view => classroomEnter(view, isProtectedH3)}])),
           Prec.highest(keymap.of([{key: "Backspace", run: deleteClassroomLine}])),
           Prec.highest(EditorView.domEventHandlers({
             beforeinput(event, view) {

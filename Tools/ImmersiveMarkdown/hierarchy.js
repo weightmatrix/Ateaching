@@ -309,17 +309,63 @@ export function classroomBackspace(view, isProtected, notifyProtected) {
   return true
 }
 
-export function classroomEnter(view) {
+function explicitPlainAtLine(state, line) {
+  if (classroomLiteral(state, line.from)) return false
+  if (isExplicitPlain(state, line.from)) return true
+  let probe = line
+  while (!probe.text.trim() && probe.number > 1) probe = state.doc.line(probe.number - 1)
+  for (let node = syntaxTree(state).resolveInner(probe.from, 1); node; node = node.parent) {
+    if (node.name === "Paragraph") return isExplicitPlain(state, node.from)
+  }
+  return false
+}
+
+function insertAfterProtectedQuestion(view, line, prefix) {
+  const {state} = view
+  const {doc} = state
+  let offset = doc.length
+  for (let number = line.number + 1; number <= doc.lines; number++) {
+    const candidate = doc.line(number)
+    if (!/^ {0,3}#{1,3}(?:[ \t]+|$)/.test(candidate.text)) continue
+    const tree = ensureSyntaxTree(state, candidate.to, 60)
+    if (!tree) return true
+    let node = tree.resolveInner(candidate.from + candidate.text.search(/\S/), 1)
+    while (node && !/^ATXHeading[1-3]$/.test(node.name)) node = node.parent
+    if (node?.parent?.name === "Document") {
+      offset = candidate.from
+      break
+    }
+  }
+
+  const atEnd = offset === doc.length
+  const separator = atEnd && doc.lineAt(offset).from !== offset ? "\n" : ""
+  const insert = separator + prefix + (atEnd ? "" : "\n")
+  view.dispatch({
+    changes: {from: offset, insert},
+    selection: EditorSelection.cursor(offset + separator.length + prefix.length),
+    userEvent: "input.hierarchy", scrollIntoView: true
+  })
+  return true
+}
+
+export function classroomEnter(view, isProtected = () => false) {
   if (view.composing || view.state.readOnly || view.state.selection.ranges.length !== 1) return false
   const {state} = view
   const {from, to} = state.selection.main
   const line = state.doc.lineAt(from)
+  if (state.doc.lineAt(to).number !== line.number) return false
   const prefix = classroomMarker(state, line)
-  if (!prefix || state.doc.lineAt(to).number !== line.number) return false
-  const bodyPrefix = /^[ \t]*#/.test(prefix) ? "- " :
-    prefix.replace(/(\d+)([.)])/, (_, number, dot) => Number(number) + 1 + dot).trimEnd() + " "
-  const start = Math.max(from, line.from + prefix.length)
-  const insert = "\n" + bodyPrefix
+  if (!prefix && !explicitPlainAtLine(state, line)) return false
+  if (prefix && isProtected(state, line.number)) return insertAfterProtectedQuestion(view, line, prefix)
+
+  const nextPrefix = prefix
+    ? prefix.replace(/^([ \t]*)(\d+)([.)])/, (_, indent, number, dot) => {
+        const next = String(Math.min(999999999, Number(number) + 1)).padStart(number.length, "0")
+        return indent + next + dot
+      }).trimEnd() + " "
+    : ""
+  const start = Math.max(from, line.from + (prefix?.length ?? 0))
+  const insert = !prefix && !line.text.trim() ? classroomPlainMarker + "\n\n" : "\n" + nextPrefix
   view.dispatch({
     changes: {from: start, to: Math.max(start, to), insert},
     selection: EditorSelection.cursor(start + insert.length),
