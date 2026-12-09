@@ -927,9 +927,42 @@ function installClickDiagnostics(view, sourceEpoch) {
   if (!host) return null
   const traceLargeDocument = view.state.doc.length >= 100_000
   const round = value => Math.round(value * 100) / 100
+  const measureWidths = (scrollRect, scrollStyle) => {
+    const scroll = view.scrollDOM
+    const content = view.contentDOM
+    const contentStyle = getComputedStyle(content)
+    const gutters = scroll.querySelector(":scope > .cm-gutters")
+    const lineNumbers = gutters?.querySelector(".cm-lineNumbers")
+    const foldGutter = gutters?.querySelector(".cm-foldGutter")
+    const rail = view.dom.querySelector(":scope > .md-scroll-rail")
+    const width = element => element ? round(element.getBoundingClientRect().width) : 0
+    const pixels = value => parseFloat(value) || 0
+    return {
+      window: window.innerWidth,
+      visualViewport: window.visualViewport ? round(window.visualViewport.width) : null,
+      editor: width(view.dom),
+      scrollBox: round(scrollRect.width),
+      scrollOffset: scroll.offsetWidth,
+      scrollClient: scroll.clientWidth,
+      nativeScrollbar: Math.max(0, round(scroll.offsetWidth - scroll.clientWidth -
+        pixels(scrollStyle.borderLeftWidth) - pixels(scrollStyle.borderRightWidth))),
+      scrollbarWidth: scrollStyle.scrollbarWidth,
+      scrollbarGutter: scrollStyle.scrollbarGutter,
+      overflowY: scrollStyle.overflowY,
+      gutters: width(gutters),
+      lineNumbers: width(lineNumbers),
+      foldGutter: width(foldGutter),
+      customRail: width(rail),
+      content: width(content),
+      contentClient: content.clientWidth,
+      contentPadding: round(pixels(contentStyle.paddingLeft) + pixels(contentStyle.paddingRight))
+    }
+  }
   const measure = (offset, previousCaretLine) => {
     const scroll = view.scrollDOM.scrollTop
-    const top = view.scrollDOM.getBoundingClientRect().top
+    const scrollRect = view.scrollDOM.getBoundingClientRect()
+    const top = scrollRect.top
+    const widths = measureWidths(scrollRect, getComputedStyle(view.scrollDOM))
     const sourceLine = view.state.doc.lineAt(offset).number
     const caretLine = view.state.doc.lineAt(view.state.selection.main.head).number
     const lineNumbers = new Set([previousCaretLine, caretLine])
@@ -993,7 +1026,7 @@ function installClickDiagnostics(view, sourceEpoch) {
         markerHeight: marker ? round(marker.getBoundingClientRect().height) : null,
         formulaCount: element.querySelectorAll(".formula").length})
     }
-    return {scroll: round(scroll), viewportTop: round(top), caretLine, focused: view.hasFocus, rows}
+    return {scroll: round(scroll), viewportTop: round(top), caretLine, focused: view.hasFocus, widths, rows}
   }
   let click
   let sequence = 0
