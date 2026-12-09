@@ -54,7 +54,7 @@ struct ImmersiveMarkdownEditor: View {
                                    systemImage: "exclamationmark.triangle",
                                    description: Text(lessonPlanOpenID == nil
                                         ? "可从渲染模式菜单返回原编辑器。"
-                                        : "可切换渲染模式，或在「设置 → Debug」导出【检测·教案】。"))
+                                        : "已启动【检测·教案】自动导出，可切换渲染模式继续查看。"))
         } else {
             ImmersiveMarkdownSurface(
                 source: $source, targetOffset: $targetOffset, quickInputSettings: quickInputSettings, style: style, dark: colorScheme == .dark,
@@ -179,6 +179,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
         private var viewportLine: Int
         private var pageStarted: ContinuousClock.Instant?
         private var openedSource = false
+        private var openReportTimeout: Task<Void, Never>?
 
         init(_ parent: ImmersiveMarkdownSurface) {
             self.parent = parent
@@ -224,6 +225,10 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
         func close() {
             recordOpen(openedSource ? "关闭教案编辑器" : "关闭尚未打开的教案编辑器", since: pageStarted)
             timeout?.cancel()
+            openReportTimeout?.cancel()
+            if !openedSource, let id = parent.lessonPlanOpenID {
+                LessonPlanOpenDiagnostics.exportAutomatically(id)
+            }
             parent.commitBridge.commitPendingText()
             webView?.configuration.userContentController.removeScriptMessageHandler(forName: "immersive")
             webView?.navigationDelegate = nil
@@ -334,12 +339,23 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
 
         private func send(_ script: String, _ values: [String: Any], opening: Bool = false) {
             let started = ContinuousClock.now
+            if opening, let id = parent.lessonPlanOpenID {
+                openReportTimeout?.cancel()
+                openReportTimeout = Task { @MainActor [weak self] in
+                    do { try await Task.sleep(for: .seconds(8)) } catch { return }
+                    guard let self, self.webView != nil else { return }
+                    self.recordOpen("WebKit 打开教案尚未返回", since: started)
+                    LessonPlanOpenDiagnostics.exportAutomatically(id)
+                }
+            }
             webView?.callAsyncJavaScript(script, arguments: values, in: nil, in: .page) { [weak self] result in
                 guard let self, self.webView != nil else { return }
+                if opening { self.openReportTimeout?.cancel() }
                 switch result {
                 case .success where opening:
                     self.openedSource = true
                     self.recordOpen("WebKit 打开教案完成", since: started)
+                    if let id = self.parent.lessonPlanOpenID { LessonPlanOpenDiagnostics.exportAutomatically(id) }
                 case .success:
                     break
                 case .failure(let error):
@@ -360,6 +376,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
             guard webView != nil else { return }
             let detail = error.map(LessonPlanOpenDiagnostics.errorDetails) ?? ""
             recordOpen(stage, detail: detail, since: pageStarted)
+            if let id = parent.lessonPlanOpenID { LessonPlanOpenDiagnostics.exportAutomatically(id) }
             parent.commitBridge.commitPendingText()
             parent.onFailure()
         }

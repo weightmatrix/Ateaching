@@ -2515,6 +2515,7 @@ struct MarkdownEditorView: View {
             if isLessonPlanMother {
                 LessonPlanOpenDiagnostics.record(lessonPlanOpenID, file: fileURL,
                     stage: "读取或解析失败", detail: LessonPlanOpenDiagnostics.errorDetails(error))
+                LessonPlanOpenDiagnostics.exportAutomatically(lessonPlanOpenID)
             }
             textKit2CommitBridge.interactionTrace?.stage("open.readFailed", since: traceStart)
             cloudFileError = error.localizedDescription

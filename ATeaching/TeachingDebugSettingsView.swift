@@ -1538,16 +1538,48 @@ enum LessonPlanOpenDiagnostics {
         return "\(error.domain) (\(error.code))" + line
     }
 
+    private static let reportWriter = DispatchQueue(label: "teaching.lesson-plan-diagnostics")
+
+    static func exportAutomatically(_ id: UUID) {
+        guard let report = report(for: id) else { return }
+        reportWriter.async {
+            do {
+                _ = try write(report)
+            } catch {
+                TeachingDebugLogStore.append("教案检测自动导出失败：\(error.localizedDescription)",
+                                             category: "LessonPlanOpen", force: true)
+            }
+        }
+    }
+
     static func export() throws -> URL {
-        guard let id = order.last, let trace = traces[id] else {
+        guard let id = order.last, let report = report(for: id) else {
             throw NSError(domain: "LessonPlanOpenDiagnostics", code: 1, userInfo: [
                 NSLocalizedDescriptionKey: "请先从「教案」打开一个 Markdown 文件，再导出检测。"
             ])
         }
+        return try reportWriter.sync { try write(report) }
+    }
+
+    private static func report(for id: UUID) -> String? {
+        guard let trace = traces[id] else { return nil }
         let body = trace.events.joined(separator: "\n")
-        let report = "# 检测·教案\n\n文件 \(trace.fileName)\n\n\(body)\n"
-        let url = try ArchiveStorage.ensureWorkspace().appendingPathComponent("检测.md")
-        try report.write(to: url, atomically: true, encoding: .utf8)
-        return url
+        return "# 检测·教案\n\n文件 \(trace.fileName)\n\n\(body)\n"
+    }
+
+    private nonisolated static func write(_ report: String) throws -> URL {
+        do {
+            let url = try ArchiveStorage.ensureWorkspace().appendingPathComponent("检测.md")
+            try report.write(to: url, atomically: true, encoding: .utf8)
+            return url
+        } catch {
+            let fallback = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                      appropriateFor: nil, create: true)
+                .appendingPathComponent("ATeaching", isDirectory: true)
+            try FileManager.default.createDirectory(at: fallback, withIntermediateDirectories: true)
+            let url = fallback.appendingPathComponent("检测.md")
+            try report.write(to: url, atomically: true, encoding: .utf8)
+            return url
+        }
     }
 }
