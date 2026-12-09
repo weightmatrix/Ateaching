@@ -183,6 +183,7 @@ const deleteClassroomLine = view => classroomBackspace(
   view, isProtectedH3, () => send({kind: "protectedH3BackspaceBlocked", epoch})
 )
 let classroomHierarchy = false
+let lectureQuestionStyle = ""
 let markdownShortcuts = {plain: "r", continue: "t"}
 const nativeSearch = StateField.define({
   create: () => Decoration.none,
@@ -405,6 +406,21 @@ const spanStyles = {
   InlineKeyboard: "md-code", InlineSmall: "md-small", WikiLink: "md-link", FootnoteReference: "md-footnote"
 }
 const headingLevel = name => /^(?:ATX|Setext)Heading([1-6])$/.exec(name)?.[1] * 1 || 0
+
+const lectureSectionsCache = new WeakMap()
+
+function lectureSections(tree) {
+  let sections = lectureSectionsCache.get(tree)
+  if (!sections) {
+    sections = []
+    for (let node = tree.topNode.firstChild; node; node = node.nextSibling) {
+      const level = headingLevel(node.name)
+      if (level && level <= 3) sections.push({from: node.from, level})
+    }
+    lectureSectionsCache.set(tree, sections)
+  }
+  return sections
+}
 
 const headingPrefixCache = new WeakMap()
 const listPrefixCache = new WeakMap()
@@ -972,6 +988,20 @@ const preview = ViewPlugin.fromClass(class {
         }
       }
     })
+    if (classroomHierarchy && lectureQuestionStyle) {
+      const sections = lectureSections(syntaxTree(state))
+      for (const visible of view.visibleRanges) {
+        let section = -1
+        const end = state.doc.lineAt(visible.to).number
+        for (let row = state.doc.lineAt(visible.from).number; row <= end; row++) {
+          const line = state.doc.line(row)
+          while (section + 1 < sections.length && sections[section + 1].from <= line.to) section++
+          if (sections[section]?.level !== 3) continue
+          lineClass(line.from, "md-lecture-question")
+          if (sections[section].from >= line.from) lineClass(line.from, "md-lecture-question-start")
+        }
+      }
+    }
     if (classroomHierarchy && view.hasFocus && !state.readOnly && state.selection.main.empty) {
       lineClass(state.selection.main.head, "md-classroom-active-line")
     }
@@ -1213,6 +1243,7 @@ window.immersive = {
   },
   open(text, nextEpoch, line, bundledDiagramURL, nativeMenu = false, requiresH3ForImages = false, lessonMode = false, protectedRows = []) {
     classroomHierarchy = lessonMode
+    document.documentElement.classList.toggle("md-lecture-editor", lessonMode)
     diagramURL = bundledDiagramURL
     epoch = nextEpoch
     lastScrollLine = undefined
@@ -1362,7 +1393,7 @@ window.immersive = {
     document.documentElement.classList.toggle("hide-line-numbers", !lineNumbers)
     document.documentElement.classList.toggle("dark", dark)
     const nextGeometry = JSON.stringify(Object.entries(properties).filter(([key]) =>
-      key.startsWith("--layout-") || key.endsWith("-size") || key.endsWith("-font")))
+      key.startsWith("--layout-") || key.startsWith("--lecture-") || key.endsWith("-size") || key.endsWith("-font")))
     const anchor = editor && geometry !== nextGeometry ? editor.scrollSnapshot() : null
     geometry = nextGeometry
     const css = document.documentElement.style
@@ -1381,8 +1412,15 @@ window.immersive = {
       prefixes.some((prefix, index) => prefix.some((part, slot) => part !== levelPrefixes[index]?.[slot]))
     highlightedLevels = levels
     levelPrefixes = prefixes
+    const nextQuestionStyle = properties["--lecture-question"] ?? ""
+    const questionStyleChanged = nextQuestionStyle !== lectureQuestionStyle
+    lectureQuestionStyle = nextQuestionStyle
+    document.documentElement.classList.toggle("md-lecture-question-tint", lectureQuestionStyle === "tint")
+    document.documentElement.classList.toggle("md-lecture-bounded", Boolean(properties["--lecture-width"]))
+    document.documentElement.classList.toggle("md-lecture-section-rule", Boolean(properties["--lecture-rule"]))
+    document.documentElement.classList.toggle("md-lecture-number-style", Boolean(properties["--lecture-number-size"]))
     const effects = anchor ? [anchor] : []
-    if (highlightsChanged || prefixesChanged || anchor && classroomHierarchy) effects.push(refreshPreviewDecorations.of(null))
+    if (highlightsChanged || prefixesChanged || questionStyleChanged || anchor && classroomHierarchy) effects.push(refreshPreviewDecorations.of(null))
     if (effects.length) editor?.dispatch({effects})
     editor?.requestMeasure()
   },
