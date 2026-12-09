@@ -1439,7 +1439,7 @@ struct MarkdownEditorView: View {
             lessonPlanOpenID: isLessonPlanMother ? lessonPlanOpenID : nil,
             lessonPlanSourceReady: !isLessonPlanMother || lessonDocument != nil,
             protectedH3Lines: isLessonLab ? (lessonDocument?.protectedH3EditorLines(in: markdownSource.text) ?? []) : [],
-            onProtectedH3TabBlocked: showProtectedH3TabBlockedToast,
+            onProtectedH3EditBlocked: showProtectedH3EditBlockedToast,
             onRequestMotherDeleteLine: deleteProtectedH3PackageAtEditorLine,
             onScroll: { viewportBridge.publish(source: .web, sourceLine: $0, epoch: epoch) }
         )
@@ -1498,7 +1498,7 @@ struct MarkdownEditorView: View {
             lessonPlanOpenID: isLessonPlanMother ? lessonPlanOpenID : nil,
             lessonPlanSourceReady: !isLessonPlanMother || lessonDocument != nil,
             protectedH3Lines: isLessonLab ? (lessonDocument?.protectedH3EditorLines(in: markdownSource.text) ?? []) : [],
-            onProtectedH3TabBlocked: showProtectedH3TabBlockedToast,
+            onProtectedH3EditBlocked: showProtectedH3EditBlockedToast,
             onScroll: { _ in }
         )
         #endif
@@ -2224,10 +2224,11 @@ struct MarkdownEditorView: View {
         markdownSource = pending.previousSource
     }
 
-    private func showProtectedH3TabBlockedToast() {
+    private func showProtectedH3EditBlockedToast(isDeletion: Bool) {
         protectedH3ToastTask?.cancel()
         withAnimation(.easeOut(duration: 0.18)) {
-            protectedH3ToastMessage = "选区包含受保护的 H3 题目节点，无法批量调整层级"
+            protectedH3ToastMessage = isDeletion ? "已登记的 H3 题目受保护，无法用退格删除"
+                : "选区包含受保护的 H3 题目节点，无法批量调整层级"
         }
         protectedH3ToastTask = Task {
             try? await Task.sleep(nanoseconds: 2_500_000_000)

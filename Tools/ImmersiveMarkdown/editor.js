@@ -1,5 +1,5 @@
 import {EditorView, Decoration, ViewPlugin, WidgetType, highlightSpecialChars, keymap} from "@codemirror/view"
-import {Compartment, EditorSelection, EditorState, StateEffect, StateField, Transaction} from "@codemirror/state"
+import {Compartment, EditorSelection, EditorState, Prec, StateEffect, StateField, Transaction} from "@codemirror/state"
 import {foldService, foldKeymap, foldedRanges, unfoldEffect, ensureSyntaxTree, syntaxTree} from "@codemirror/language"
 import {markdown} from "@codemirror/lang-markdown"
 import {GFM} from "@lezer/markdown"
@@ -16,7 +16,7 @@ import {createLessonInk} from "./lesson-ink.js"
 const {fragment, mathAt, renderMathText, levelPrefixLabel, levelPrefixUsesOrdinal, nextNumberedPrefix} = window.markdownContent
 
 let removeScrollThumb
-import {classroomEnter, classroomPlainMarker, continueOrdinal, hierarchyTab, normalizeClassroomParagraphs, protectClassroomHierarchy, usePlainBody} from "./hierarchy.js"
+import {classroomBackspace, classroomEnter, classroomPlainMarker, continueOrdinal, hierarchyTab, normalizeClassroomParagraphs, protectClassroomHierarchy, usePlainBody} from "./hierarchy.js"
 import {configureQuickInput, quickInput, finishQuickInputComposition} from "./quick-input.js"
 
 const formula = {
@@ -167,7 +167,21 @@ const updateSearch = StateEffect.define()
 const refreshPreviewDecorations = StateEffect.define()
 let highlightedLevels = new Set()
 let levelPrefixes = []
-let protectedH3Lines = new Set()
+const setProtectedH3Rows = StateEffect.define()
+const offsetsForProtectedH3Rows = (doc, rows) =>
+  new Set(rows.filter(row => Number.isInteger(row) && row >= 1 && row <= doc.lines).map(row => doc.line(row).from))
+const protectedH3Offsets = StateField.define({
+  create: () => new Set(),
+  update(offsets, tr) {
+    const rows = tr.effects.find(effect => effect.is(setProtectedH3Rows))?.value
+    if (rows) return offsetsForProtectedH3Rows(tr.newDoc, rows)
+    return tr.docChanged ? new Set([...offsets].map(offset => tr.changes.mapPos(offset, 1))) : offsets
+  }
+})
+const isProtectedH3 = (state, row) => state.field(protectedH3Offsets, false)?.has(state.doc.line(row).from) ?? false
+const deleteClassroomLine = view => classroomBackspace(
+  view, isProtectedH3, () => send({kind: "protectedH3BackspaceBlocked", epoch})
+)
 let classroomHierarchy = false
 let markdownShortcuts = {plain: "r", continue: "t"}
 const nativeSearch = StateField.define({
@@ -1197,7 +1211,7 @@ window.immersive = {
     if (mainOnly) menuSelection.selection = EditorSelection.create([menuSelection.selection.main])
     window.immersive.insertFromHost(text, sourceEpoch, true, image)
   },
-  open(text, nextEpoch, line, bundledDiagramURL, nativeMenu = false, requiresH3ForImages = false, lessonMode = false) {
+  open(text, nextEpoch, line, bundledDiagramURL, nativeMenu = false, requiresH3ForImages = false, lessonMode = false, protectedRows = []) {
     classroomHierarchy = lessonMode
     diagramURL = bundledDiagramURL
     epoch = nextEpoch
@@ -1213,7 +1227,17 @@ window.immersive = {
       extensions: [
         EditorState.lineSeparator.of("\n"),
         lessonInkEditing.of(lessonInkInputExtensions(lessonInk.blocksEditing())),
-        classroomHierarchy ? [protectClassroomHierarchy, keymap.of([{key: "Enter", run: classroomEnter}])] : [],
+        classroomHierarchy ? [
+          protectedH3Offsets.init(state => offsetsForProtectedH3Rows(state.doc, protectedRows)),
+          protectClassroomHierarchy,
+          keymap.of([{key: "Enter", run: classroomEnter}]),
+          Prec.highest(keymap.of([{key: "Backspace", run: deleteClassroomLine}])),
+          Prec.highest(EditorView.domEventHandlers({
+            beforeinput(event, view) {
+              return event.cancelable && event.inputType === "deleteContentBackward" && deleteClassroomLine(view)
+            }
+          }))
+        ] : [],
         basicSetup,
         highlightSpecialChars({specialChars: /[\u0000-\u0008\u000a-\u001f\u007f-\u009f\u00ad\u061c\u200e\u200f\u2028\u2029\u202d\u202e\u2066\u2067\u2069\ufeff\ufff9-\ufffc]/gu}),
         markdown({extensions: [GFM, formula, teachingInline, {remove: ["IndentedCode"]}]}),
@@ -1222,13 +1246,13 @@ window.immersive = {
             key: "Tab",
             run: hierarchyTab(false, {
               classroom: classroomHierarchy,
-              isProtectedH3Line: row => protectedH3Lines.has(row),
-              onProtectedBatchBlocked: () => send({kind: "protectedH3TabBlocked", epoch: currentEpoch})
+              isProtectedH3Line: (row, state) => isProtectedH3(state, row),
+              onProtectedBatchBlocked: () => send({kind: "protectedH3TabBlocked", epoch})
             }),
             shift: hierarchyTab(true, {
               classroom: classroomHierarchy,
-              isProtectedH3Line: row => protectedH3Lines.has(row),
-              onProtectedBatchBlocked: () => send({kind: "protectedH3TabBlocked", epoch: currentEpoch})
+              isProtectedH3Line: (row, state) => isProtectedH3(state, row),
+              onProtectedBatchBlocked: () => send({kind: "protectedH3TabBlocked", epoch})
             })
           },
           ...foldKeymap
@@ -1237,7 +1261,7 @@ window.immersive = {
           keydown(event, view) {
             if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.isComposing) return false
             const key = event.key.toLowerCase()
-            if (key === markdownShortcuts.plain) return usePlainBody(view, classroomHierarchy, row => protectedH3Lines.has(row))
+            if (key === markdownShortcuts.plain) return usePlainBody(view, classroomHierarchy, row => isProtectedH3(view.state, row))
             if (key === markdownShortcuts.continue) return continueOrdinal(view, nextNumberedPrefix)
             return false
           }
@@ -1375,6 +1399,11 @@ window.immersive = {
   },
   highlight(from, to) { editor?.dispatch({effects: updateSearch.of([from, to])}) },
   shortcuts(keys) { markdownShortcuts = keys },
-  setProtectedH3Lines(lines) { protectedH3Lines = new Set(Array.isArray(lines) ? lines : []) }
+  setProtectedH3Lines(lines, source, sourceEpoch) {
+    if (classroomHierarchy && editor && sourceEpoch === epoch &&
+        editor.state.doc.toString() === source.replace(/\r\n?/g, "\n")) {
+      editor.dispatch({effects: setProtectedH3Rows.of(lines)})
+    }
+  }
 }
 send({kind: "ready"})

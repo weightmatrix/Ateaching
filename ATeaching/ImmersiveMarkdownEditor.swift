@@ -41,7 +41,7 @@ struct ImmersiveMarkdownEditor: View {
     var lessonPlanOpenID: UUID?
     var lessonPlanSourceReady = true
     var protectedH3Lines: Set<Int> = []
-    var onProtectedH3TabBlocked: (() -> Void)? = nil
+    var onProtectedH3EditBlocked: ((Bool) -> Void)? = nil
     var onRequestMotherDeleteLine: ((Int) -> Void)? = nil
     var onScroll: (Int) -> Void
 
@@ -63,7 +63,7 @@ struct ImmersiveMarkdownEditor: View {
                 lessonInk: lessonInk, onLessonInkEscape: onLessonInkEscape,
                 isLessonLab: isLessonLab, isLessonPlanMother: isLessonPlanMother,
                 lessonPlanOpenID: lessonPlanOpenID, lessonPlanSourceReady: lessonPlanSourceReady,
-                protectedH3Lines: protectedH3Lines, onProtectedH3TabBlocked: onProtectedH3TabBlocked,
+                protectedH3Lines: protectedH3Lines, onProtectedH3EditBlocked: onProtectedH3EditBlocked,
                 onRequestMotherDeleteLine: onRequestMotherDeleteLine,
                 onScroll: onScroll, onFailure: { failed = true }
             )
@@ -126,7 +126,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
     let lessonPlanOpenID: UUID?
     let lessonPlanSourceReady: Bool
     let protectedH3Lines: Set<Int>
-    let onProtectedH3TabBlocked: (() -> Void)?
+    let onProtectedH3EditBlocked: ((Bool) -> Void)?
     let onRequestMotherDeleteLine: ((Int) -> Void)?
     let onScroll: (Int) -> Void
     let onFailure: () -> Void
@@ -256,13 +256,15 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 #endif
                 recordOpen("提交教案给 WebKit",
                            detail: "教案模式，轮次 \(epoch)，受保护 H3 \(parent.protectedH3Lines.count)，编号 \(parent.style.showsLevelPrefixes ? "开启" : "关闭")")
-                send("window.immersive.open(text, epoch, line, diagramURL, nativeMenu, requiresH3ForImages, lessonMode)", [
+                send("window.immersive.open(text, epoch, line, diagramURL, nativeMenu, requiresH3ForImages, lessonMode, protectedRows)", [
                     "nativeMenu": nativeMenu,
                     "lessonMode": parent.isLessonLab,
+                    "protectedRows": Array(parent.protectedH3Lines),
                     "requiresH3ForImages": parent.imageInsertionPolicy != nil,
                     "text": parent.source.text, "epoch": epoch, "line": viewportLine,
                     "diagramURL": markdownWebAssetURL(fileName: "mermaid.min.js")?.absoluteString ?? ""
                 ], opening: true)
+                lastProtectedH3Lines = parent.protectedH3Lines
                 didOpen = true
             }
             let shortcuts = ["plain": parent.plainBodyShortcut, "continue": parent.continueNumberShortcut]
@@ -301,7 +303,9 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 lastLessonInk = parent.lessonInk
             }
             if parent.protectedH3Lines != lastProtectedH3Lines {
-                send("window.immersive.setProtectedH3Lines(lines)", ["lines": Array(parent.protectedH3Lines)])
+                send("window.immersive.setProtectedH3Lines(lines, source, epoch)", [
+                    "lines": Array(parent.protectedH3Lines), "source": parent.source.text, "epoch": epoch
+                ])
                 lastProtectedH3Lines = parent.protectedH3Lines
             }
             let range = parent.activeSearchRange
@@ -398,8 +402,8 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 parent.onLessonInkEscape()
                 return
             }
-            if kind == "protectedH3TabBlocked" {
-                parent.onProtectedH3TabBlocked?()
+            if kind == "protectedH3TabBlocked" || kind == "protectedH3BackspaceBlocked" {
+                parent.onProtectedH3EditBlocked?(kind == "protectedH3BackspaceBlocked")
                 return
             }
             #if os(macOS)

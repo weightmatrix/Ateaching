@@ -38,7 +38,7 @@ export function hierarchyTab(shift, options = {}) {
     const last = state.doc.lineAt(Math.max(from, to - 1))
     const isProtected = options.isProtectedH3Line
     if (isProtected) {
-      if (empty && isProtected(first.number)) {
+      if (empty && isProtected(first.number, state)) {
         if (shift) {
           const insert = "## \n"
           view.dispatch({
@@ -58,7 +58,7 @@ export function hierarchyTab(shift, options = {}) {
       }
       if (!empty) {
         for (let row = first.number; row <= last.number; row++) {
-          if (isProtected(row)) {
+          if (isProtected(row, state)) {
             options.onProtectedBatchBlocked?.()
             return true
           }
@@ -213,7 +213,8 @@ export const protectClassroomHierarchy = EditorState.transactionFilter.of(tr => 
   }
   if (tr.annotation(Transaction.remote) || tr.isUserEvent("undo") ||
       tr.isUserEvent("redo") || tr.isUserEvent("input.hierarchy") ||
-      tr.isUserEvent("input.package") || tr.isUserEvent("input.classroom.normalize")) return tr
+      tr.isUserEvent("input.package") || tr.isUserEvent("input.classroom.normalize") ||
+      tr.isUserEvent("delete.classroom.line")) return tr
 
   const {startState} = tr
   const {doc} = startState
@@ -270,6 +271,43 @@ export const protectClassroomHierarchy = EditorState.transactionFilter.of(tr => 
   const mapping = tr.state.changes(changes)
   return [tr, {changes: mapping, selection: tr.newSelection.map(mapping, 1), sequential: true}]
 })
+
+export function classroomBackspace(view, isProtected, notifyProtected) {
+  if (view.composing || view.state.readOnly) return false
+  const {state} = view
+  const {doc} = state
+  const {main, ranges} = state.selection
+  for (const range of ranges) {
+    const first = doc.lineAt(range.from)
+    const last = doc.lineAt(range.to)
+    for (let row = first.number; row <= last.number; row++) {
+      if (!isProtected(state, row)) continue
+      const line = doc.line(row)
+      const prefix = classroomMarker(state, line)
+      if (prefix && range.from <= line.from + prefix.length &&
+          (range.empty || range.from < line.from + prefix.length)) {
+        notifyProtected()
+        return true
+      }
+    }
+  }
+
+  if (!main.empty || ranges.length !== 1) return false
+  const line = doc.lineAt(main.head)
+  const prefix = classroomMarker(state, line)
+  if (!prefix || main.head > line.from + prefix.length) return false
+
+  const next = line.number < doc.lines ? doc.line(line.number + 1) : null
+  const previous = !next && line.number > 1 ? doc.line(line.number - 1) : null
+  const from = previous?.to ?? line.from
+  const to = next?.from ?? line.to
+  const anchor = from + (next ? (classroomMarker(state, next)?.length ?? 0) : 0)
+  view.dispatch({
+    changes: {from, to}, selection: EditorSelection.cursor(anchor),
+    userEvent: "delete.classroom.line", scrollIntoView: true
+  })
+  return true
+}
 
 export function classroomEnter(view) {
   if (view.composing || view.state.readOnly || view.state.selection.ranges.length !== 1) return false
