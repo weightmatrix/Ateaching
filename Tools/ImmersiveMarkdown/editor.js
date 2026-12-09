@@ -501,7 +501,7 @@ const preview = ViewPlugin.fromClass(class {
   compute(view) {
     this.composing = view.composing
     const {state} = view
-    if (!view.hasFocus) {
+    if (!view.hasFocus && !(classroomHierarchy && view.composing)) {
       this.editingCursors = []
     } else if (state.selection.ranges.every(range => range.empty)) {
       this.editingCursors = state.selection.ranges.map(range => range.head)
@@ -826,14 +826,21 @@ const preview = ViewPlugin.fromClass(class {
             const label = template ? levelPrefixLabel(template, ordinal) : listMarker(state, node.node)
             const markerClass = ordered ? "md-list-marker md-list-number" : "md-list-marker md-list-bullet"
             const prefix = state.sliceDoc(line.from, from)
-            if (/^[ \t]*$/.test(prefix)) {
+            const standaloneMarker = /^[ \t]*$/.test(prefix)
+            if (standaloneMarker) {
               let indent = 0
               for (const char of prefix) indent += char === "\t" ? 4 - indent % 4 : 1
               const width = label ? Math.max(3, ordered || template ? label.length + 1 : 3) * 0.65 : 0
-              result.push(Decoration.line({class: "md-list-hanging", attributes: {
+              const attributes = {
                 style: "--list-hang:calc(" + indent + "ch + " + width + "em);--list-marker-width:" + width + "em;--list-indent:" + indent + "ch"
-              }}).range(line.from))
-              if (indent) result.push(Decoration.mark({class: "md-list-indent"}).range(line.from, from))
+              }
+              if (classroomHierarchy) attributes["data-classroom-marker"] = label
+              result.push(Decoration.line({
+                class: classroomHierarchy ? "md-list-hanging md-classroom-list-marker" +
+                  (ordered ? " md-classroom-list-number" : "") : "md-list-hanging",
+                attributes
+              }).range(line.from))
+              if (indent && !classroomHierarchy) result.push(Decoration.mark({class: "md-list-indent"}).range(line.from, from))
               if (active && !classroomHierarchy) {
                 result.push(Decoration.mark({class: "md-list-marker md-list-source",
                   attributes: {"data-list-space": state.sliceDoc(to, end)}
@@ -842,9 +849,10 @@ const preview = ViewPlugin.fromClass(class {
                 result.push(Decoration.mark({class: ordered ? "md-list-source-symbol md-list-number" : "md-list-source-symbol md-list-bullet"}).range(from, to))
               }
             }
-            if (classroomHierarchy) {
-              const widget = new LevelPrefixWidget(label, markerClass + " md-level-prefix")
-              concealHierarchy(from, end, widget)
+            if (classroomHierarchy && standaloneMarker) {
+              concealHierarchy(line.from, end)
+            } else if (classroomHierarchy) {
+              concealHierarchy(from, end, new LevelPrefixWidget(label, markerClass + " md-level-prefix"))
             } else if (!active) {
               const widget = template
                 ? new LevelPrefixWidget(label, markerClass + " md-level-prefix")
@@ -1044,7 +1052,7 @@ const preview = ViewPlugin.fromClass(class {
         }
       }
     }
-    if (classroomHierarchy && view.hasFocus && !state.readOnly && state.selection.main.empty) {
+    if (classroomHierarchy && (view.hasFocus || view.composing) && !state.readOnly && state.selection.main.empty) {
       lineClass(state.selection.main.head, "md-classroom-active-line")
     }
     this.tableCells = Decoration.set(tableCells, true)

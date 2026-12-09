@@ -164,6 +164,39 @@ html:not(.md-editor-indicator-off, .md-editor-indicator-wash) .cm-editor .md-cla
 
 .cm-editor .md-list { tab-size: 4; }
 .cm-editor .md-list-hanging { padding-inline-start: calc(12px + var(--md-indent, 0px) + var(--list-hang)); text-indent: calc(-1 * var(--list-hang)); }
+.md-lecture-editor .cm-editor .md-classroom-list-marker {
+  position: relative;
+  padding-inline-start: calc(12px + var(--md-indent, 0px) + var(--lecture-row-inset, 0px) + var(--list-hang));
+  text-indent: 0;
+}
+.md-lecture-editor .cm-editor .md-classroom-list-marker::before {
+  content: attr(data-classroom-marker);
+  position: absolute;
+  inset-inline-start: calc(12px + var(--md-indent, 0px) + var(--lecture-row-inset, 0px) + var(--list-indent));
+  inset-block-start: calc(var(--md-before, 0px) + var(--md-marker-region-gap, 0px));
+  inset-block-end: 0;
+  width: var(--list-marker-width);
+  height: auto;
+  background: none;
+  color: var(--lecture-row-number, var(--list-marker-color, #d9474b));
+  white-space: pre;
+  pointer-events: none;
+  user-select: none;
+  font-weight: 700;
+}
+.md-classroom-list-marker.md-lecture-question-start { --md-marker-region-gap: var(--lecture-row-spacing, 0px); }
+.md-lecture-editor .cm-editor .md-classroom-list-marker.md-classroom-list-number::before {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.md-lecture-editor .cm-editor .md-classroom-list-marker.md-lecture-rule::before {
+  width: min(100% - 12px - var(--md-indent, 0px) - var(--list-indent),
+    max(var(--list-marker-width), var(--lecture-row-rule, 0px)));
+  background: linear-gradient(
+    color-mix(in srgb, var(--lecture-row-rule-accent, currentColor) 55%, transparent),
+    color-mix(in srgb, var(--lecture-row-rule-accent, currentColor) 55%, transparent)
+  ) left bottom / var(--lecture-row-rule, 0px) 1px no-repeat;
+}
 .md-list-marker { display: inline-block; inline-size: var(--list-marker-width, 3ch); text-indent: 0; color: var(--list-marker-color, #d9474b); }
 /* Keep the caret buffers beside a rendered marker within the text's ascent. */
 .md-list-hanging > .cm-widgetBuffer:has(+ .md-list-marker),

@@ -34,6 +34,7 @@ export function createBodyFlickerDiagnostics(report) {
       const marker = row.querySelector(".md-list-marker")
       add("frame", {
         line: offset, row: id(row), marker: marker ? id(marker) : null,
+        markerPaint: row.hasAttribute("data-classroom-marker") ? "row" : marker ? "inline" : "none",
         classes: row.className, level: row.style.getPropertyValue("--md-height"),
         font: css.fontSize, lineHeight: css.lineHeight,
         padding: [css.paddingBlockStart, css.paddingBlockEnd, css.paddingInlineStart],
