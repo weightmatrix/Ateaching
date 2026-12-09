@@ -92,6 +92,11 @@ body { background: var(--paper); color: var(--ink); }
 .cm-editor .md-list { tab-size: 4; }
 .cm-editor .md-list-hanging { padding-inline-start: calc(12px + var(--md-indent, 0px) + var(--list-hang)); text-indent: calc(-1 * var(--list-hang)); }
 .md-list-marker { display: inline-block; inline-size: var(--list-marker-width, 3ch); text-indent: 0; color: var(--list-marker-color, #d9474b); }
+/* Keep the caret buffers beside a rendered marker within the text's ascent. */
+.md-list-hanging > .cm-widgetBuffer:has(+ .md-list-marker),
+.md-list-hanging > .md-list-marker + .cm-widgetBuffer {
+  height: 1cap;
+}
 .md-list-indent { display: inline-block; inline-size: var(--list-indent); text-indent: 0; }
 .md-list-source { display: inline-grid; grid-template-columns: 1fr max-content; white-space: pre; color: inherit; }
 .md-list-source::after { content: attr(data-list-space); grid-area: 1 / 2; visibility: hidden; }
