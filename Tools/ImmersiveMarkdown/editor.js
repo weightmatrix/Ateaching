@@ -923,9 +923,44 @@ function sendScroll() {
   send({kind: "scroll", epoch, line})
 }
 
-// Capture only offsets and viewport geometry. Avoid layout reads during hit testing.
 function installClickDiagnostics(view, sourceEpoch) {
-  if (!host || view.state.doc.length < 100_000) return null
+  if (!host) return null
+  const traceLargeDocument = view.state.doc.length >= 100_000
+  const round = value => Math.round(value * 100) / 100
+  const measure = offset => {
+    const scroll = view.scrollDOM.scrollTop
+    const top = view.scrollDOM.getBoundingClientRect().top
+    const sourceLine = view.state.doc.lineAt(offset).number
+    const rows = []
+    for (let number = Math.max(1, sourceLine - 1); number <= Math.min(view.state.doc.lines, sourceLine + 2); number++) {
+      const line = view.state.doc.line(number)
+      const {node} = view.domAtPos(line.from)
+      const element = (node.parentElement ?? node).closest?.(".cm-line") ?? node.closest?.(".cm-line")
+      if (!element || view.posAtDOM(element, 0) !== line.from) continue
+      const rect = element.getBoundingClientRect()
+      const style = getComputedStyle(element)
+      const marker = element.querySelector(".md-list-marker")
+      const walker = element.ownerDocument.createTreeWalker(element, NodeFilter.SHOW_TEXT)
+      let glyphTop = null
+      while (walker.nextNode()) {
+        const text = walker.currentNode
+        if (text.parentElement?.closest(".md-list-marker, .md-list-indent, [aria-hidden=true]")) continue
+        const index = text.data.search(/\S/)
+        if (index < 0) continue
+        const range = new Range()
+        range.setStart(text, index)
+        range.setEnd(text, index + 1)
+        glyphTop = round(range.getBoundingClientRect().top - rect.top)
+        break
+      }
+      rows.push({line: number, y: round(rect.top - top + scroll), h: round(rect.height), glyphTop,
+        before: style.paddingBlockStart, after: style.paddingBlockEnd, lineHeight: style.lineHeight,
+        marker: marker ? (marker.classList.contains("md-list-source") ? "source" : "rendered") : null,
+        markerTop: marker ? round(marker.getBoundingClientRect().top - rect.top) : null,
+        markerHeight: marker ? round(marker.getBoundingClientRect().height) : null})
+    }
+    return {scroll: round(scroll), viewportTop: round(top), rows}
+  }
   let click
   let sequence = 0
   const snapshot = () => {
@@ -935,12 +970,16 @@ function installClickDiagnostics(view, sourceEpoch) {
   }
   view.dom.addEventListener("pointerdown", event => {
     if (event.button !== 0 || !view.contentDOM.contains(event.target)) return
+    const line = event.target.closest?.(".cm-line")
+    const offset = line ? view.posAtDOM(line, 0) : null
+    const document = view.state.doc
     const trace = {
       id: ++sequence, before: snapshot(), transactions: [],
       point: [Math.round(event.clientX), Math.round(event.clientY)],
       modifiers: Number(event.shiftKey) | Number(event.metaKey) * 2 | Number(event.altKey) * 4 | Number(event.ctrlKey) * 8
     }
     click = trace
+    const beforeMove = offset == null ? null : measure(offset)
     const owner = view.dom.ownerDocument
     const release = up => {
       if (up.pointerId === event.pointerId) {
@@ -952,8 +991,14 @@ function installClickDiagnostics(view, sourceEpoch) {
     setTimeout(() => {
       owner.removeEventListener("pointerup", release, true)
       if (editor !== view || epoch !== sourceEpoch) return
-      send({kind: "clickTrace", epoch, ...trace, after: snapshot()})
-      if (click === trace) click = undefined
+      if (traceLargeDocument) send({kind: "clickTrace", epoch, ...trace, after: snapshot()})
+      if (click === trace) {
+        if (beforeMove && trace.up && view.state.doc === document && view.state.selection.main.empty) {
+          send({kind: "movementTrace", epoch, id: trace.id, line: document.lineAt(offset).number,
+            before: beforeMove, after: measure(offset), transactions: trace.transactions})
+        }
+        click = undefined
+      }
     }, 300)
   }, true)
   return {

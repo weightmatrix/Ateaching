@@ -360,6 +360,23 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                     insertAtTarget(text, image: false, target: target)
                 }
             }
+            if kind == "movementTrace",
+               let id = data["id"] as? Int, let line = data["line"] as? Int,
+               let before = data["before"] as? [String: Any],
+               let after = data["after"] as? [String: Any] {
+                let values: [String: Any] = [
+                    "before": before, "after": after,
+                    "events": data["transactions"] as? [[String: Any]] ?? []
+                ]
+                if let encoded = try? JSONSerialization.data(withJSONObject: values, options: .sortedKeys),
+                   encoded.count <= 3500 {
+                    TeachingDebugLogStore.append(
+                        "epoch=\(epoch) click=\(id) line=\(line) " + String(decoding: encoded, as: UTF8.self),
+                        category: "诊断·移动", force: true
+                    )
+                }
+                return
+            }
             if kind == "clickTrace",
                let id = data["id"] as? Int,
                let before = data["before"] as? [Int], before.count == 5,
