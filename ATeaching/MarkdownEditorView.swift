@@ -1762,13 +1762,14 @@ struct MarkdownEditorView: View {
     private var lessonInkToolbar: some View {
         let currentInkColor = TeachingAnnotationInk.color(from: lessonInkColor)
         return HStack(spacing: 8) {
-            HStack(spacing: 6) {
+            HStack(spacing: floatingClassroomToolbar ? 2 : 6) {
                 Button {
                     toggleLessonInkTool(.pen)
                 } label: {
-                    Label("批注", systemImage: "pencil.tip").teachingToolbarHitTarget()
+                    Label("批注", systemImage: "pencil.tip").markdownLessonInkLabel(compact: floatingClassroomToolbar)
                 }
                 .foregroundStyle(lessonInkTool == .pen ? Color.accentColor : Color.primary)
+                .markdownLessonIconColor(lessonInkTool == .pen ? .accentColor : nil)
                 .help("批注")
 
                 Menu {
@@ -1785,12 +1786,20 @@ struct MarkdownEditorView: View {
                         }
                     }
                 } label: {
-                    Circle()
-                        .fill(currentInkColor)
-                        .overlay(Circle().stroke(Color.primary.opacity(0.28), lineWidth: 1))
-                        .frame(width: 14, height: 14)
-                        .teachingToolbarHitTarget()
+                    if floatingClassroomToolbar {
+                        Image(systemName: "circle.fill")
+                            .foregroundStyle(currentInkColor)
+                            .markdownLessonMenuLabel(compact: true)
+                    } else {
+                        Circle()
+                            .fill(currentInkColor)
+                            .overlay(Circle().strokeBorder(Color.primary.opacity(0.24), lineWidth: 1))
+                            .frame(width: 14, height: 14)
+                            .teachingToolbarHitTarget()
+                    }
                 }
+                .accessibilityLabel("笔迹颜色")
+                .tint(floatingClassroomToolbar ? currentInkColor : nil)
                 .help("笔迹颜色（12色）")
 
                 Menu {
@@ -1806,22 +1815,24 @@ struct MarkdownEditorView: View {
                         }
                     }
                 } label: {
-                    Label("笔迹粗细", systemImage: "lineweight").teachingToolbarHitTarget()
+                    Label("笔迹粗细", systemImage: "lineweight")
+                        .markdownLessonMenuLabel(compact: floatingClassroomToolbar, annotation: true)
                 }
                 .help("笔迹粗细")
 
                 Button {
                     toggleLessonInkTool(.eraser)
                 } label: {
-                    Label("橡皮", systemImage: "eraser").teachingToolbarHitTarget()
+                    Label("橡皮", systemImage: "eraser").markdownLessonInkLabel(compact: floatingClassroomToolbar)
                 }
                 .foregroundStyle(lessonInkTool == .eraser ? Color.accentColor : Color.primary)
+                .markdownLessonIconColor(lessonInkTool == .eraser ? .accentColor : nil)
                 .help("橡皮")
 
                 Button {
                     lessonInkClearToken += 1
                 } label: {
-                    Label("清除批注", systemImage: "trash").teachingToolbarHitTarget()
+                    Label("清除批注", systemImage: "trash").markdownLessonInkLabel(compact: floatingClassroomToolbar)
                 }
                 .help("清除批注")
 
@@ -1835,23 +1846,27 @@ struct MarkdownEditorView: View {
                     }
                 } label: {
                     Label(showsLessonWhiteboard ? "关闭白板" : "白板", systemImage: "rectangle.and.pencil.and.ellipsis")
-                        .teachingToolbarHitTarget()
+                        .markdownLessonInkLabel(compact: floatingClassroomToolbar)
                 }
                 .foregroundStyle(showsLessonWhiteboard ? Color.accentColor : Color.primary)
+                .markdownLessonIconColor(showsLessonWhiteboard ? .accentColor : nil)
                 .help(showsLessonWhiteboard ? "关闭白板" : "白板")
             }
             .labelStyle(.iconOnly)
-            .buttonStyle(.plain)
+            .markdownLessonToolbarButtons(compact: floatingClassroomToolbar, annotation: true)
             .menuStyle(.borderlessButton)
+            .markdownLessonMenuIndicators(compact: floatingClassroomToolbar)
             .focusEffectDisabled()
-            .markdownToolbarGroup(.purple, enabled: usesFloatingLightToolbar)
+            .markdownToolbarGroup(floatingClassroomToolbar ? .blue : .purple, enabled: usesFloatingLightToolbar,
+                                  compact: floatingClassroomToolbar)
 
             if !floatingClassroomToolbar { Spacer(minLength: 12) }
 
             if let lessonTrailingActions {
                 lessonTrailingActions(hasPendingLessonUpdate)
                     .labelStyle(.iconOnly)
-                    .markdownToolbarGroup(.teal, enabled: usesFloatingLightToolbar)
+                    .markdownToolbarGroup(floatingClassroomToolbar ? .blue : .teal, enabled: usesFloatingLightToolbar,
+                                          compact: floatingClassroomToolbar)
             }
         }
         .padding(.horizontal, floatingClassroomToolbar ? 0 : 10)
@@ -2446,11 +2461,12 @@ struct MarkdownEditorView: View {
             lessonInkToolbar
             lessonDocumentToolbar
         }
+        .foregroundStyle(Color.primary)
         .fixedSize(horizontal: true, vertical: false)
     }
 
     private var lessonDocumentToolbar: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: floatingClassroomToolbar ? 2 : 4) {
             searchButton
             if usesCompactToolbar {
                 tocButton
@@ -2465,16 +2481,17 @@ struct MarkdownEditorView: View {
             saveButton
                 .foregroundStyle(saveState == .failed ? Color.red :
                     floatingLessonDocumentToolbar && saveState == .clean ? Color.secondary : Color.accentColor)
+                .markdownLessonIconColor(saveState == .failed ? .red : saveState == .clean ? .gray : .accentColor)
                 .opacity(floatingLessonDocumentToolbar && saveState == .clean ? 0.55 : 1)
                 .background(floatingLessonDocumentToolbar
                     ? (saveState == .clean ? Color.secondary.opacity(0.1) : saveButtonTint)
                     : Color.clear, in: Circle())
         }
-        .buttonStyle(MarkdownToolbarButtonStyle())
+        .buttonStyle(MarkdownToolbarButtonStyle(compact: floatingClassroomToolbar))
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .focusEffectDisabled()
-        .markdownToolbarGroup(.blue, enabled: usesFloatingLightToolbar)
+        .markdownToolbarGroup(.blue, enabled: usesFloatingLightToolbar, compact: floatingClassroomToolbar)
     }
 
     private var compactDocumentMenu: some View {
@@ -2487,6 +2504,7 @@ struct MarkdownEditorView: View {
             exportMenu
         } label: {
             Image(systemName: "ellipsis")
+                .markdownLessonMenuLabel(compact: floatingClassroomToolbar)
         }
         .accessibilityLabel("文档操作")
     }
@@ -2906,6 +2924,7 @@ struct MarkdownEditorView: View {
             }
         } label: {
             Image(systemName: "rectangle.split.3x1")
+                .markdownLessonMenuLabel(compact: floatingClassroomToolbar)
         }
         .accessibilityLabel("渲染模式")
         .help("渲染模式")
@@ -2933,6 +2952,7 @@ struct MarkdownEditorView: View {
             Button("导出PDF（可调字体大小）") { showScaledPDFSheet = true }
         } label: {
             Image(systemName: "square.and.arrow.up")
+                .markdownLessonMenuLabel(compact: floatingClassroomToolbar)
         }
         .accessibilityLabel("导出")
         .help("导出")
@@ -3362,11 +3382,53 @@ struct MarkdownEditorView: View {
     }
 }
 
+private extension EnvironmentValues {
+    @Entry var markdownLessonIconColor: Color?
+}
+
 extension View {
+    func markdownLessonIconColor(_ color: Color?) -> some View {
+        environment(\.markdownLessonIconColor, color)
+    }
+
     @ViewBuilder
-    fileprivate func markdownToolbarGroup(_ tint: Color, enabled: Bool) -> some View {
+    func markdownLessonToolbarButtons(compact: Bool, annotation: Bool = false) -> some View {
+        if compact {
+            buttonStyle(MarkdownToolbarButtonStyle(compact: true))
+        } else if annotation {
+            buttonStyle(.plain)
+        } else {
+            buttonStyle(.borderless)
+        }
+    }
+
+    @ViewBuilder
+    fileprivate func markdownLessonInkLabel(compact: Bool) -> some View {
+        if compact { self } else { teachingToolbarHitTarget() }
+    }
+
+    @ViewBuilder
+    fileprivate func markdownLessonMenuLabel(compact: Bool, annotation: Bool = false) -> some View {
+        if compact {
+            modifier(MarkdownCompactToolbarFace())
+                .contentShape(Rectangle())
+        } else if annotation {
+            teachingToolbarHitTarget()
+        } else {
+            self
+        }
+    }
+
+    @ViewBuilder
+    fileprivate func markdownLessonMenuIndicators(compact: Bool) -> some View {
+        if compact { menuIndicator(.hidden) } else { self }
+    }
+
+    @ViewBuilder
+    fileprivate func markdownToolbarGroup(_ tint: Color, enabled: Bool, compact: Bool = false) -> some View {
         if enabled {
             self
+                .frame(height: compact ? MarkdownCompactToolbarFace.height : nil)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 3)
                 .floatingLightGlass(in: Capsule())
@@ -3382,25 +3444,56 @@ extension View {
 }
 
 private struct MarkdownToolbarButtonStyle: ButtonStyle {
+    var compact = false
+
     func makeBody(configuration: Configuration) -> some View {
-        MarkdownToolbarButtonFace(configuration: configuration)
+        MarkdownToolbarButtonFace(configuration: configuration, compact: compact)
             .focusEffectDisabled()
     }
 }
 
 private struct MarkdownToolbarButtonFace: View {
     let configuration: ButtonStyle.Configuration
+    let compact: Bool
     @State private var hovering = false
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.markdownLessonIconColor) private var lessonIconColor
 
     var body: some View {
-        configuration.label
-            .font(.system(size: 15, weight: .medium))
-            .frame(width: 34, height: 32)
+        face
             .background(.primary.opacity(configuration.isPressed ? 0.15 : hovering ? 0.08 : 0), in: Circle())
             .contentShape(Circle())
             .opacity(isEnabled ? 1 : 0.4)
             .onHover { hovering = $0 }
+    }
+
+    @ViewBuilder
+    private var face: some View {
+        if compact {
+            configuration.label.modifier(MarkdownCompactToolbarFace())
+                .foregroundStyle(lessonIconColor ?? Color(white: colorScheme == .dark ? 0.91 : 0.12))
+        } else {
+            configuration.label
+                .font(.system(size: 15, weight: .medium))
+                .frame(width: 34, height: 32)
+        }
+    }
+}
+
+private struct MarkdownCompactToolbarFace: ViewModifier {
+    #if os(macOS)
+    static let height: CGFloat = 17
+    #else
+    static let height: CGFloat = 38
+    #endif
+
+    func body(content: Content) -> some View {
+        #if os(macOS)
+        content.font(.system(size: 13, weight: .medium)).frame(width: 23, height: Self.height)
+        #else
+        content.font(.system(size: 15, weight: .medium)).frame(width: 40, height: Self.height)
+        #endif
     }
 }
 

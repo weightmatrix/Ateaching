@@ -2526,7 +2526,7 @@ struct TeachingMarkdownCourseView: View {
                     lessonUpdateRefresh: lessonUpdateRefresh,
                     lessonTrailingActions: { hasPendingUpdate in
                         let floating = AppBackgroundSettingsStore.load().designStyle == .floatingLight
-                        return AnyView(HStack(spacing: 6) {
+                        return AnyView(HStack(spacing: floating ? 2 : 6) {
                             Button("随堂", systemImage: "list.bullet.rectangle") {
                                 Task { await chooseLessonPackages(for: notebook) }
                             }
@@ -2535,6 +2535,7 @@ struct TeachingMarkdownCourseView: View {
                             Button("更新", systemImage: "arrow.clockwise") { previewUpdate(notebook) }
                                 .help(hasPendingUpdate ? "更新教案" : "没有待更新题目")
                                 .foregroundStyle(floating ? (hasPendingUpdate ? Color.accentColor : Color.secondary) : Color.primary)
+                                .markdownLessonIconColor(hasPendingUpdate ? .accentColor : .gray)
                                 .opacity(floating && !hasPendingUpdate ? 0.36 : 1)
                                 .disabled(floating && !hasPendingUpdate)
                             Button("上课信息", systemImage: "doc.text") { openTodayClassInfo() }.help("上课信息")
@@ -2552,7 +2553,7 @@ struct TeachingMarkdownCourseView: View {
                             .disabled(isFinishing)
                         }
                         .labelStyle(.iconOnly)
-                        .buttonStyle(.borderless)
+                        .markdownLessonToolbarButtons(compact: floating)
                         .focusEffectDisabled()
                         .disabled(isFinishing))
                     }
