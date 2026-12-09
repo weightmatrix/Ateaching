@@ -153,13 +153,14 @@ struct TeachingMarkdownLabView: View {
                 items: presentation.update.items,
                 currentPlanURL: presentation.update.planURL,
                 availablePlans: presentation.availablePlans
-            ) { selected, targetPlanURL, afterHeadingTitle, resolutions in
+            ) { selected, targetPlanURL, afterHeadingTitle, afterNode, resolutions in
                 pendingUpdate = nil
                 applyUpdate(
                     presentation.update,
                     selected: selected,
                     targetPlanURL: targetPlanURL,
                     afterHeadingTitle: afterHeadingTitle,
+                    afterNode: afterNode,
                     resolutions: resolutions
                 )
             }
@@ -610,6 +611,7 @@ struct TeachingMarkdownLabView: View {
         selected: Set<Int>,
         targetPlanURL: URL,
         afterHeadingTitle: String?,
+        afterNode: TeachingMarkdownLabDocument.InsertionNode?,
         resolutions: [Int: TeachingMarkdownLabDocument.Update.ConflictResolution]
     ) {
         let student = classroom.student
@@ -619,11 +621,14 @@ struct TeachingMarkdownLabView: View {
                 let result = try update.applying(
                     newItems: selected,
                     afterHeadingTitle: afterHeadingTitle,
+                    afterNode: afterNode,
                     resolutions: resolutions
                 )
                 try TeachingMarkdownLabStorage.commitUpdate(update, notebook: result.notebook, plan: result.plan)
                 if let syncedDoc = try? TeachingMarkdownLabDocument(source: result.notebook) {
-                    sessionPackageBaseline = TeachingMarkdownLabDocument.Update.packageBaseline(for: syncedDoc)
+                    sessionPackageBaseline = update.baselineAfterApplying(
+                        to: syncedDoc, selected: selected, preserving: sessionPackageBaseline
+                    )
                 }
                 let updatedPlan = try TeachingMarkdownLabDocument(source: result.plan)
                 try TeachingMarkdownLabStorage.syncLessonPlanChecklistTemplate(document: updatedPlan, planURL: update.planURL)
@@ -637,7 +642,9 @@ struct TeachingMarkdownLabView: View {
                     newItems: selected,
                     targetPlan: targetPlanDoc,
                     targetPlanURL: targetPlanURL,
+                    targetLinkedSourcePath: TeachingMarkdownLabStorage.sourcePath(for: targetPlanURL),
                     afterHeadingTitle: afterHeadingTitle,
+                    afterNode: afterNode,
                     resolutions: resolutions
                 )
                 try TeachingMarkdownLabStorage.commitUpdate(update, notebook: result.notebook, plan: result.plan)
@@ -646,6 +653,11 @@ struct TeachingMarkdownLabView: View {
                         Data(result.targetPlan.utf8),
                         replacing: Data(targetPlanDoc.source.utf8),
                         in: targetPlanURL
+                    )
+                }
+                if let syncedDoc = try? TeachingMarkdownLabDocument(source: result.notebook) {
+                    sessionPackageBaseline = update.baselineAfterApplying(
+                        to: syncedDoc, selected: selected, preserving: sessionPackageBaseline
                     )
                 }
                 let updatedPlan = try TeachingMarkdownLabDocument(source: result.plan)
@@ -783,19 +795,25 @@ private struct TeachingMarkdownLabUpdatePicker: View {
     let items: [TeachingMarkdownLabDocument.Update.Item]
     let currentPlanURL: URL
     let availablePlans: [URL]
-    let onApply: (Set<Int>, URL, String?, [Int: TeachingMarkdownLabDocument.Update.ConflictResolution]) -> Void
+    let onApply: (Set<Int>, URL, String?, TeachingMarkdownLabDocument.InsertionNode?, [Int: TeachingMarkdownLabDocument.Update.ConflictResolution]) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var selected = Set<Int>()
     @State private var resolutions: [Int: TeachingMarkdownLabDocument.Update.ConflictResolution] = [:]
     @State private var targetPlanURL: URL
     @State private var selectedHeadingTitle: String = ""
+    @State private var usesNodePicker = false
+    @State private var locationLoadFailed = false
+    @State private var nodes: [TeachingMarkdownLabDocument.InsertionNode] = []
+    @State private var selectedRoot: Int?
+    @State private var selectedNode: TeachingMarkdownLabDocument.InsertionNode?
+    private var floating: Bool { AppBackgroundSettingsStore.load().designStyle == .floatingLight }
     @State private var targetHeadings: [(level: Int, title: String)] = []
 
     init(
         items: [TeachingMarkdownLabDocument.Update.Item],
         currentPlanURL: URL,
         availablePlans: [URL],
-        onApply: @escaping (Set<Int>, URL, String?, [Int: TeachingMarkdownLabDocument.Update.ConflictResolution]) -> Void
+        onApply: @escaping (Set<Int>, URL, String?, TeachingMarkdownLabDocument.InsertionNode?, [Int: TeachingMarkdownLabDocument.Update.ConflictResolution]) -> Void
     ) {
         self.items = items
         self.currentPlanURL = currentPlanURL
@@ -812,18 +830,25 @@ private struct TeachingMarkdownLabUpdatePicker: View {
             } else {
                 if items.contains(where: \.isNew) {
                     VStack(alignment: .leading, spacing: 8) {
-                        if !availablePlans.isEmpty {
+                        if availablePlans.count > 1 {
                             Picker("目标教案", selection: $targetPlanURL) {
                                 ForEach(availablePlans, id: \.self) { url in
                                     Text(url.deletingPathExtension().lastPathComponent).tag(url)
                                 }
                             }
                         }
-                        Picker("入库落点", selection: $selectedHeadingTitle) {
-                            Text("教案末尾").tag("")
-                            ForEach(Array(targetHeadings.enumerated()), id: \.offset) { _, heading in
-                                Text("\(heading.level == 1 ? "# " : "## ")\(heading.title) 之后")
-                                    .tag(heading.title)
+                        if locationLoadFailed {
+                            Label("无法读取教案插入位置", systemImage: "exclamationmark.circle")
+                                .foregroundStyle(.red)
+                        } else if usesNodePicker {
+                            locationPicker
+                        } else {
+                            Picker("入库落点", selection: $selectedHeadingTitle) {
+                                Text("教案末尾").tag("")
+                                ForEach(Array(targetHeadings.enumerated()), id: \.offset) { _, heading in
+                                    Text("\(heading.level == 1 ? "# " : "## ")\(heading.title) 之后")
+                                        .tag(heading.title)
+                                }
                             }
                         }
                     }
@@ -856,15 +881,18 @@ private struct TeachingMarkdownLabUpdatePicker: View {
                         }
                     }
                 }
+                .scrollContentBackground(floating ? .hidden : .automatic)
             }
             HStack {
                 Spacer()
                 Button("取消", role: .cancel) { dismiss() }
                 Button("执行更新") {
                     let heading = selectedHeadingTitle.isEmpty ? nil : selectedHeadingTitle
-                    onApply(selected, targetPlanURL, heading, resolutions)
+                    onApply(selected, targetPlanURL, heading, selectedNode, resolutions)
                 }
-                .disabled(selected.isEmpty && !items.contains { !$0.isNew })
+                .disabled((selected.isEmpty && !items.contains { !$0.isNew }) ||
+                          (!selected.isEmpty && (locationLoadFailed ||
+                              (usesNodePicker && !nodes.isEmpty && selectedNode == nil))))
             }
         }
         .onAppear {
@@ -876,11 +904,85 @@ private struct TeachingMarkdownLabUpdatePicker: View {
             loadTargetHeadings(for: nextPlan)
         }
         .padding()
-        .frame(minWidth: 420, minHeight: 360)
+        #if os(macOS)
+        .frame(minWidth: 480, minHeight: 440)
+        #endif
+        .presentationBackground {
+            if floating { MarkdownPopupBackdrop() }
+            else { Rectangle().fill(.background) }
+        }
+    }
+
+    private var locationPicker: some View {
+        let roots = nodes.filter { $0.level == 1 }
+        let end = roots.first { $0.id > (selectedRoot ?? -1) }?.id ?? nodes.count
+        let choosingRoot = selectedRoot == nil && !roots.isEmpty
+        let rows = choosingRoot ? roots : nodes.filter { node in
+            guard let selectedRoot else { return true }
+            return node.id >= selectedRoot && node.id < end
+        }
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(choosingRoot ? "选择 H1 章节" : "选择插入位置").font(.subheadline.weight(.semibold))
+                Spacer()
+                if selectedRoot != nil {
+                    Button("返回章节", systemImage: "chevron.backward") {
+                        selectedRoot = nil
+                        selectedNode = nil
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            if rows.isEmpty {
+                Text("新题将插入教案末尾").foregroundStyle(.secondary)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 2) {
+                        ForEach(rows) { node in
+                            Button {
+                                if choosingRoot { selectedRoot = node.id }
+                                else { selectedNode = node }
+                            } label: {
+                                HStack {
+                                    Text(node.title)
+                                    Spacer()
+                                    if choosingRoot {
+                                        Image(systemName: "chevron.forward").foregroundStyle(.secondary)
+                                    } else if selectedNode == node {
+                                        Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.accentColor)
+                                    }
+                                }
+                                .padding(.leading, CGFloat(max(0, node.level - 1)) * 14)
+                                .padding(.horizontal, 10)
+                                .frame(minHeight: 38)
+                                .background {
+                                    if selectedNode == node {
+                                        RoundedRectangle(cornerRadius: 9).fill(Color.accentColor.opacity(0.16))
+                                    }
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(selectedNode == node ? .isSelected : [])
+                        }
+                    }
+                }
+                .id(selectedRoot)
+                .frame(height: min(CGFloat(rows.count) * 40, 220))
+                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 12))
+            }
+        }
     }
 
     private func loadTargetHeadings(for url: URL) {
-        targetHeadings = (try? TeachingMarkdownLabStorage.readDocument(url).sectionHeadings) ?? []
+        let folder = TeachingMarkdownLabStorage.lessonPlanFolder(for: url)
+        usesNodePicker = folder.map { TeachingMarkdownLabStorage.chapterFiles(in: $0).count == 1 } ?? true
+        let document = try? TeachingMarkdownLabStorage.readDocument(url)
+        locationLoadFailed = document == nil
+        targetHeadings = document?.sectionHeadings ?? []
+        nodes = document?.insertionNodes ?? []
+        selectedRoot = nil
+        selectedNode = nil
     }
 }
 
@@ -2409,14 +2511,20 @@ struct TeachingMarkdownCourseView: View {
                     deletesLessonPackageOnHeadingRemoval: true,
                     courseAppearance: courseAppearance,
                     onSaveLessonPackages: { saveDirtyLessonPackages(notebook) },
-                    lessonTrailingActions: AnyView(
-                        HStack(spacing: 6) {
+                    lessonUpdateBaseline: sessionPackageBaseline,
+                    lessonTrailingActions: { hasPendingUpdate in
+                        let floating = AppBackgroundSettingsStore.load().designStyle == .floatingLight
+                        return AnyView(HStack(spacing: 6) {
                             Button("随堂", systemImage: "list.bullet.rectangle") {
                                 Task { await chooseLessonPackages(for: notebook) }
                             }
                             .help("随堂")
                             .disabled(isLoadingLessonPackages)
-                            Button("更新", systemImage: "arrow.clockwise") { previewUpdate(notebook) }.help("更新")
+                            Button("更新", systemImage: "arrow.clockwise") { previewUpdate(notebook) }
+                                .help(hasPendingUpdate ? "更新教案" : "没有待更新题目")
+                                .foregroundStyle(floating ? (hasPendingUpdate ? Color.accentColor : Color.secondary) : Color.primary)
+                                .opacity(floating && !hasPendingUpdate ? 0.36 : 1)
+                                .disabled(floating && !hasPendingUpdate)
                             Button("上课信息", systemImage: "doc.text") { openTodayClassInfo() }.help("上课信息")
                             if lastInsertBackup?.notebook == notebook {
                                 Button("撤销插入", systemImage: "arrow.uturn.backward") { undoLastInsertion() }.help("撤销插入")
@@ -2434,8 +2542,8 @@ struct TeachingMarkdownCourseView: View {
                         .labelStyle(.iconOnly)
                         .buttonStyle(.borderless)
                         .focusEffectDisabled()
-                        .disabled(isFinishing)
-                    )
+                        .disabled(isFinishing))
+                    }
                 )
                 .id(notebook)
             } else if startsTeachingOnAppear {
@@ -2666,13 +2774,14 @@ struct TeachingMarkdownCourseView: View {
                 items: presentation.update.items,
                 currentPlanURL: presentation.update.planURL,
                 availablePlans: presentation.availablePlans
-            ) { selected, targetPlanURL, afterHeadingTitle, resolutions in
+            ) { selected, targetPlanURL, afterHeadingTitle, afterNode, resolutions in
                 pendingUpdate = nil
                 applyUpdate(
                     presentation.update,
                     selected: selected,
                     targetPlanURL: targetPlanURL,
                     afterHeadingTitle: afterHeadingTitle,
+                    afterNode: afterNode,
                     resolutions: resolutions
                 )
             }
@@ -3024,9 +3133,12 @@ struct TeachingMarkdownCourseView: View {
         notebookEdit = MarkdownEditorView.SourceEdit(apply: { $0 }, onError: { errorMessage = $0.localizedDescription }, afterSave: { _ in
             let (plans, defaultPlan) = try resolvePlansAndDefault()
             let notebookDoc = try TeachingMarkdownLabStorage.readDocument(notebook)
-            // 优先按随堂笔记中脏包的 SourceFile 精准匹配目标教案（如 教案/高中物理.md）
+            let snapshot = TeachingMarkdownLabDocument.Update.packageBaseline(for: notebookDoc)
+            let dirtyLink = notebookDoc.packages.compactMap(\.source).first {
+                snapshot[$0.id] != sessionPackageBaseline[$0.id]
+            }
             var activePlan = defaultPlan
-            if let dirtySourcePath = notebookDoc.packages.first(where: { $0.source != nil })?.source?.path {
+            if let dirtySourcePath = dirtyLink?.path {
                 if let matched = plans.first(where: {
                     TeachingMarkdownLabStorage.sourcePath(for: $0) == dirtySourcePath
                         || "教案/\($0.lastPathComponent)" == dirtySourcePath
@@ -3039,7 +3151,11 @@ struct TeachingMarkdownCourseView: View {
                 plan: TeachingMarkdownLabStorage.readDocument(activePlan),
                 notebookURL: notebook,
                 planURL: activePlan,
-                baselineByID: sessionPackageBaseline
+                baselineByID: sessionPackageBaseline,
+                linkedSourcePath: dirtyLink.flatMap { link in
+                    link.path == TeachingMarkdownLabStorage.sourcePath(for: activePlan) ||
+                    link.path == "教案/\(activePlan.lastPathComponent)" ? link.path : nil
+                } ?? TeachingMarkdownLabStorage.sourcePath(for: activePlan)
             )
             pendingUpdate = CourseUpdatePresentation(update: update, availablePlans: plans)
         })
@@ -3050,6 +3166,7 @@ struct TeachingMarkdownCourseView: View {
         selected: Set<Int>,
         targetPlanURL: URL,
         afterHeadingTitle: String?,
+        afterNode: TeachingMarkdownLabDocument.InsertionNode?,
         resolutions: [Int: TeachingMarkdownLabDocument.Update.ConflictResolution]
     ) {
         notebookEdit = MarkdownEditorView.SourceEdit(apply: { $0 }, onError: { errorMessage = $0.localizedDescription }, afterSave: { _ in
@@ -3059,11 +3176,14 @@ struct TeachingMarkdownCourseView: View {
                 let result = try update.applying(
                     newItems: selected,
                     afterHeadingTitle: afterHeadingTitle,
+                    afterNode: afterNode,
                     resolutions: resolutions
                 )
                 try TeachingMarkdownLabStorage.commitUpdate(update, notebook: result.notebook, plan: result.plan)
                 if let syncedDoc = try? TeachingMarkdownLabDocument(source: result.notebook) {
-                    sessionPackageBaseline = TeachingMarkdownLabDocument.Update.packageBaseline(for: syncedDoc)
+                    sessionPackageBaseline = update.baselineAfterApplying(
+                        to: syncedDoc, selected: selected, preserving: sessionPackageBaseline
+                    )
                 }
                 let updatedPlan = try TeachingMarkdownLabDocument(source: result.plan)
                 try TeachingMarkdownLabStorage.syncLessonPlanChecklistTemplate(document: updatedPlan, planURL: update.planURL)
@@ -3079,7 +3199,9 @@ struct TeachingMarkdownCourseView: View {
                     newItems: selected,
                     targetPlan: targetPlanDoc,
                     targetPlanURL: targetPlanURL,
+                    targetLinkedSourcePath: TeachingMarkdownLabStorage.sourcePath(for: targetPlanURL),
                     afterHeadingTitle: afterHeadingTitle,
+                    afterNode: afterNode,
                     resolutions: resolutions
                 )
                 try TeachingMarkdownLabStorage.commitUpdate(update, notebook: result.notebook, plan: result.plan)
@@ -3088,6 +3210,11 @@ struct TeachingMarkdownCourseView: View {
                         Data(result.targetPlan.utf8),
                         replacing: Data(targetPlanDoc.source.utf8),
                         in: targetPlanURL
+                    )
+                }
+                if let syncedDoc = try? TeachingMarkdownLabDocument(source: result.notebook) {
+                    sessionPackageBaseline = update.baselineAfterApplying(
+                        to: syncedDoc, selected: selected, preserving: sessionPackageBaseline
                     )
                 }
                 let updatedPlan = try TeachingMarkdownLabDocument(source: result.plan)

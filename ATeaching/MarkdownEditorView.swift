@@ -1095,7 +1095,9 @@ struct MarkdownEditorView: View {
     private let isLessonLab: Bool
     private let deletesLessonPackageOnHeadingRemoval: Bool
     private let courseAppearance: Binding<MarkdownCourseAppearance>?
-    private let lessonTrailingActions: AnyView?
+    private let lessonTrailingActions: ((Bool) -> AnyView)?
+    private let lessonUpdateBaseline: [UUID: String]
+    @State private var updateDocument: TeachingMarkdownLabDocument?
     private let onSaveLessonPackages: (() -> Void)?
     @AppStorage(MarkdownShortcutDefaults.save) private var markdownSaveShortcut = "s"
     private var usesFloatingLightToolbar: Bool {
@@ -1203,7 +1205,8 @@ struct MarkdownEditorView: View {
         deletesLessonPackageOnHeadingRemoval: Bool = false,
         courseAppearance: Binding<MarkdownCourseAppearance>? = nil,
         onSaveLessonPackages: (() -> Void)? = nil,
-        lessonTrailingActions: AnyView? = nil
+        lessonUpdateBaseline: [UUID: String] = [:],
+        lessonTrailingActions: ((Bool) -> AnyView)? = nil
     ) {
         self.fileURL = fileURL
         self.isDocumentWindow = isDocumentWindow
@@ -1213,6 +1216,7 @@ struct MarkdownEditorView: View {
         self.deletesLessonPackageOnHeadingRemoval = deletesLessonPackageOnHeadingRemoval
         self.courseAppearance = courseAppearance
         self.lessonTrailingActions = lessonTrailingActions
+        self.lessonUpdateBaseline = lessonUpdateBaseline
         self.onSaveLessonPackages = onSaveLessonPackages
         _textKit2CommitBridge = StateObject(wrappedValue: Self.makeCommitBridge(requestedAt: openRequestedAt))
         let mode = Self.restoredRenderMode(isCourse: courseAppearance != nil)
@@ -1257,6 +1261,13 @@ struct MarkdownEditorView: View {
         ("橙色", 0xFB8C00), ("紫色", 0x8E24AA), ("品红", 0xD81B60), ("青色", 0x00897B),
         ("深蓝", 0x283593), ("棕色", 0x6D4C41), ("灰色", 0x616161), ("白色", 0xFFFFFF)
     ]
+
+    private var floatingClassroomToolbar: Bool { courseAppearance != nil && usesFloatingLightToolbar }
+
+    private var hasPendingLessonUpdate: Bool {
+        guard let document = updateDocument ?? lessonDocument else { return false }
+        return TeachingMarkdownLabDocument.Update.hasPendingPackages(in: document, baseline: lessonUpdateBaseline)
+    }
 
     private var lessonInkToolbar: some View {
         let currentInkColor = TeachingAnnotationInk.color(from: lessonInkColor)
@@ -1345,16 +1356,16 @@ struct MarkdownEditorView: View {
             .focusEffectDisabled()
             .markdownToolbarGroup(.purple, enabled: usesFloatingLightToolbar)
 
-            Spacer(minLength: 12)
+            if !floatingClassroomToolbar { Spacer(minLength: 12) }
 
             if let lessonTrailingActions {
-                lessonTrailingActions
+                lessonTrailingActions(hasPendingLessonUpdate)
                     .labelStyle(.iconOnly)
                     .markdownToolbarGroup(.teal, enabled: usesFloatingLightToolbar)
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
+        .padding(.horizontal, floatingClassroomToolbar ? 0 : 10)
+        .padding(.vertical, floatingClassroomToolbar ? 0 : 6)
     }
 
     private func toggleLessonInkTool(_ tool: TeachingAnnotationTool) {
@@ -1561,7 +1572,7 @@ struct MarkdownEditorView: View {
         .clipShape(RoundedRectangle(cornerRadius: courseAppearance == nil ? 14 : 0))
         .padding([.horizontal, .bottom], courseAppearance == nil ? 7 : 0)
         .safeAreaInset(edge: .top, spacing: 0) {
-            if courseAppearance != nil { lessonInkToolbar }
+            if courseAppearance != nil && !floatingClassroomToolbar { lessonInkToolbar }
         }
         .background { editorBackdrop.ignoresSafeArea(.all) }
         .navigationTitle(documentTitle)
@@ -1572,6 +1583,15 @@ struct MarkdownEditorView: View {
         .preferredColorScheme(effectiveColorScheme)
         .environment(\.teachingMarkdownImagePolicy, imageInsertionPolicy)
         .task { loadFile() }
+        .task(id: markdownText) {
+            guard courseAppearance != nil else { return }
+            do {
+                try await Task.sleep(for: .milliseconds(180))
+                updateDocument = try lessonDocument?.storingEditorText(markdownText)
+            } catch {
+                if !Task.isCancelled { updateDocument = nil }
+            }
+        }
         .task { fontCatalog.prewarmIfNeeded() }
         .onChange(of: sourceEdit?.id) { _, _ in
             guard let sourceEdit else { return }
@@ -1852,7 +1872,7 @@ struct MarkdownEditorView: View {
             #endif
             if usesLessonControls {
                 ToolbarItem(placement: .primaryAction) {
-                    lessonDocumentToolbar
+                    lessonTopToolbar
                 }
                 .sharedBackgroundVisibility(.hidden)
             } else if usesCompactToolbar {
@@ -1873,7 +1893,7 @@ struct MarkdownEditorView: View {
             }
         } else if usesLessonControls {
             ToolbarItem(placement: .primaryAction) {
-                lessonDocumentToolbar
+                lessonTopToolbar
             }
         } else {
             ToolbarItemGroup(placement: .primaryAction) {
@@ -1886,6 +1906,34 @@ struct MarkdownEditorView: View {
                 saveButton.appGlassButtonStyle(.prominent)
             }
         }
+    }
+
+    @ViewBuilder
+    private var lessonTopToolbar: some View {
+        if floatingClassroomToolbar {
+            #if os(iOS)
+            if horizontalSizeClass == .compact {
+                ScrollView(.horizontal) { floatingLessonToolbarRow }
+                    .defaultScrollAnchor(.trailing)
+                    .scrollIndicators(.hidden)
+                    .frame(width: 270, height: 44)
+            } else {
+                floatingLessonToolbarRow
+            }
+            #else
+            floatingLessonToolbarRow
+            #endif
+        } else {
+            lessonDocumentToolbar
+        }
+    }
+
+    private var floatingLessonToolbarRow: some View {
+        HStack(spacing: 8) {
+            lessonInkToolbar
+            lessonDocumentToolbar
+        }
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     private var lessonDocumentToolbar: some View {
@@ -1902,7 +1950,12 @@ struct MarkdownEditorView: View {
                 exportMenu
             }
             saveButton
-                .foregroundStyle(saveState == .failed ? Color.red : Color.accentColor)
+                .foregroundStyle(saveState == .failed ? Color.red :
+                    floatingClassroomToolbar && saveState == .clean ? Color.secondary : Color.accentColor)
+                .opacity(floatingClassroomToolbar && saveState == .clean ? 0.55 : 1)
+                .background(floatingClassroomToolbar
+                    ? (saveState == .clean ? Color.secondary.opacity(0.1) : saveButtonTint)
+                    : Color.clear, in: Circle())
         }
         .buttonStyle(MarkdownToolbarButtonStyle())
         .menuStyle(.borderlessButton)

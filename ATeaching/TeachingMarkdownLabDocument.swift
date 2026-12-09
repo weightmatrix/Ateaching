@@ -367,6 +367,24 @@ nonisolated struct TeachingMarkdownLabDocument {
         return (try Self(source: finalSource), updatedCount, removedCount)
     }
 
+    struct InsertionNode: Identifiable, Equatable {
+        let id: Int
+        let level: Int
+        let title: String
+    }
+
+    var insertionNodes: [InsertionNode] {
+        topLevelInsertionHeadings.enumerated().map { index, heading in
+            InsertionNode(id: index, level: heading.level, title: heading.title)
+        }
+    }
+
+    private var topLevelInsertionHeadings: [NormalMarkdownSyntax.HeadingInfo] {
+        let syntax = NormalMarkdownSyntax.parse(Self.parsingInput(for: source))
+        let offsets = Set(syntax.units.lazy.filter { $0.kind == .heading }.map { $0.range.location })
+        return syntax.headings.filter { (1...3).contains($0.level) && offsets.contains($0.offset) }
+    }
+
     /// Returns top-level H1/H2 headings in document order for chapter-targeted insertion.
     var sectionHeadings: [(level: Int, title: String)] {
         let syntax = NormalMarkdownSyntax.parse(Self.parsingInput(for: source))
@@ -391,9 +409,22 @@ nonisolated struct TeachingMarkdownLabDocument {
     }
 
     /// Inserts a raw H3 package block at the end of the specified H1/H2 section (or document end when `afterHeadingTitle` is nil).
-    func insertingRawPackage(_ rawPackage: String, afterHeadingTitle: String? = nil) throws -> String {
+    func insertingRawPackage(
+        _ rawPackage: String, afterHeadingTitle: String? = nil, afterNode: InsertionNode? = nil
+    ) throws -> String {
         let text = source as NSString
-        let offset = afterHeadingTitle.flatMap { insertionOffset(afterHeadingTitle: $0) } ?? text.length
+        let offset: Int
+        if let afterNode {
+            let headings = topLevelInsertionHeadings
+            guard headings.indices.contains(afterNode.id),
+                  headings[afterNode.id].level == afterNode.level,
+                  headings[afterNode.id].title == afterNode.title else { throw DocumentError.invalidInsertion }
+            let next = afterNode.id + 1
+            offset = headings.indices.contains(next)
+                ? text.lineRange(for: NSRange(location: headings[next].offset, length: 0)).location : text.length
+        } else {
+            offset = afterHeadingTitle.flatMap { insertionOffset(afterHeadingTitle: $0) } ?? text.length
+        }
         let prefix = text.substring(to: offset)
         let suffix = text.substring(from: offset)
         let sepBefore = Self.appendSeparator(for: prefix)
@@ -636,6 +667,31 @@ nonisolated struct TeachingMarkdownLabDocument {
             return baseline
         }
 
+        static func hasPendingPackages(in document: TeachingMarkdownLabDocument, baseline: [UUID: String]) -> Bool {
+            document.packages.contains { package in
+                let key = package.source?.id ?? package.id
+                if package.source == nil && package.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return false
+                }
+                guard let key else { return true }
+                return baseline[key] != normalizedPackageText(document.visiblePackage(package))
+            }
+        }
+
+        func baselineAfterApplying(
+            to updated: TeachingMarkdownLabDocument, selected: Set<Int>, preserving baseline: [UUID: String]
+        ) -> [UUID: String] {
+            var result = baseline
+            for item in items where !item.isNew || selected.contains(item.id) {
+                guard updated.packages.indices.contains(item.id) else { continue }
+                let package = updated.packages[item.id]
+                if let key = package.source?.id ?? package.id {
+                    result[key] = Self.normalizedPackageText(updated.visiblePackage(package))
+                }
+            }
+            return result
+        }
+
         init(
             notebook: TeachingMarkdownLabDocument,
             plan: TeachingMarkdownLabDocument,
@@ -695,6 +751,7 @@ nonisolated struct TeachingMarkdownLabDocument {
         func applying(
             newItems: Set<Int>,
             afterHeadingTitle: String? = nil,
+            afterNode: InsertionNode? = nil,
             resolutions: [Int: ConflictResolution] = [:]
         ) throws -> (notebook: String, plan: String, updated: Int, inserted: Int) {
             let result = try applying(
@@ -702,6 +759,7 @@ nonisolated struct TeachingMarkdownLabDocument {
                 targetPlan: plan,
                 targetPlanURL: planURL,
                 afterHeadingTitle: afterHeadingTitle,
+                afterNode: afterNode,
                 resolutions: resolutions
             )
             return (result.notebook, result.targetPlan, result.updated, result.inserted)
@@ -711,11 +769,13 @@ nonisolated struct TeachingMarkdownLabDocument {
             newItems: Set<Int>,
             targetPlan: TeachingMarkdownLabDocument,
             targetPlanURL: URL,
+            targetLinkedSourcePath: String? = nil,
             afterHeadingTitle: String? = nil,
+            afterNode: InsertionNode? = nil,
             resolutions: [Int: ConflictResolution] = [:]
         ) throws -> (notebook: String, plan: String, targetPlan: String, updated: Int, inserted: Int) {
             let samePlan = targetPlanURL.standardizedFileURL == planURL.standardizedFileURL
-            let targetSourcePath = "教案/\(targetPlanURL.lastPathComponent)"
+            let targetSourcePath = targetLinkedSourcePath ?? (samePlan ? sourcePath : "教案/\(targetPlanURL.lastPathComponent)")
             let planText = NSMutableString(string: plan.source)
             let notebookText = NSMutableString(string: notebook.source)
             let originals = TeachingMarkdownLabDocument.indexedPackages(plan.packages)
@@ -771,9 +831,11 @@ nonisolated struct TeachingMarkdownLabDocument {
             }
             var finalPlanSource = planText as String
             var finalTargetPlanSource = samePlan ? finalPlanSource : targetPlan.source
-            for item in inserts {
+            for item in afterNode == nil ? inserts : Array(inserts.reversed()) {
                 let currentTargetDoc = try TeachingMarkdownLabDocument(source: finalTargetPlanSource)
-                finalTargetPlanSource = try currentTargetDoc.insertingRawPackage(item, afterHeadingTitle: afterHeadingTitle)
+                finalTargetPlanSource = try currentTargetDoc.insertingRawPackage(
+                    item, afterHeadingTitle: afterHeadingTitle, afterNode: afterNode
+                )
             }
             if samePlan { finalPlanSource = finalTargetPlanSource }
             for (range, replacement) in links.reversed() { notebookText.replaceCharacters(in: range, with: replacement) }
