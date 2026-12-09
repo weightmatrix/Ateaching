@@ -927,12 +927,18 @@ function installClickDiagnostics(view, sourceEpoch) {
   if (!host) return null
   const traceLargeDocument = view.state.doc.length >= 100_000
   const round = value => Math.round(value * 100) / 100
-  const measure = offset => {
+  const measure = (offset, previousCaretLine) => {
     const scroll = view.scrollDOM.scrollTop
     const top = view.scrollDOM.getBoundingClientRect().top
     const sourceLine = view.state.doc.lineAt(offset).number
-    const rows = []
+    const caretLine = view.state.doc.lineAt(view.state.selection.main.head).number
+    const lineNumbers = new Set([previousCaretLine, caretLine])
     for (let number = Math.max(1, sourceLine - 1); number <= Math.min(view.state.doc.lines, sourceLine + 2); number++) {
+      lineNumbers.add(number)
+    }
+    const rows = []
+    for (const number of [...lineNumbers].sort((a, b) => a - b)) {
+      if (number < 1 || number > view.state.doc.lines) continue
       const line = view.state.doc.line(number)
       const {node} = view.domAtPos(line.from)
       const element = (node.parentElement ?? node).closest?.(".cm-line") ?? node.closest?.(".cm-line")
@@ -940,26 +946,54 @@ function installClickDiagnostics(view, sourceEpoch) {
       const rect = element.getBoundingClientRect()
       const style = getComputedStyle(element)
       const marker = element.querySelector(".md-list-marker")
+      const prefix = element.querySelector(".md-heading-prefix")
       const walker = element.ownerDocument.createTreeWalker(element, NodeFilter.SHOW_TEXT)
       let glyphTop = null
-      while (walker.nextNode()) {
+      let glyphLeft = null
+      let headingSourceMarker = false
+      const textTops = []
+      const range = new Range()
+      while (walker.nextNode() && textTops.length < 80) {
         const text = walker.currentNode
-        if (text.parentElement?.closest(".md-list-marker, .md-list-indent, [aria-hidden=true]")) continue
+        if (text.parentElement?.closest(".md-list-marker, .md-list-indent, .md-heading-prefix, [aria-hidden=true]")) continue
         const index = text.data.search(/\S/)
         if (index < 0) continue
-        const range = new Range()
         range.setStart(text, index)
         range.setEnd(text, index + 1)
-        glyphTop = round(range.getBoundingClientRect().top - rect.top)
-        break
+        if (glyphTop === null) {
+          const glyph = range.getBoundingClientRect()
+          glyphTop = round(glyph.top - rect.top)
+          glyphLeft = round(glyph.left - rect.left)
+          headingSourceMarker = element.classList.contains("md-heading") && /^#{1,6}(?:\s|$)/.test(text.data.slice(index))
+        }
+        range.setEnd(text, text.length)
+        for (const fragment of range.getClientRects()) {
+          if (fragment.width > 0) textTops.push(fragment.top)
+          if (textTops.length >= 80) break
+        }
       }
-      rows.push({line: number, y: round(rect.top - top + scroll), h: round(rect.height), glyphTop,
+      let visibleLines = 0
+      let lastTop = -Infinity
+      const threshold = Math.max(2, (parseFloat(style.lineHeight) || 16) / 2)
+      for (const y of textTops.sort((a, b) => a - b)) {
+        if (y - lastTop >= threshold) {
+          visibleLines++
+          lastTop = y
+        }
+      }
+      rows.push({line: number, y: round(rect.top - top + scroll), h: round(rect.height), glyphTop, glyphLeft,
         before: style.paddingBlockStart, after: style.paddingBlockEnd, lineHeight: style.lineHeight,
+        contentWidth: round(rect.width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)),
+        visibleLines, sampleCapped: textTops.length >= 80,
+        heading: Number(/\bmd-h([1-6])\b/.exec(element.className)?.[1]) || null,
+        headingPrefixWidth: prefix ? round(prefix.getBoundingClientRect().width) : null, headingSourceMarker,
         marker: marker ? (marker.classList.contains("md-list-source") ? "source" : "rendered") : null,
         markerTop: marker ? round(marker.getBoundingClientRect().top - rect.top) : null,
-        markerHeight: marker ? round(marker.getBoundingClientRect().height) : null})
+        markerWidth: marker ? round(marker.getBoundingClientRect().width) : null,
+        markerHeight: marker ? round(marker.getBoundingClientRect().height) : null,
+        formulaCount: element.querySelectorAll(".formula").length})
     }
-    return {scroll: round(scroll), viewportTop: round(top), rows}
+    return {scroll: round(scroll), viewportTop: round(top), caretLine, focused: view.hasFocus, rows}
   }
   let click
   let sequence = 0
@@ -979,11 +1013,16 @@ function installClickDiagnostics(view, sourceEpoch) {
       modifiers: Number(event.shiftKey) | Number(event.metaKey) * 2 | Number(event.altKey) * 4 | Number(event.ctrlKey) * 8
     }
     click = trace
-    const beforeMove = offset == null ? null : measure(offset)
+    const previousCaretLine = document.lineAt(view.state.selection.main.head).number
+    const beforeMove = offset == null ? null : measure(offset, previousCaretLine)
+    let releaseMove = null
     const owner = view.dom.ownerDocument
     const release = up => {
       if (up.pointerId === event.pointerId) {
         trace.up = snapshot()
+        if (beforeMove && view.state.doc === document && view.state.selection.main.empty) {
+          releaseMove = measure(offset, previousCaretLine)
+        }
         owner.removeEventListener("pointerup", release, true)
       }
     }
@@ -995,7 +1034,7 @@ function installClickDiagnostics(view, sourceEpoch) {
       if (click === trace) {
         if (beforeMove && trace.up && view.state.doc === document && view.state.selection.main.empty) {
           send({kind: "movementTrace", epoch, id: trace.id, line: document.lineAt(offset).number,
-            before: beforeMove, after: measure(offset), transactions: trace.transactions})
+            before: beforeMove, release: releaseMove, after: measure(offset, previousCaretLine), transactions: trace.transactions})
         }
         click = undefined
       }
@@ -1003,10 +1042,12 @@ function installClickDiagnostics(view, sourceEpoch) {
   }, true)
   return {
     transaction(update) {
-      if (!click || click.transactions.length >= 8 || (!update.selectionSet && !update.viewportChanged)) return
+      if (!click || click.transactions.length >= 8 || (!update.selectionSet && !update.viewportChanged && !update.focusChanged)) return
       click.transactions.push({
         event: update.transactions[0]?.annotation(Transaction.userEvent) ?? "",
         scroll: update.transactions.some(tr => tr.scrollIntoView),
+        focusChanged: update.focusChanged,
+        viewportChanged: update.viewportChanged,
         state: snapshot()
       })
     },
