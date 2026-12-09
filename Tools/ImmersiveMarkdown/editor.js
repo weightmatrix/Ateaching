@@ -1235,6 +1235,7 @@ window.immersive = {
             }, 60)
           }
         }),
+        nativeMenu ? EditorView.editorAttributes.of({class: "md-scroll-thumb-enabled"}) : [],
         EditorView.contentAttributes.of({"aria-label": "Markdown 沉浸编辑", spellcheck: "false"}),
         EditorView.updateListener.of(update => {
           clickDiagnostics?.transaction(update)

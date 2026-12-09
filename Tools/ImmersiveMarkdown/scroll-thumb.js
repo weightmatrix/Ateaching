@@ -17,7 +17,6 @@ export function installScrollThumb(view) {
   thumb.setAttribute("aria-controls", scroller.id)
   rail.append(thumb)
   view.dom.append(rail)
-  view.dom.classList.add("md-scroll-thumb-enabled")
 
   let drag = null, paintFrame = 0
   const maxScroll = () => Math.max(0, scroller.scrollHeight - scroller.clientHeight)
