@@ -1,4 +1,5 @@
-import {ChangeSet} from "@codemirror/state"
+import {ChangeSet, EditorSelection, EditorState, Transaction} from "@codemirror/state"
+import {ensureSyntaxTree, syntaxTree} from "@codemirror/language"
 
 function numbered(text) {
   text = text.replace(/\r$/, "")
@@ -9,13 +10,13 @@ function numbered(text) {
   return {indent: match[1], key: match[1] + match[2], number: Number(match[3]), offset: match[1].length + match[2].length, digits: match[3]}
 }
 
-function changeHierarchy(text, shift) {
+function changeHierarchy(text, shift, classroom) {
   const heading = /^(#{1,6}) /.exec(text)?.[0]
   if (heading) {
     const level = heading.length - 1
     return {old: heading.length, prefix: shift ? "#".repeat(Math.max(1, level - 1)) + " " : level === 6 ? "- " : "#".repeat(level + 1) + " "}
   }
-  const bullet = /^( *)- /.exec(text)
+  const bullet = (classroom ? /^( *)[-+*] / : /^( *)- /).exec(text)
   if (bullet) {
     const indent = bullet[1].length
     return {old: indent + 2, prefix: shift && !indent ? "###### " : " ".repeat(Math.max(0, indent + (shift ? -2 : 2))) + "- "}
@@ -69,7 +70,8 @@ export function hierarchyTab(shift, options = {}) {
     let numberedMove
     for (let row = first.number; row <= last.number; row++) {
       const line = state.doc.line(row)
-      const action = changeHierarchy(line.text.replace(/\r$/, ""), shift)
+      if (options.classroom && classroomLiteral(state, line.from)) continue
+      const action = changeHierarchy(line.text.replace(/\r$/, ""), shift, options.classroom)
       if (line.text.slice(0, action.old) === action.prefix) continue
       changes.push({from: line.from, to: line.from + action.old, insert: action.prefix})
       if (empty) {
@@ -126,4 +128,152 @@ export function hierarchyTab(shift, options = {}) {
     })
     return true
   }
+}
+
+
+// The source remains Markdown. Only the hierarchy commands may edit a line's
+// protected prefix; ordinary typing can edit only the content after it.
+function classroomLiteral(state, position) {
+  let node = syntaxTree(state).resolveInner(position, 1)
+  for (; node.parent; node = node.parent) {
+    if (["FencedCode", "CodeBlock", "HTMLBlock", "DisplayFormula", "Table"].includes(node.name)) return true
+  }
+  return false
+}
+
+function classroomMarker(state, line) {
+  const marker = /^([ \t]*)(#{1,6}|[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/.exec(line.text)
+  if (!marker) return null
+  return classroomLiteral(state, line.from + marker[1].length) ? null : marker[0]
+}
+
+function classroomNormalization(state, ranges) {
+  if (!ranges.length) return []
+  const end = ranges.at(-1).to
+  const tree = ensureSyntaxTree(state, end, 60) ?? syntaxTree(state)
+  const changes = new Map()
+  for (const {from, to} of ranges) tree.iterate({
+    from, to,
+    enter(node) {
+      if (node.node.parent?.name !== "Document") return
+      if (node.name === "Paragraph") {
+        changes.set(node.from, {from: node.from, insert: "- "})
+        return false
+      }
+      const setext = /^SetextHeading([12])$/.exec(node.name)
+      if (setext) {
+        const underline = state.doc.lineAt(node.to).number
+        const first = state.doc.lineAt(node.from).number
+        const title = state.sliceDoc(node.from, state.doc.line(underline - 1).to)
+          .split("\n").map(line => line.trim()).join(" ").replace(/(\s)(#+)$/, "$1\\$2")
+        changes.set(node.from, {from: node.from, to: node.to,
+          insert: "#".repeat(Number(setext[1])) + " " + title + "\n".repeat(underline - first)})
+        return false
+      }
+    }
+  })
+  return [...changes.values()].sort((a, b) => a.from - b.from)
+}
+
+export function normalizeClassroomParagraphs(view, entireDocument = true) {
+  const {state} = view
+  const line = state.doc.lineAt(state.selection.main.head)
+  const changes = classroomNormalization(state, entireDocument
+    ? [{from: 0, to: state.doc.length}] : [{from: line.from, to: line.to}])
+  if (changes.length) view.dispatch({
+    changes, userEvent: "input.classroom.normalize",
+    annotations: Transaction.addToHistory.of(false)
+  })
+}
+
+export const protectClassroomHierarchy = EditorState.transactionFilter.of(tr => {
+  if (!tr.docChanged) {
+    if (!tr.selection) return tr
+    const state = tr.startState
+    const ranges = tr.newSelection.ranges.map(range => {
+      if (!range.empty) return range
+      const line = state.doc.lineAt(range.head)
+      const end = line.from + (classroomMarker(state, line)?.length ?? 0)
+      return range.head < end ? EditorSelection.cursor(end) : range
+    })
+    if (ranges.every((range, index) => range === tr.newSelection.ranges[index])) return tr
+    return [tr, {selection: EditorSelection.create(ranges, tr.newSelection.mainIndex), sequential: true}]
+  }
+  if (tr.annotation(Transaction.remote) || tr.isUserEvent("undo") ||
+      tr.isUserEvent("redo") || tr.isUserEvent("input.hierarchy") ||
+      tr.isUserEvent("input.package") || tr.isUserEvent("input.classroom.normalize")) return tr
+
+  const {startState} = tr
+  const {doc} = startState
+  const changed = []
+  let blocked = false
+  tr.changes.iterChanges((from, to, start, end, inserted) => {
+    const first = doc.lineAt(from), last = doc.lineAt(to)
+    for (let number = first.number; number <= last.number; number++) {
+      const line = doc.line(number), prefix = classroomMarker(startState, line)
+      if (!prefix) continue
+      const wholeLine = from <= line.from && (to > line.to || to === doc.length && to === line.to)
+      const consumesLineBreak = from < line.from && to === line.from
+      if (!wholeLine && (consumesLineBreak || from < line.from + prefix.length && to >= line.from)) {
+        blocked = true
+        return
+      }
+    }
+    // Run the final parse over the whole affected physical lines, including
+    // paragraphs split or formed by a deletion.
+    const newDoc = tr.newDoc
+    const newFirst = newDoc.lineAt(start), newLast = newDoc.lineAt(end)
+    const prefix = classroomMarker(startState, first)
+    if (prefix && !prefix.trimStart().startsWith("#") && newFirst.text.startsWith(prefix)) {
+      // A heading typed at the start of list content would be parsed inside
+      // the list item and acquire heading layout without going through Tab.
+      const headingAtBodyStart = /^#{1,6}[ \t]/
+      if (!headingAtBodyStart.test(first.text.slice(prefix.length)) &&
+          headingAtBodyStart.test(newFirst.text.slice(prefix.length))) {
+        blocked = true
+        return
+      }
+    }
+    if (!prefix || first.number !== last.number || newFirst.number !== newLast.number) {
+      changed.push({from: newFirst.from, to: newLast.to})
+    }
+    if (!tr.isUserEvent("input.classroom.enter") && inserted.length &&
+        (from === first.from || inserted.lines > 1)) {
+      for (let n = 1; n <= inserted.lines; n++) {
+        if (n === 1 && from !== first.from) continue
+        const pos = start + inserted.line(n).from
+        if (pos <= newDoc.length && pos === newDoc.lineAt(pos).from &&
+            classroomMarker(tr.state, newDoc.lineAt(pos))) {
+          blocked = true
+          return
+        }
+      }
+    }
+  })
+  if (blocked) return []
+  if (tr.isUserEvent("input.type.compose")) return tr
+  if (!changed.length) return tr
+  const changes = classroomNormalization(tr.state, changed)
+  if (!changes.length) return tr
+  const mapping = tr.state.changes(changes)
+  return [tr, {changes: mapping, selection: tr.newSelection.map(mapping, 1), sequential: true}]
+})
+
+export function classroomEnter(view) {
+  if (view.composing || view.state.readOnly || view.state.selection.ranges.length !== 1) return false
+  const {state} = view
+  const {from, to} = state.selection.main
+  const line = state.doc.lineAt(from)
+  const prefix = classroomMarker(state, line)
+  if (!prefix || state.doc.lineAt(to).number !== line.number) return false
+  const bodyPrefix = /^[ \t]*#/.test(prefix) ? "- " :
+    prefix.replace(/(\d+)([.)])/, (_, number, dot) => Number(number) + 1 + dot).trimEnd() + " "
+  const start = Math.max(from, line.from + prefix.length)
+  const insert = "\n" + bodyPrefix
+  view.dispatch({
+    changes: {from: start, to: Math.max(start, to), insert},
+    selection: EditorSelection.cursor(start + insert.length),
+    userEvent: "input.classroom.enter", scrollIntoView: true
+  })
+  return true
 }

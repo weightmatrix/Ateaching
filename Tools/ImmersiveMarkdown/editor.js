@@ -16,7 +16,7 @@ import {createLessonInk} from "./lesson-ink.js"
 const {fragment, mathAt, renderMathText, levelPrefixLabel, levelPrefixUsesOrdinal} = window.markdownContent
 
 let removeScrollThumb
-import {hierarchyTab} from "./hierarchy.js"
+import {classroomEnter, hierarchyTab, normalizeClassroomParagraphs, protectClassroomHierarchy} from "./hierarchy.js"
 import {configureQuickInput, quickInput, finishQuickInputComposition} from "./quick-input.js"
 
 const formula = {
@@ -168,6 +168,7 @@ const refreshPreviewDecorations = StateEffect.define()
 let highlightedLevels = new Set()
 let levelPrefixes = []
 let protectedH3Lines = new Set()
+let classroomHierarchy = false
 const nativeSearch = StateField.define({
   create: () => Decoration.none,
   update(value, tr) {
@@ -461,6 +462,13 @@ const preview = ViewPlugin.fromClass(class {
     const seen = new Set()
     const tableAlignments = new Map()
     const tableCells = []
+    const hierarchyAtoms = []
+    const concealHierarchy = (from, to, widget) => {
+      if (from >= to) return
+      const replacement = widget ? Decoration.replace({widget}).range(from, to) : hidden.range(from, to)
+      result.push(replacement)
+      hierarchyAtoms.push(replacement)
+    }
     const decorateRow = (row, from, to) => {
       const table = row.parent
       if (!table) return
@@ -578,12 +586,13 @@ const preview = ViewPlugin.fromClass(class {
           lineClass(from, "md-heading md-h" + level)
           layoutBlock(from, state.doc.lineAt(from).to, level, visible)
           const template = levelPrefixes[level - 1]
-          if (template && from >= visible.from && from <= visible.to && !editing(from, to)) {
+          if (template && from >= visible.from && from <= visible.to && (classroomHierarchy || !editing(from, to))) {
             const ordinal = levelPrefixUsesOrdinal(template) ? headingPrefixOrdinal(state, from) : 1
             const label = levelPrefixLabel(template, ordinal)
             if (label) {
               result.push(Decoration.widget({
-                widget: new LevelPrefixWidget(label, "md-level-prefix md-heading-prefix"),
+                widget: new LevelPrefixWidget(label, "md-level-prefix md-heading-prefix" +
+                  (classroomHierarchy && editing(from, to) ? " md-classroom-prefix-editing" : "")),
                 side: -1
               }).range(from))
             }
@@ -638,6 +647,14 @@ const preview = ViewPlugin.fromClass(class {
             }
           }
         }
+        if (classroomHierarchy && name === "HeaderMark" &&
+            node.node.parent?.name.startsWith("ATXHeading") && from === node.node.parent.from) {
+          const line = state.doc.lineAt(from)
+          let end = to
+          while (end < line.to && /[ \t]/.test(state.sliceDoc(end, end + 1))) end++
+          concealHierarchy(line.from, end)
+          return false
+        }
         if (name === "ListMark" && from >= visible.from && to <= visible.to) {
           lineClass(from, "md-list")
           const line = state.doc.lineAt(from)
@@ -656,12 +673,13 @@ const preview = ViewPlugin.fromClass(class {
             if (!quoted) layoutBlock(from, to, depth > 0 ? 6 + Math.min(5, depth) : 13, visible)
           }
           if (task) {
-            if (!active) result.push(hidden.range(from, end))
+            if (classroomHierarchy) concealHierarchy(from, end)
+            else if (!active) result.push(hidden.range(from, end))
           } else {
             const list = item?.parent
             const ordered = list?.name === "OrderedList"
             let template = ""
-            if (!active && levelPrefixes.length) {
+            if ((!active || classroomHierarchy) && levelPrefixes.length) {
               let listDepth = 0
               for (let parent = list; parent; parent = parent.parent) {
                 if (parent.name === "BulletList" || parent.name === "OrderedList") listDepth++
@@ -680,7 +698,7 @@ const preview = ViewPlugin.fromClass(class {
                 style: "--list-hang:calc(" + indent + "ch + " + width + "em);--list-marker-width:" + width + "em;--list-indent:" + indent + "ch"
               }}).range(line.from))
               if (indent) result.push(Decoration.mark({class: "md-list-indent"}).range(line.from, from))
-              if (active) {
+              if (active && !classroomHierarchy) {
                 result.push(Decoration.mark({class: "md-list-marker md-list-source",
                   attributes: {"data-list-space": state.sliceDoc(to, end)}
                 }).range(from, end))
@@ -688,7 +706,11 @@ const preview = ViewPlugin.fromClass(class {
                 result.push(Decoration.mark({class: ordered ? "md-list-source-symbol md-list-number" : "md-list-source-symbol md-list-bullet"}).range(from, to))
               }
             }
-            if (!active) {
+            if (classroomHierarchy) {
+              const widget = new LevelPrefixWidget(label, markerClass + " md-level-prefix" +
+                (active ? " md-classroom-prefix-editing" : ""))
+              concealHierarchy(from, end, widget)
+            } else if (!active) {
               const widget = template
                 ? new LevelPrefixWidget(label, markerClass + " md-level-prefix")
                 : new TextWidget(label, markerClass)
@@ -843,11 +865,15 @@ const preview = ViewPlugin.fromClass(class {
       }
     })
     this.tableCells = Decoration.set(tableCells, true)
+    this.hierarchyAtoms = Decoration.set(hierarchyAtoms, true)
     return Decoration.set(result, true)
   }
 }, {
   decorations: plugin => plugin.decorations,
-  provide: plugin => EditorView.outerDecorations.of(view => view.plugin(plugin)?.tableCells ?? Decoration.none)
+  provide: plugin => [
+    EditorView.outerDecorations.of(view => view.plugin(plugin)?.tableCells ?? Decoration.none),
+    EditorView.atomicRanges.of(view => view.plugin(plugin)?.hierarchyAtoms ?? Decoration.none)
+  ]
 })
 
 const headingsFold = foldService.of((state, from, to) => {
@@ -1074,7 +1100,8 @@ window.immersive = {
     if (mainOnly) menuSelection.selection = EditorSelection.create([menuSelection.selection.main])
     window.immersive.insertFromHost(text, sourceEpoch, true, image)
   },
-  open(text, nextEpoch, line, bundledDiagramURL, nativeMenu = false, requiresH3ForImages = false) {
+  open(text, nextEpoch, line, bundledDiagramURL, nativeMenu = false, requiresH3ForImages = false, lessonMode = false) {
+    classroomHierarchy = lessonMode
     diagramURL = bundledDiagramURL
     epoch = nextEpoch
     lastScrollLine = undefined
@@ -1089,6 +1116,7 @@ window.immersive = {
       extensions: [
         EditorState.lineSeparator.of("\n"),
         lessonInkEditing.of(lessonInkInputExtensions(lessonInk.blocksEditing())),
+        classroomHierarchy ? [protectClassroomHierarchy, keymap.of([{key: "Enter", run: classroomEnter}])] : [],
         basicSetup,
         highlightSpecialChars({specialChars: /[\u0000-\u0008\u000a-\u001f\u007f-\u009f\u00ad\u061c\u200e\u200f\u2028\u2029\u202d\u202e\u2066\u2067\u2069\ufeff\ufff9-\ufffc]/gu}),
         markdown({extensions: [GFM, formula, teachingInline, {remove: ["IndentedCode"]}]}),
@@ -1096,10 +1124,12 @@ window.immersive = {
           {
             key: "Tab",
             run: hierarchyTab(false, {
+              classroom: classroomHierarchy,
               isProtectedH3Line: row => protectedH3Lines.has(row),
               onProtectedBatchBlocked: () => send({kind: "protectedH3TabBlocked", epoch: currentEpoch})
             }),
             shift: hierarchyTab(true, {
+              classroom: classroomHierarchy,
               isProtectedH3Line: row => protectedH3Lines.has(row),
               onProtectedBatchBlocked: () => send({kind: "protectedH3TabBlocked", epoch: currentEpoch})
             })
@@ -1112,7 +1142,10 @@ window.immersive = {
           compositionend(_event, view) {
             const revision = inputRevision
             setTimeout(() => {
-              if (editor === view && !view.composing && inputRevision === revision) finishQuickInputComposition(view)
+              if (editor === view && !view.composing && inputRevision === revision) {
+                finishQuickInputComposition(view)
+                if (classroomHierarchy) normalizeClassroomParagraphs(view, false)
+              }
             }, 60)
           }
         }),
@@ -1131,6 +1164,10 @@ window.immersive = {
         })
       ]
     })
+    if (classroomHierarchy) {
+      normalizeClassroomParagraphs(editor)
+      editor.dispatch({selection: editor.state.selection})
+    }
     removeScrollThumb = nativeMenu ? installScrollThumb(editor) : null
     clickDiagnostics = installClickDiagnostics(editor, epoch)
     if (nativeMenu) {

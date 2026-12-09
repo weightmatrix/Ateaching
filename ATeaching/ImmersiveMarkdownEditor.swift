@@ -233,8 +233,9 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 #else
                 let nativeMenu = false
                 #endif
-                send("window.immersive.open(text, epoch, line, diagramURL, nativeMenu, requiresH3ForImages)", [
+                send("window.immersive.open(text, epoch, line, diagramURL, nativeMenu, requiresH3ForImages, lessonMode)", [
                     "nativeMenu": nativeMenu,
+                    "lessonMode": parent.isLessonLab,
                     "requiresH3ForImages": parent.imageInsertionPolicy != nil,
                     "text": parent.source.text, "epoch": epoch, "line": viewportLine,
                     "diagramURL": markdownWebAssetURL(fileName: "mermaid.min.js")?.absoluteString ?? ""
