@@ -183,7 +183,7 @@ const deleteClassroomLine = view => classroomBackspace(
   view, isProtectedH3, () => send({kind: "protectedH3BackspaceBlocked", epoch})
 )
 let classroomHierarchy = false
-let lectureQuestionStyle = ""
+let lectureDecorationLevels = new Map()
 let markdownShortcuts = {plain: "r", continue: "t"}
 const nativeSearch = StateField.define({
   create: () => Decoration.none,
@@ -411,14 +411,32 @@ const lectureSectionsCache = new WeakMap()
 
 function lectureSections(tree) {
   let sections = lectureSectionsCache.get(tree)
-  if (!sections) {
-    sections = []
-    for (let node = tree.topNode.firstChild; node; node = node.nextSibling) {
-      const level = headingLevel(node.name)
-      if (level && level <= 3) sections.push({from: node.from, level})
+  if (sections) return sections
+  sections = []
+  const headings = []
+  tree.iterate({enter(node) {
+    const level = headingLevel(node.name)
+    if (level) {
+      const section = {from: node.from, to: node.to, level}
+      if (node.node.parent?.name === "Document") {
+        while (headings.length && headings.at(-1).level >= level) headings.pop().to = node.from
+        headings.push(section)
+      }
+      sections.push(section)
+      return false
     }
-    lectureSectionsCache.set(tree, sections)
-  }
+    if (node.name === "ListItem") {
+      let depth = 0
+      for (let parent = node.node.parent; parent; parent = parent.parent) {
+        if (parent.name === "BulletList" || parent.name === "OrderedList") depth++
+      }
+      sections.push({from: node.from, to: node.to, level: 6 + Math.min(5, depth)})
+    } else if (node.name === "Blockquote") {
+      sections.push({from: node.from, to: node.to, level: 12})
+    }
+  }})
+  for (const section of headings) section.to = tree.length
+  lectureSectionsCache.set(tree, sections)
   return sections
 }
 
@@ -545,12 +563,12 @@ const preview = ViewPlugin.fromClass(class {
       }
       hideGap(to)
     }
-    const lineClass = (from, name) => {
+    const lineClass = (from, name, style) => {
       const line = state.doc.lineAt(from)
       const id = line.from + name
       if (!seen.has(id)) {
         seen.add(id)
-        result.push(Decoration.line({class: name}).range(line.from))
+        result.push(Decoration.line({class: name, attributes: style ? {style} : undefined}).range(line.from))
       }
     }
     const laidOut = new Set()
@@ -567,6 +585,7 @@ const preview = ViewPlugin.fromClass(class {
         const inset = "var(" + key + "indent,0px)"
         const style = "--md-indent:" + (extraIndent ? "calc(" + inset + " + " + extraIndent + ")" : inset) +
           ";--md-height:var(" + key + "height,1.62)" +
+          (classroomHierarchy ? ";--lecture-row-number:var(--lecture-num-" + level + ")" : "") +
           ";--md-band:var(" + key + "band,none);--md-weight:var(" + key + "weight," + (level <= 6 ? "650" : "400") + ")" +
           ";--md-decoration:var(" + key + "decoration,none);--md-level-highlight:var(" + key + "highlight,transparent)" +
           (number === first ? ";--md-before:var(" + key + "before,0px)" : "") +
@@ -988,17 +1007,38 @@ const preview = ViewPlugin.fromClass(class {
         }
       }
     })
-    if (classroomHierarchy && lectureQuestionStyle) {
-      const sections = lectureSections(syntaxTree(state))
+    if (classroomHierarchy && lectureDecorationLevels.size) {
+      const sections = lectureSections(syntaxTree(state)).filter(section => lectureDecorationLevels.has(section.level))
       for (const visible of view.visibleRanges) {
-        let section = -1
+        let index = 0
+        let regions = []
         const end = state.doc.lineAt(visible.to).number
         for (let row = state.doc.lineAt(visible.from).number; row <= end; row++) {
           const line = state.doc.line(row)
-          while (section + 1 < sections.length && sections[section + 1].from <= line.to) section++
-          if (sections[section]?.level !== 3) continue
-          lineClass(line.from, "md-lecture-question")
-          if (sections[section].from >= line.from) lineClass(line.from, "md-lecture-question-start")
+          regions = regions.filter(region => region.to > line.from)
+          let rule
+          while (index < sections.length && sections[index].from <= line.to) {
+            const section = sections[index++]
+            const layout = lectureDecorationLevels.get(section.level)
+            if (section.from >= line.from && layout.rule) rule = section
+            if (section.to > line.from && layout.region) regions.push(section)
+          }
+          if (rule) {
+            const level = rule.level
+            lineClass(line.from, "md-lecture-rule", "--lecture-row-rule:var(--lecture-rule-" + level +
+              ");--lecture-row-rule-accent:var(--lecture-accent-" + level + ",currentColor)")
+          }
+          const region = regions.at(-1)
+          if (region) {
+            const level = region.level
+            const tint = lectureDecorationLevels.get(level).region === "tint"
+            const start = region.from >= line.from
+            lineClass(line.from, "md-lecture-question", "--lecture-row-inset:var(--lecture-inset-" + level +
+              ",0px);--lecture-row-spacing:var(--lecture-spacing-" + level + ",0px);--lecture-row-accent:var(--lecture-accent-" +
+              level + ",currentColor)")
+            if (start) lineClass(line.from, "md-lecture-question-start")
+            if (tint) lineClass(line.from, "md-lecture-question-tint")
+          }
         }
       }
     }
@@ -1415,15 +1455,17 @@ window.immersive = {
       prefixes.some((prefix, index) => prefix.some((part, slot) => part !== levelPrefixes[index]?.[slot]))
     highlightedLevels = levels
     levelPrefixes = prefixes
-    const nextQuestionStyle = properties["--lecture-question"] ?? ""
-    const questionStyleChanged = nextQuestionStyle !== lectureQuestionStyle
-    lectureQuestionStyle = nextQuestionStyle
-    document.documentElement.classList.toggle("md-lecture-question-tint", lectureQuestionStyle === "tint")
+    const nextLevels = new Map()
+    for (let level = 1; level <= 12; level++) {
+      const rule = Boolean(properties["--lecture-rule-" + level])
+      const region = properties["--lecture-region-" + level]
+      if (rule || region) nextLevels.set(level, {rule, region})
+    }
+    lectureDecorationLevels = nextLevels
     document.documentElement.classList.toggle("md-lecture-bounded", Boolean(properties["--lecture-width"]))
-    document.documentElement.classList.toggle("md-lecture-section-rule", Boolean(properties["--lecture-rule"]))
     document.documentElement.classList.toggle("md-lecture-number-style", Boolean(properties["--lecture-number-size"]))
     const effects = anchor ? [anchor] : []
-    if (highlightsChanged || prefixesChanged || questionStyleChanged || anchor && classroomHierarchy) effects.push(refreshPreviewDecorations.of(null))
+    if (highlightsChanged || prefixesChanged || anchor && classroomHierarchy) effects.push(refreshPreviewDecorations.of(null))
     if (effects.length) editor?.dispatch({effects})
     editor?.requestMeasure()
   },

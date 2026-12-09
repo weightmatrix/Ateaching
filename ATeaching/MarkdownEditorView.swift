@@ -425,6 +425,59 @@ struct MarkdownLectureLayout: Codable, Hashable {
         }
     }
 
+    enum NumberColorMode: String, Codable, CaseIterable, Identifiable {
+        case document, followRow, fixed
+        var id: Self { self }
+        var label: String {
+            switch self {
+            case .document: "文档默认"
+            case .followRow: "跟随行"
+            case .fixed: "固定颜色"
+            }
+        }
+    }
+
+    struct Level: Codable, Hashable {
+        var rule = false
+        var ruleLength: Double = 84
+        var region = QuestionStyle.off
+        var inset: Double = 12
+        var spacing: Double = 10
+        var accent: MarkdownColorRecord?
+        var numberMode: NumberColorMode?
+        var numberColor: MarkdownColorRecord?
+    }
+
+    var levels: [Int: Level]?
+
+    func level(_ number: Int) -> Level {
+        if let levels { return levels[number] ?? Level() }
+        var value = Level()
+        if number == 2 {
+            value.rule = sectionRule
+            value.ruleLength = ruleLength
+            value.accent = accent
+        }
+        if number == 3 {
+            value.region = questionStyle
+            value.inset = questionInset
+            value.spacing = questionSpacing
+            value.accent = accent
+        }
+        if styledNumbers && number <= 6, let numberColor {
+            value.numberMode = .fixed
+            value.numberColor = numberColor
+        }
+        return value
+    }
+
+    mutating func setLevel(_ value: Level, for number: Int) {
+        if levels == nil {
+            levels = Dictionary(uniqueKeysWithValues: (1...12).map { ($0, level($0)) })
+        }
+        levels?[number] = value
+    }
+
     var limitsWidth = false
     var width: Double = 880
     var sidePadding: Double = 20
@@ -569,23 +622,27 @@ extension MarkdownDocumentStyle {
             properties["--lecture-width"] = "\(min(1400, max(420, lecture.width)))px"
             properties["--lecture-padding"] = "\(min(64, max(0, lecture.sidePadding)))px"
         }
-        if lecture.sectionRule {
-            properties["--lecture-rule"] = "\(min(180, max(24, lecture.ruleLength)))px"
-        }
-        if lecture.questionStyle != .off {
-            properties["--lecture-question"] = lecture.questionStyle.rawValue
-            properties["--lecture-question-inset"] = "\(min(32, max(4, lecture.questionInset)))px"
-            properties["--lecture-question-spacing"] = "\(min(32, max(0, lecture.questionSpacing)))px"
-        }
-        if lecture.sectionRule || lecture.questionStyle != .off {
-            properties["--lecture-accent"] = color(lecture.accent, fallback: "currentColor")
-        }
         if lecture.styledNumbers {
             properties["--lecture-number-size"] = "\(min(1.2, max(0.55, lecture.numberScale)))em"
             properties["--lecture-number-spacing"] = "\(min(1.4, max(0.2, lecture.numberSpacing)))em"
-            properties["--lecture-number-color"] = color(
-                lecture.numberColor, fallback: "color-mix(in srgb, currentColor 68%, var(--paper))"
-            )
+        }
+        for index in 1...12 {
+            let level = lecture.level(index)
+            if level.rule {
+                properties["--lecture-rule-\(index)"] = "\(min(600, max(1, level.ruleLength)))px"
+            }
+            if level.region != .off {
+                properties["--lecture-region-\(index)"] = level.region.rawValue
+                properties["--lecture-inset-\(index)"] = "\(min(64, max(0, level.inset)))px"
+                properties["--lecture-spacing-\(index)"] = "\(min(80, max(0, level.spacing)))px"
+            }
+            if level.rule || level.region != .off {
+                properties["--lecture-accent-\(index)"] = color(level.accent, fallback: "currentColor")
+            }
+            if let mode = level.numberMode, mode != .document {
+                properties["--lecture-num-\(index)"] = mode == .followRow
+                    ? "currentColor" : color(level.numberColor, fallback: "#566C82")
+            }
         }
         var indent = 0.0
         for (index, layout) in immersiveLayouts.enumerated() {
@@ -862,6 +919,7 @@ struct MarkdownLessonStylePresets: Codable, Hashable {
         var appearance: MarkdownCourseAppearance
         var name: String? = nil
         var isInkBlueTemplate: Bool? = nil
+        var isSlateTemplate: Bool? = nil
     }
 
     private(set) var presets: [Preset]
@@ -887,6 +945,7 @@ struct MarkdownLessonStylePresets: Codable, Hashable {
         var copy = active
         copy.name = nil
         copy.isInkBlueTemplate = nil
+        copy.isSlateTemplate = nil
         append(copy)
     }
 
@@ -899,12 +958,23 @@ struct MarkdownLessonStylePresets: Codable, Hashable {
 
     mutating func installInkBlue() {
         let name = "墨蓝讲义"
-        if presets.contains(where: { $0.isInkBlueTemplate == true }) { return }
+        if let existing = presets.firstIndex(where: { $0.isInkBlueTemplate == true }) {
+            var style = presets[existing].style.style
+            if style.lectureLayout.levels == nil {
+                Self.configureLectureLevels(&style, alternate: false)
+                presets[existing].style = MarkdownDocumentStyleRecord(style: style)
+            }
+            return
+        }
         if let existing = presets.firstIndex(where: { $0.name == name }) {
             var style = presets[existing].style.style
             // Retune the old factory hierarchy only if the original title sizes are intact.
             if MarkdownStyleRole.headings.map({ style.style(for: $0).fontSize }) == [32, 26, 22, 19, 17, 16] {
                 Self.applyLectureHierarchy(to: &style)
+                presets[existing].style = MarkdownDocumentStyleRecord(style: style)
+            }
+            if style.lectureLayout.levels == nil {
+                Self.configureLectureLevels(&style, alternate: false)
                 presets[existing].style = MarkdownDocumentStyleRecord(style: style)
             }
             presets[existing].isInkBlueTemplate = true
@@ -920,6 +990,7 @@ struct MarkdownLessonStylePresets: Codable, Hashable {
         style.lectureLayout.accent = MarkdownColorRecord(color: markdownHexColor(0x738AA2), semanticColor: nil)
         style.lectureLayout.numberColor = MarkdownColorRecord(color: markdownHexColor(0x566C82), semanticColor: nil)
         Self.applyLectureHierarchy(to: &style)
+        Self.configureLectureLevels(&style, alternate: false)
         presets.append(Preset(
             style: MarkdownDocumentStyleRecord(style: style),
             appearance: MarkdownCourseAppearance(
@@ -929,6 +1000,66 @@ struct MarkdownLessonStylePresets: Codable, Hashable {
             name: name,
             isInkBlueTemplate: true
         ))
+    }
+
+    mutating func installSlate() {
+        guard !presets.contains(where: { $0.isSlateTemplate == true }) else { return }
+        var style = presets[0].style.style
+        Self.applyLectureHierarchy(to: &style)
+        style.lectureLayout = MarkdownLectureLayout()
+        style.lectureLayout.limitsWidth = true
+        style.lectureLayout.width = 780
+        style.lectureLayout.sidePadding = 26
+        style.lectureLayout.styledNumbers = true
+        style.listMarkerColor = markdownHexColor(0x596F6B)
+        Self.configureLectureLevels(&style, alternate: true)
+        var heading = style.h3
+        heading.color = markdownHexColor(0x213F3E)
+        style.h3 = heading
+        presets.append(Preset(
+            style: MarkdownDocumentStyleRecord(style: style),
+            appearance: MarkdownCourseAppearance(
+                colorScheme: .light,
+                background: MarkdownColorRecord(color: markdownHexColor(0xF7F8F5), semanticColor: nil)
+            ),
+            name: "青灰分区",
+            isSlateTemplate: true
+        ))
+    }
+
+    private static func configureLectureLevels(_ style: inout MarkdownDocumentStyle, alternate: Bool) {
+        let accent = MarkdownColorRecord(
+            color: markdownHexColor(alternate ? 0x50786F : 0x738AA2), semanticColor: nil
+        )
+        for index in 1...12 {
+            var level = style.lectureLayout.level(index)
+            level.numberMode = .followRow
+            style.lectureLayout.setLevel(level, for: index)
+        }
+        var section = style.lectureLayout.level(2)
+        section.rule = true
+        section.ruleLength = alternate ? 160 : 84
+        section.accent = accent
+        if alternate {
+            section.region = .tint
+            section.accent = MarkdownColorRecord(color: markdownHexColor(0x8AA69B), semanticColor: nil)
+            section.inset = 14
+            section.spacing = 14
+        }
+        style.lectureLayout.setLevel(section, for: 2)
+        var question = style.lectureLayout.level(3)
+        question.region = alternate ? .tint : .rail
+        question.inset = alternate ? 20 : 12
+        question.spacing = alternate ? 22 : 10
+        question.accent = accent
+        style.lectureLayout.setLevel(question, for: 3)
+        if alternate {
+            var keyword = style.lectureLayout.level(5)
+            keyword.rule = true
+            keyword.ruleLength = 42
+            keyword.accent = accent
+            style.lectureLayout.setLevel(keyword, for: 5)
+        }
     }
 
     private static func applyLectureHierarchy(to style: inout MarkdownDocumentStyle) {
@@ -1101,6 +1232,7 @@ final class MarkdownEditorSettingsCenter: ObservableObject {
         }
         quickInputSettings = MarkdownSettingsStore.loadQuickInputSettings() ?? MarkdownQuickInputSettings()
         lessonPresets.installInkBlue()
+        lessonPresets.installSlate()
         didBootstrap = true
     }
 
@@ -3299,33 +3431,65 @@ struct MarkdownStyleSettingsView: View {
 
     private var lectureLayoutSection: some View {
         let layout = $documentStyle.lectureLayout
-        return VStack(alignment: .leading, spacing: 10) {
-            Text("讲义排版").font(.headline)
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("版心").font(.headline)
             Toggle("限制正文宽度", isOn: layout.limitsWidth)
             if documentStyle.lectureLayout.limitsWidth {
-                Stepper("正文宽度 \(Int(documentStyle.lectureLayout.width))", value: layout.width, in: 420...1400, step: 20)
-                Stepper("左右留白 \(Int(documentStyle.lectureLayout.sidePadding))", value: layout.sidePadding, in: 0...64, step: 4)
-            }
-            Divider()
-            Toggle("H2 标题分隔线", isOn: layout.sectionRule)
-            if documentStyle.lectureLayout.sectionRule {
-                Stepper("分隔线长度 \(Int(documentStyle.lectureLayout.ruleLength))", value: layout.ruleLength, in: 24...180, step: 4)
-            }
-            Picker("H3 题块", selection: layout.questionStyle) {
-                ForEach(MarkdownLectureLayout.QuestionStyle.allCases) { style in
-                    Text(style.label).tag(style)
+                HStack(spacing: 10) {
+                    lectureNumber("正文宽度", layout.width, range: 420...1400)
+                    lectureNumber("左右留白", layout.sidePadding, range: 0...64)
                 }
-            }
-            if documentStyle.lectureLayout.questionStyle != .off {
-                Stepper("题块内留白 \(Int(documentStyle.lectureLayout.questionInset))", value: layout.questionInset, in: 4...32, step: 2)
-                Stepper("题间距 \(Int(documentStyle.lectureLayout.questionSpacing))", value: layout.questionSpacing, in: 0...32, step: 2)
-            }
-            if documentStyle.lectureLayout.sectionRule || documentStyle.lectureLayout.questionStyle != .off {
-                ColorPicker("分隔线与题块色", selection: lectureColor(layout.accent, fallback: 0x738AA2), supportsOpacity: false)
             }
         }
         .padding(14)
         .markdownStyleSurface(radius: 18)
+    }
+
+    private func lectureNumber(_ title: String, _ value: Binding<Double>, range: ClosedRange<Double>) -> some View {
+        MarkdownStyleNumberField(title: title, unit: "px", value: value, range: range, presets: [])
+            .frame(maxWidth: .infinity)
+    }
+
+    private func lectureLevelSection(_ number: Int) -> some View {
+        let level = Binding(
+            get: { documentStyle.lectureLayout.level(number) },
+            set: { documentStyle.lectureLayout.setLevel($0, for: number) }
+        )
+        let appearance = level.wrappedValue
+        let numberMode = Binding(
+            get: { appearance.numberMode ?? .document },
+            set: { level.wrappedValue.numberMode = $0 }
+        )
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("分隔与区域").font(.subheadline.weight(.semibold))
+            Toggle("分隔线", isOn: level.rule)
+            if appearance.rule { lectureNumber("分隔线长度", level.ruleLength, range: 1...600) }
+            Picker("区域样式", selection: level.region) {
+                ForEach(MarkdownLectureLayout.QuestionStyle.allCases) { style in
+                    Text(style.label).tag(style)
+                }
+            }
+            if appearance.region != .off {
+                HStack(spacing: 10) {
+                    lectureNumber("区域留白", level.inset, range: 0...64)
+                    lectureNumber("区域间距", level.spacing, range: 0...80)
+                }
+            }
+            if appearance.rule || appearance.region != .off {
+                ColorPicker("分隔线与区域颜色", selection: lectureColor(level.accent, fallback: 0x738AA2), supportsOpacity: false)
+            }
+            Divider()
+            Picker("编号颜色", selection: numberMode) {
+                ForEach(MarkdownLectureLayout.NumberColorMode.allCases) { mode in
+                    Text(mode.label).tag(mode)
+                }
+            }
+            if appearance.numberMode == .fixed {
+                ColorPicker("固定编号颜色", selection: lectureColor(level.numberColor, fallback: 0x566C82), supportsOpacity: false)
+            }
+        }
+        .padding(12)
+        .markdownStyleSurface(radius: 14)
     }
 
     private func lectureColor(_ value: Binding<MarkdownColorRecord?>, fallback: UInt32) -> Binding<Color> {
@@ -3347,7 +3511,6 @@ struct MarkdownStyleSettingsView: View {
                             value: layout.numberScale, in: 0.55...1.2, step: 0.05)
                     Stepper("编号留白 \(Int((documentStyle.lectureLayout.numberSpacing * 100).rounded()))%",
                             value: layout.numberSpacing, in: 0.2...1.4, step: 0.05)
-                    ColorPicker("编号颜色", selection: lectureColor(layout.numberColor, fallback: 0x566C82), supportsOpacity: false)
                 }
                 HStack {
                     Text("12 层编号").font(.headline)
@@ -3560,6 +3723,12 @@ struct MarkdownStyleSettingsView: View {
                 )
                 .padding(.horizontal, 14)
                 .padding(.bottom, 14)
+                if courseAppearance != nil,
+                   let index = MarkdownStyleRole.layoutRoles.firstIndex(of: role), index < 12 {
+                    lectureLevelSection(index + 1)
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 14)
+                }
             }
         }
     }
@@ -3706,24 +3875,26 @@ struct MarkdownStyleNumberField: View {
                     .focused($focused)
                     .onSubmit { commit() }
                 Text(unit).font(.caption).foregroundStyle(.secondary)
-                Menu {
-                    ForEach(presets, id: \.self) { preset in
-                        Button(preset.formatted(format)) {
-                            draft = preset.formatted(format)
-                            value = preset
-                            focused = false
+                if !presets.isEmpty {
+                    Menu {
+                        ForEach(presets, id: \.self) { preset in
+                            Button(preset.formatted(format)) {
+                                draft = preset.formatted(format)
+                                value = preset
+                                focused = false
+                            }
                         }
+                    } label: {
+                        Image(systemName: "chevron.down")
+                            .font(.caption2.weight(.semibold))
                     }
-                } label: {
-                    Image(systemName: "chevron.down")
-                        .font(.caption2.weight(.semibold))
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .frame(width: 24, height: 24)
+                    .background(.primary.opacity(0.06), in: Circle())
+                    .accessibilityLabel("\(title)预设")
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .frame(width: 24, height: 24)
-                .background(.primary.opacity(0.06), in: Circle())
-                .accessibilityLabel("\(title)预设")
             }
             .padding(.horizontal, 8)
             .frame(minHeight: 32)
