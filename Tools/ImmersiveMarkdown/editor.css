@@ -74,6 +74,11 @@ body { background: var(--paper); color: var(--ink); }
 .cm-editor .cm-selectionLayer { z-index: 1 !important; pointer-events: none; }
 .cm-editor .cm-selectionBackground { background: #3978cf56 !important; }
 .dark .cm-editor .cm-selectionBackground { background: #8ebaff65 !important; }
+.md-lecture-editor .cm-editor.md-ime-composing .cm-selectionBackground,
+.md-lecture-editor .cm-editor.md-ime-composing .cm-content::selection,
+.md-lecture-editor .cm-editor.md-ime-composing .cm-content ::selection {
+  background-color: transparent !important;
+}
 .cm-editor .cm-cursor { border-color: var(--ink); }
 .cm-editor .md-plain-body { --md-body-font: var(--plain-body-font, inherit); --md-body-size: var(--plain-body-size, inherit); --md-body-color: var(--plain-body-color, var(--ink)); }
 .cm-editor .md-body-2 { --md-body-font: var(--body2-font, inherit); --md-body-size: var(--body2-size, inherit); --md-body-color: var(--body2-color, var(--ink)); }

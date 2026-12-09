@@ -1324,6 +1324,7 @@ window.immersive = {
     lessonInk.detach()
     editor?.destroy()
     clickDiagnostics = null
+    let restoreSelectionBackground
     editor = new EditorView({
       doc: text,
       parent: document.querySelector("main"),
@@ -1339,7 +1340,23 @@ window.immersive = {
             beforeinput(event, view) {
               return event.cancelable && event.inputType === "deleteContentBackward" && deleteClassroomLine(view)
             }
-          }))
+          })),
+          EditorView.domEventObservers({
+            compositionstart(_event, view) {
+              clearTimeout(restoreSelectionBackground)
+              view.dom.classList.add("md-ime-composing")
+            },
+            compositionend(_event, view) {
+              clearTimeout(restoreSelectionBackground)
+              restoreSelectionBackground = setTimeout(() => {
+                view.dom.classList.remove("md-ime-composing")
+              }, 60)
+            },
+            blur(_event, view) {
+              clearTimeout(restoreSelectionBackground)
+              view.dom.classList.remove("md-ime-composing")
+            }
+          })
         ] : [],
         basicSetup,
         highlightSpecialChars({specialChars: /[\u0000-\u0008\u000a-\u001f\u007f-\u009f\u00ad\u061c\u200e\u200f\u2028\u2029\u202d\u202e\u2066\u2067\u2069\ufeff\ufff9-\ufffc]/gu}),
