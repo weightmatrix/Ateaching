@@ -2407,8 +2407,7 @@ struct TeachingMarkdownCourseView: View {
     @State private var showsClassroom = false
     #endif
     @Environment(\.colorScheme) private var systemColorScheme
-    @AppStorage("TeachingMarkdown.courseColorScheme") private var courseColorScheme = NodeMarkdownPreferredScheme.system
-    @AppStorage("TeachingMarkdown.courseBackground") private var courseBackgroundData = Data()
+    private var courseAppearancePreferences = MarkdownCourseAppearancePreferences()
 
     @State private var notebookURL: URL?
     @State private var currentPlanURL: URL?
@@ -2481,17 +2480,7 @@ struct TeachingMarkdownCourseView: View {
         let availablePlans: [URL]
     }
 
-    private var courseAppearance: Binding<MarkdownCourseAppearance> {
-        Binding {
-            MarkdownCourseAppearance(
-                colorScheme: courseColorScheme,
-                background: try? JSONDecoder().decode(MarkdownColorRecord.self, from: courseBackgroundData)
-            )
-        } set: { appearance in
-            courseColorScheme = appearance.colorScheme
-            courseBackgroundData = appearance.background.flatMap { try? JSONEncoder().encode($0) } ?? Data()
-        }
-    }
+    private var courseAppearance: Binding<MarkdownCourseAppearance> { courseAppearancePreferences.binding }
 
     private var pageTitle: String {
         if notebookURL != nil { return "随堂笔记" }
@@ -2714,7 +2703,7 @@ struct TeachingMarkdownCourseView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .environment(\.colorScheme, notebookURL == nil ? systemColorScheme : (courseColorScheme.colorScheme ?? systemColorScheme))
+        .environment(\.colorScheme, notebookURL == nil ? systemColorScheme : (courseAppearance.wrappedValue.colorScheme.colorScheme ?? systemColorScheme))
         .preference(key: MainWindowSubpages.self, value: [student.name])
         .onAppear {
             if !startsTeachingOnAppear { reloadStudentFiles() }

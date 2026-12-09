@@ -50,11 +50,11 @@ struct ImmersiveMarkdownEditor: View {
 
     var body: some View {
         if failed {
-            ContentUnavailableView(isLessonLab ? "无法打开上课模式" : "无法打开沉浸编辑",
+            ContentUnavailableView(isLessonPlanMother ? "无法打开教案模式" : isLessonLab ? "无法打开上课模式" : "无法打开沉浸编辑",
                                    systemImage: "exclamationmark.triangle",
                                    description: Text(lessonPlanOpenID == nil
                                         ? "可从渲染模式菜单返回原编辑器。"
-                                        : "已启动【检测·教案】自动导出，可切换渲染模式继续查看。"))
+                                        : "已自动记录【检测·教案】。可关闭窗口后重新打开。"))
         } else {
             ImmersiveMarkdownSurface(
                 source: $source, targetOffset: $targetOffset, quickInputSettings: quickInputSettings, style: style, dark: colorScheme == .dark,
@@ -254,7 +254,8 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 #else
                 let nativeMenu = false
                 #endif
-                recordOpen("提交教案给 WebKit", detail: "轮次 \(epoch)，受保护 H3 \(parent.protectedH3Lines.count)")
+                recordOpen("提交教案给 WebKit",
+                           detail: "教案模式，轮次 \(epoch)，受保护 H3 \(parent.protectedH3Lines.count)，编号 \(parent.style.showsLevelPrefixes ? "开启" : "关闭")")
                 send("window.immersive.open(text, epoch, line, diagramURL, nativeMenu, requiresH3ForImages, lessonMode)", [
                     "nativeMenu": nativeMenu,
                     "lessonMode": parent.isLessonLab,

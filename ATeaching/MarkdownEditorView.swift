@@ -1080,6 +1080,23 @@ struct MarkdownCourseAppearance {
     var background: MarkdownColorRecord?
 }
 
+struct MarkdownCourseAppearancePreferences: DynamicProperty {
+    @AppStorage("TeachingMarkdown.courseColorScheme") private var colorScheme = NodeMarkdownPreferredScheme.system
+    @AppStorage("TeachingMarkdown.courseBackground") private var backgroundData = Data()
+
+    var binding: Binding<MarkdownCourseAppearance> {
+        Binding {
+            MarkdownCourseAppearance(
+                colorScheme: colorScheme,
+                background: try? JSONDecoder().decode(MarkdownColorRecord.self, from: backgroundData)
+            )
+        } set: { appearance in
+            colorScheme = appearance.colorScheme
+            backgroundData = appearance.background.flatMap { try? JSONEncoder().encode($0) } ?? Data()
+        }
+    }
+}
+
 struct MarkdownEditorView: View {
     struct SourceEdit: Identifiable {
         let id = UUID()
@@ -1109,9 +1126,14 @@ struct MarkdownEditorView: View {
     private var isLessonPlanMother: Bool { isLessonLab && !deletesLessonPackageOnHeadingRemoval }
     @State private var lessonPlanOpenID = UUID()
     private var usesLessonControls: Bool { courseAppearance != nil || isLessonLab }
-    private var courseColorScheme: NodeMarkdownPreferredScheme? { courseAppearance?.wrappedValue.colorScheme }
-    private var courseBackground: MarkdownColorRecord? { courseAppearance?.wrappedValue.background }
-    private var documentSettingsTitle: String { courseAppearance == nil ? "文档样式" : "文档设置" }
+    private var courseAppearancePreferences = MarkdownCourseAppearancePreferences()
+
+    private var effectiveCourseAppearance: Binding<MarkdownCourseAppearance>? {
+        isLessonPlanMother ? courseAppearancePreferences.binding : courseAppearance
+    }
+    private var courseColorScheme: NodeMarkdownPreferredScheme? { effectiveCourseAppearance?.wrappedValue.colorScheme }
+    private var courseBackground: MarkdownColorRecord? { effectiveCourseAppearance?.wrappedValue.background }
+    private var documentSettingsTitle: String { effectiveCourseAppearance == nil ? "文档样式" : "文档设置" }
     private let sourceEdit: SourceEdit?
     @State private var lessonDocument: TeachingMarkdownLabDocument?
     private static let renderModeDefaultsKey = "MarkdownEditor.lastRenderMode"
@@ -1270,7 +1292,8 @@ struct MarkdownEditorView: View {
         ("深蓝", 0x283593), ("棕色", 0x6D4C41), ("灰色", 0x616161), ("白色", 0xFFFFFF)
     ]
 
-    private var floatingClassroomToolbar: Bool { courseAppearance != nil && usesFloatingLightToolbar }
+    private var floatingClassroomToolbar: Bool { courseAppearance != nil && !isLessonPlanMother && usesFloatingLightToolbar }
+    private var floatingLessonDocumentToolbar: Bool { effectiveCourseAppearance != nil && usesFloatingLightToolbar }
 
     private struct LessonUpdateCheck: Equatable {
         let source: MarkdownEditorSource
@@ -1594,10 +1617,10 @@ struct MarkdownEditorView: View {
                     .allowsHitTesting(false)
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: courseAppearance == nil ? 14 : 0))
-        .padding([.horizontal, .bottom], courseAppearance == nil ? 7 : 0)
+        .clipShape(RoundedRectangle(cornerRadius: effectiveCourseAppearance == nil ? 14 : 0))
+        .padding([.horizontal, .bottom], effectiveCourseAppearance == nil ? 7 : 0)
         .safeAreaInset(edge: .top, spacing: 0) {
-            if courseAppearance != nil && !floatingClassroomToolbar { lessonInkToolbar }
+            if courseAppearance != nil && !isLessonPlanMother && !floatingClassroomToolbar { lessonInkToolbar }
         }
         .background { editorBackdrop.ignoresSafeArea(.all) }
         .navigationTitle(documentTitle)
@@ -1774,7 +1797,8 @@ struct MarkdownEditorView: View {
             MarkdownStyleSettingsView(
                 documentStyle: documentStyleBinding,
                 fontOptions: fontCatalog.fontOptions,
-                courseAppearance: courseAppearance
+                courseAppearance: effectiveCourseAppearance,
+                modeName: isLessonPlanMother ? "教案模式" : courseAppearance == nil ? "沉浸编辑" : "上课模式"
             ) {
                 showStyleSheet = false
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
@@ -1856,6 +1880,7 @@ struct MarkdownEditorView: View {
 
     private var documentTitle: String {
         let name = fileURL.deletingPathExtension().lastPathComponent
+        if isLessonPlanMother { return "教案模式 · " + name }
         if isLessonLab {
             if name.hasPrefix("随堂笔记·") {
                 return "上课·" + name.dropFirst("随堂笔记·".count)
@@ -1984,14 +2009,14 @@ struct MarkdownEditorView: View {
                 if courseColorScheme == nil { colorSchemeButton }
                 styleButton
                 tocButton
-                modeMenu
+                if !isLessonPlanMother { modeMenu }
                 exportMenu
             }
             saveButton
                 .foregroundStyle(saveState == .failed ? Color.red :
-                    floatingClassroomToolbar && saveState == .clean ? Color.secondary : Color.accentColor)
-                .opacity(floatingClassroomToolbar && saveState == .clean ? 0.55 : 1)
-                .background(floatingClassroomToolbar
+                    floatingLessonDocumentToolbar && saveState == .clean ? Color.secondary : Color.accentColor)
+                .opacity(floatingLessonDocumentToolbar && saveState == .clean ? 0.55 : 1)
+                .background(floatingLessonDocumentToolbar
                     ? (saveState == .clean ? Color.secondary.opacity(0.1) : saveButtonTint)
                     : Color.clear, in: Circle())
         }
@@ -2008,7 +2033,7 @@ struct MarkdownEditorView: View {
                 Button("深浅切换", systemImage: colorSchemeIcon, action: toggleColorScheme)
             }
             Button(documentSettingsTitle, systemImage: "textformat") { showStyleSheet = true }
-            modeMenu
+            if !isLessonPlanMother { modeMenu }
             exportMenu
         } label: {
             Image(systemName: "ellipsis")
@@ -2223,16 +2248,13 @@ struct MarkdownEditorView: View {
 
     private var exportDocumentStyle: MarkdownDocumentStyle {
         var style = baseDocumentStyle
-        if courseAppearance == nil { style.showsLevelPrefixes = false }
-        return style
-    }
-
-    private var documentStyle: MarkdownDocumentStyle {
-        var style = exportDocumentStyle
+        if effectiveCourseAppearance == nil { style.showsLevelPrefixes = false }
         style.courseColorScheme = courseColorScheme
         style.courseBackground = courseBackground
         return style
     }
+
+    private var documentStyle: MarkdownDocumentStyle { exportDocumentStyle }
 
     private var quickInputSettings: MarkdownQuickInputSettings {
         settingsCenter.quickInputSettings
@@ -2393,7 +2415,8 @@ struct MarkdownEditorView: View {
     }
 
     private var availableRenderModes: [MarkdownRenderMode] {
-        courseAppearance != nil ? MarkdownRenderMode.courseVisibleCases : MarkdownRenderMode.visibleCases
+        if isLessonPlanMother { return [.immersive] }
+        return courseAppearance != nil ? MarkdownRenderMode.courseVisibleCases : MarkdownRenderMode.visibleCases
     }
 
     private var modeMenu: some View {
@@ -2419,6 +2442,7 @@ struct MarkdownEditorView: View {
     }
 
     private func selectRenderMode(_ mode: MarkdownRenderMode) {
+        guard !isLessonPlanMother else { return }
         let targetMode = availableRenderModes.contains(mode) ? mode : .immersive
         guard renderMode != targetMode else { return }
         textKit2CommitBridge.commitPendingText()
@@ -2940,6 +2964,7 @@ struct MarkdownStyleSettingsView: View {
     @Binding var documentStyle: MarkdownDocumentStyle
     let fontOptions: [MarkdownFontOption]
     var courseAppearance: Binding<MarkdownCourseAppearance>?
+    var modeName = "沉浸编辑"
     let onOpenQuickInput: () -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
@@ -3033,8 +3058,8 @@ struct MarkdownStyleSettingsView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("显示与输入").font(.headline)
                         VStack(spacing: 10) {
-                            LabeledContent("沉浸编辑显示行号") {
-                                Toggle("沉浸编辑显示行号", isOn: $documentStyle.immersiveShowsLineNumbers)
+                            LabeledContent("\(modeName)显示行号") {
+                                Toggle("\(modeName)显示行号", isOn: $documentStyle.immersiveShowsLineNumbers)
                                     .toggleStyle(.switch)
                                     .labelsHidden()
                             }
