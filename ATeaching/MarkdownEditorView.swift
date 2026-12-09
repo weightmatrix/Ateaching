@@ -478,6 +478,20 @@ struct MarkdownLectureLayout: Codable, Hashable {
         levels?[number] = value
     }
 
+    enum Presentation: String, Codable, CaseIterable, Identifiable {
+        case linear, structure, mosaic
+        var id: Self { self }
+        var label: String {
+            switch self {
+            case .linear: "逐行排版"
+            case .structure: "结构讲义"
+            case .mosaic: "错落卡片"
+            }
+        }
+    }
+
+    var presentation: Presentation?
+
     var limitsWidth = false
     var width: Double = 880
     var sidePadding: Double = 20
@@ -612,6 +626,9 @@ extension MarkdownDocumentStyle {
             properties["--paper"] = "rgb(\(rgb[0]), \(rgb[1]), \(rgb[2]))"
         }
         let lecture = lectureLayout
+        if let presentation = lecture.presentation, presentation != .linear {
+            properties["--lecture-presentation"] = presentation.rawValue
+        }
         if let indicator = lecture.editIndicator { properties["--lecture-edit-indicator"] = indicator.rawValue }
         func color(_ value: MarkdownColorRecord?, fallback: String) -> String {
             guard let value else { return fallback }
@@ -920,6 +937,7 @@ struct MarkdownLessonStylePresets: Codable, Hashable {
         var name: String? = nil
         var isInkBlueTemplate: Bool? = nil
         var isSlateTemplate: Bool? = nil
+        var structuredTemplate: MarkdownLectureLayout.Presentation? = nil
     }
 
     private(set) var presets: [Preset]
@@ -946,6 +964,7 @@ struct MarkdownLessonStylePresets: Codable, Hashable {
         copy.name = nil
         copy.isInkBlueTemplate = nil
         copy.isSlateTemplate = nil
+        copy.structuredTemplate = nil
         append(copy)
     }
 
@@ -1025,6 +1044,19 @@ struct MarkdownLessonStylePresets: Codable, Hashable {
             name: "青灰分区",
             isSlateTemplate: true
         ))
+    }
+
+    mutating func installStructuredPresets() {
+        let base = presets.first(where: { $0.isSlateTemplate == true }) ?? presets[0]
+        let presentations: [MarkdownLectureLayout.Presentation] = [.structure, .mosaic]
+        for presentation in presentations where !presets.contains(where: { $0.structuredTemplate == presentation }) {
+            var style = base.style.style
+            style.lectureLayout.presentation = presentation
+            presets.append(Preset(
+                style: MarkdownDocumentStyleRecord(style: style), appearance: base.appearance,
+                name: presentation.label, structuredTemplate: presentation
+            ))
+        }
     }
 
     private static func configureLectureLevels(_ style: inout MarkdownDocumentStyle, alternate: Bool) {
@@ -1233,6 +1265,7 @@ final class MarkdownEditorSettingsCenter: ObservableObject {
         quickInputSettings = MarkdownSettingsStore.loadQuickInputSettings() ?? MarkdownQuickInputSettings()
         lessonPresets.installInkBlue()
         lessonPresets.installSlate()
+        lessonPresets.installStructuredPresets()
         didBootstrap = true
     }
 
@@ -3432,7 +3465,15 @@ struct MarkdownStyleSettingsView: View {
     private var lectureLayoutSection: some View {
         let layout = $documentStyle.lectureLayout
         return VStack(alignment: .leading, spacing: 12) {
-            Text("版心").font(.headline)
+            Text("讲义呈现").font(.headline)
+            Picker("排版方式", selection: Binding(
+                get: { documentStyle.lectureLayout.presentation ?? .linear },
+                set: { documentStyle.lectureLayout.presentation = $0 }
+            )) {
+                ForEach(MarkdownLectureLayout.Presentation.allCases) { presentation in
+                    Text(presentation.label).tag(presentation)
+                }
+            }
             Toggle("限制正文宽度", isOn: layout.limitsWidth)
             if documentStyle.lectureLayout.limitsWidth {
                 HStack(spacing: 10) {

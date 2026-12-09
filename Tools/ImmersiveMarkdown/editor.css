@@ -224,3 +224,74 @@ html:not(.md-editor-indicator-off, .md-editor-indicator-wash) .cm-editor .md-cla
 .md-lesson-ink.md-ink-whiteboard { background: var(--paper); }
 
 .cm-editor .md-classroom-plain-marker { font-size: 0; line-height: 0; padding-block: 0; }
+
+/* Classroom and lesson-plan presentation while the underlying editor keeps its source. */
+main { position: relative; }
+.cm-editor.md-structure-source-hidden { visibility: hidden; pointer-events: none; }
+.md-structure-panel {
+  position: absolute; inset: 0; overflow: auto; overscroll-behavior: contain;
+  background: var(--paper); color: var(--ink);
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+}
+.md-structure-panel[hidden], .md-structure-return[hidden] { display: none; }
+.md-structure-guide {
+  display: flex; gap: 7px; flex-wrap: wrap; align-items: center;
+  position: sticky; top: 0; z-index: 2;
+  padding: 10px clamp(12px, 3vw, 40px);
+  background: color-mix(in srgb, var(--paper) 92%, transparent);
+  backdrop-filter: blur(14px);
+}
+.md-structure-guide select, .md-structure-guide button, .md-structure-return {
+  border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+  background: color-mix(in srgb, var(--paper) 90%, var(--ink));
+  color: var(--ink); border-radius: 16px; font: inherit;
+  font-size: 13px; padding: 6px 11px;
+}
+.md-structure-guide select { max-width: min(100%, 320px); margin-inline-end: auto; }
+.md-structure-guide button:disabled { opacity: 0.4; }
+.md-structure-return { position: absolute; z-index: 3; inset: auto 16px 16px auto; }
+.md-structure-page {
+  max-width: var(--lecture-width, 1120px); margin-inline: auto;
+  padding: 12px clamp(12px, var(--lecture-padding, 3vw), 64px) 44px;
+}
+.md-structure-hero {
+  border-radius: 24px; color: #fff;
+  padding: clamp(22px, 4vw, 52px); margin-block-end: 24px;
+  background: radial-gradient(ellipse at 100% -40%, #728fd2, transparent 65%),
+    linear-gradient(125deg, #172744, #375c9d);
+}
+.md-structure-panel[data-presentation=mosaic] .md-structure-hero {
+  background: radial-gradient(ellipse at 100% -25%, #607f73, transparent 70%),
+    linear-gradient(125deg, #182c30, #345850);
+}
+.md-structure-hero p { margin: 0 0 9px; color: #e3ebf7; font-size: 14px; }
+.md-structure-hero h1 { margin: 0; font-size: clamp(26px, 4vw, 48px); line-height: 1.15; overflow-wrap: anywhere; }
+.md-structure-group { margin-block-end: 22px; }
+.md-structure-group h2 { font-size: 18px; margin: 0 0 9px; color: var(--h4-color, var(--ink)); }
+.md-structure-grid { display: grid; grid-template-columns: repeat(12,minmax(0,1fr)); gap: 10px; align-items: start; }
+.md-structure-card {
+  min-width: 0; grid-column: span 6; padding: 13px 16px; border-radius: 16px;
+  background: color-mix(in srgb, var(--paper) 91%, var(--ink));
+  overflow-wrap: anywhere;
+}
+.md-structure-card.md-structure-wide { grid-column: 1 / -1; }
+.md-structure-card.md-structure-small { grid-column: span 3; }
+.md-structure-panel[data-presentation=mosaic] .md-structure-card:nth-child(3n + 1) {
+  background: color-mix(in srgb, var(--paper) 86%, #648f83);
+}
+.md-structure-card h3 { font-size: 14px; margin: 0 0 7px; color: var(--h5-color, var(--ink)); }
+.md-structure-content { font-size: clamp(17px, 2vw, 23px); line-height: 1.45; font-weight: 620; }
+.md-structure-extra { font-size: 15px; line-height: 1.6; margin-top: 8px; }
+.md-structure-content, .md-structure-extra { overflow-x: auto; }
+.md-structure-extra > :first-child { margin-top: 0; }
+.md-structure-extra > :last-child { margin-bottom: 0; }
+.md-structure-extra img { max-width: 100%; height: auto; }
+.md-structure-extra pre { white-space: pre-wrap; }
+.md-structure-extra table { border-collapse: collapse; max-width: 100%; }
+.md-structure-extra :is(td, th) { padding: 5px 8px; border: 1px solid color-mix(in srgb, currentColor 24%, transparent); }
+@media (max-width: 700px) {
+  .md-structure-card.md-structure-small { grid-column: span 6; }
+}
+@media (max-width: 440px) {
+  .md-structure-card:not(.md-structure-small) { grid-column: 1 / -1; }
+}

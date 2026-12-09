@@ -11,6 +11,7 @@ import "../../ATeaching/MarkdownAssets/markdown-content.js"
 import "../../ATeaching/MarkdownAssets/markdown-shared.css"
 import "./editor.css"
 import {installScrollThumb} from "./scroll-thumb.js"
+import {createStructuredLecture} from "./structured-lecture.js"
 import {createLessonInk} from "./lesson-ink.js"
 
 const {fragment, mathAt, renderMathText, levelPrefixLabel, levelPrefixUsesOrdinal, nextNumberedPrefix} = window.markdownContent
@@ -1122,7 +1123,7 @@ function scheduleScroll() {
   })
 }
 function sendScroll() {
-  if (!editor) return
+  if (!editor || structuredLecture.isReading) return
   const top = editor.lineBlockAtHeight(Math.max(0, editor.scrollDOM.scrollTop - editor.documentPadding.top))
   const line = editor.state.doc.lineAt(top.from).number - 1
   if (line === lastScrollLine) return
@@ -1206,6 +1207,23 @@ const stableMouseSelection = EditorView.mouseSelectionStyle.of((view, event) => 
   }
 })
 
+function editAt(offset, focus) {
+  const effects = [EditorView.scrollIntoView(offset, {y: "start"})]
+  foldedRanges(editor.state).between(offset, offset, (from, to) => effects.push(unfoldEffect.of({from, to})))
+  editor.dispatch({selection: {anchor: offset}, effects})
+  if (focus) editor.focus()
+}
+const structuredLecture = createStructuredLecture({
+  katex, edit: editAt,
+  moved(offset) {
+    const line = editor.state.doc.lineAt(offset).number - 1
+    lastScrollLine = line
+    send({kind: "scroll", epoch, line})
+  },
+  openLink: url => send({kind: "link", epoch, url})
+})
+
+let lecturePresentation
 let clickDiagnostics
 window.immersive = {
   quickInput: configureQuickInput,
@@ -1216,6 +1234,7 @@ window.immersive = {
     if (editor && blocked !== wasBlocked) {
       if (blocked) editor.contentDOM.blur()
       editor.dispatch({effects: lessonInkEditing.reconfigure(lessonInkInputExtensions(blocked))})
+      structuredLecture.ink(blocked)
     }
   },
   requestMenu(x, y) {
@@ -1387,6 +1406,7 @@ window.immersive = {
       }, true)
     }
     lessonInk.attach(editor.scrollDOM)
+    structuredLecture.mount(editor)
     editor.dom.addEventListener("keydown", event => {
       if (event.key === "Escape") {
         if (lessonInk.blocksEditing()) {
@@ -1427,6 +1447,8 @@ window.immersive = {
       const anchor = editor.state.doc.line(Math.min(line + 1, editor.state.doc.lines)).from
       editor.dispatch({effects: EditorView.scrollIntoView(anchor, {y: "start"})})
     }
+    const start = editor.state.doc.line(Math.min(Math.max(1, line + 1), editor.state.doc.lines)).from
+    structuredLecture.setMode(classroomHierarchy ? lecturePresentation : undefined, start, lessonInk.blocksEditing())
     sendScroll()
   },
   style(properties, dark, lineNumbers = true, prefixes = []) {
@@ -1467,11 +1489,20 @@ window.immersive = {
     const effects = anchor ? [anchor] : []
     if (highlightsChanged || prefixesChanged || anchor && classroomHierarchy) effects.push(refreshPreviewDecorations.of(null))
     if (effects.length) editor?.dispatch({effects})
+    lecturePresentation = properties["--lecture-presentation"]
+    if (editor) {
+      const offset = lastScrollLine == null
+        ? editor.state.selection.main.head : editor.state.doc.line(Math.min(lastScrollLine + 1, editor.state.doc.lines)).from
+      structuredLecture.setMode(
+        classroomHierarchy ? lecturePresentation : undefined, offset, lessonInk.blocksEditing()
+      )
+    }
     editor?.requestMeasure()
   },
   reveal(offset, start, end) {
     if (!editor) return
     const anchor = Math.min(Math.max(0, offset), editor.state.doc.length)
+    if (structuredLecture.reveal(anchor, start >= 0)) return
     clickDiagnostics?.reveal(anchor)
     const effects = [updateSearch.of([start, end]), EditorView.scrollIntoView(anchor, {y: "center"})]
     foldedRanges(editor.state).between(anchor, anchor, (from, to) => effects.push(unfoldEffect.of({from, to})))
