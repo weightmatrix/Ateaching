@@ -1746,7 +1746,25 @@ struct MarkdownEditorView: View {
     private let lessonUpdateContext: TeachingMarkdownLabStorage.ClassroomUpdateContext?
     private let lessonUpdateRefresh: Int
     @State private var lessonPlanChangeCount = 0
-    @State private var hasPendingLessonUpdate = false
+    private enum LessonUpdateIndicatorState: Equatable {
+        case none
+        case dirtyOnly
+        case newOnly
+        case both
+
+        var hasPending: Bool { self != .none }
+
+        var pulseColor: Color? {
+            switch self {
+            case .none: return nil
+            case .dirtyOnly: return Color(red: 0.38, green: 0.57, blue: 0.78)
+            case .newOnly: return Color(red: 0.78, green: 0.66, blue: 0.34)
+            case .both: return Color(red: 0.40, green: 0.65, blue: 0.50)
+            }
+        }
+    }
+
+    @State private var lessonUpdateState: LessonUpdateIndicatorState = .none
     @Environment(\.scenePhase) private var editorScenePhase
     private let onSaveLessonPackages: (() -> Void)?
     @AppStorage(MarkdownShortcutDefaults.save) private var markdownSaveShortcut = "s"
@@ -2046,10 +2064,14 @@ struct MarkdownEditorView: View {
             if !floatingClassroomToolbar { Spacer(minLength: 12) }
 
             if let lessonTrailingActions {
-                lessonTrailingActions(hasPendingLessonUpdate)
+                lessonTrailingActions(lessonUpdateState.hasPending)
                     .labelStyle(.iconOnly)
-                    .markdownToolbarGroup(floatingClassroomToolbar ? .blue : .teal, enabled: usesFloatingLightToolbar,
-                                          compact: floatingClassroomToolbar)
+                    .markdownToolbarGroup(
+                        floatingClassroomToolbar ? .blue : .teal,
+                        enabled: usesFloatingLightToolbar,
+                        compact: floatingClassroomToolbar,
+                        pulseColor: lessonUpdateState.pulseColor
+                    )
             }
         }
         .padding(.horizontal, floatingClassroomToolbar ? 0 : 10)
@@ -2282,12 +2304,26 @@ struct MarkdownEditorView: View {
             do {
                 try await Task.sleep(for: .milliseconds(180))
                 guard let draft = try lessonDocument?.storingEditorText(markdownText) else {
-                    hasPendingLessonUpdate = false
+                    lessonUpdateState = .none
                     return
                 }
-                hasPendingLessonUpdate = try context.prepare(notebook: draft, at: fileURL) != nil
+                if let update = try context.prepare(notebook: draft, at: fileURL) {
+                    let hasDirty = update.items.contains { !$0.isNew }
+                    let hasNew = update.items.contains { $0.isNew }
+                    if hasDirty && hasNew {
+                        lessonUpdateState = .both
+                    } else if hasDirty {
+                        lessonUpdateState = .dirtyOnly
+                    } else if hasNew {
+                        lessonUpdateState = .newOnly
+                    } else {
+                        lessonUpdateState = .none
+                    }
+                } else {
+                    lessonUpdateState = .none
+                }
             } catch {
-                if !Task.isCancelled { hasPendingLessonUpdate = false }
+                if !Task.isCancelled { lessonUpdateState = .none }
             }
         }
         .onChange(of: editorScenePhase) { _, phase in
@@ -3272,8 +3308,17 @@ struct MarkdownEditorView: View {
         textKit2CommitBridge.commitPendingText()
         pendingAutoSaveWorkItem?.cancel()
         pendingAutoSaveWorkItem = nil
+        if isLessonLab {
+            let cleaned = TeachingMarkdownLabStorage.removingBlankLines(from: markdownSource.text)
+            if cleaned != markdownSource.text {
+                markdownSource.text = cleaned
+            }
+        }
         guard hasUnsavedChanges else { return }
         performSave(allowExternalOverwrite: false, promptOnExternalChange: true)
+        if isLessonLab && !isLessonPlanMother && saveState == .clean {
+            onSaveLessonPackages?()
+        }
     }
 
     private func scheduleAutoSave() {
@@ -3637,20 +3682,68 @@ extension View {
     }
 
     @ViewBuilder
-    fileprivate func markdownToolbarGroup(_ tint: Color, enabled: Bool, compact: Bool = false) -> some View {
+    fileprivate func markdownToolbarGroup(
+        _ tint: Color,
+        enabled: Bool,
+        compact: Bool = false,
+        pulseColor: Color? = nil
+    ) -> some View {
+        modifier(MarkdownToolbarGroupModifier(
+            tint: tint, enabled: enabled, compact: compact, pulseColor: pulseColor
+        ))
+    }
+}
+
+private struct MarkdownToolbarGroupModifier: ViewModifier {
+    let tint: Color
+    let enabled: Bool
+    let compact: Bool
+    let pulseColor: Color?
+    @State private var pulsePhase = false
+
+    func body(content: Content) -> some View {
         if enabled {
-            self
+            let activeColor = pulseColor ?? tint
+            let fillOpacity = pulseColor != nil ? (pulsePhase ? 0.34 : 0.16) : 0.06
+            let strokeOpacity = pulseColor != nil ? (pulsePhase ? 0.78 : 0.42) : 0.24
+            content
                 .frame(height: compact ? MarkdownCompactToolbarFace.height : nil)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 3)
                 .floatingLightGlass(in: Capsule())
-                .background(tint.opacity(0.06), in: Capsule())
+                .background(activeColor.opacity(fillOpacity), in: Capsule())
                 .overlay {
-                    Capsule().strokeBorder(tint.opacity(0.24), lineWidth: 1)
+                    Capsule().strokeBorder(activeColor.opacity(strokeOpacity), lineWidth: pulseColor != nil ? 1.4 : 1)
                         .allowsHitTesting(false)
                 }
+                .onAppear { updatePulse() }
+                .onChange(of: pulseColor) { _, _ in updatePulse() }
+        } else if let pulseColor {
+            content
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(pulseColor.opacity(pulsePhase ? 0.32 : 0.14), in: Capsule())
+                .overlay {
+                    Capsule().strokeBorder(pulseColor.opacity(pulsePhase ? 0.72 : 0.38), lineWidth: 1.2)
+                        .allowsHitTesting(false)
+                }
+                .onAppear { updatePulse() }
+                .onChange(of: pulseColor) { _, _ in updatePulse() }
         } else {
-            self
+            content
+        }
+    }
+
+    private func updatePulse() {
+        if pulseColor != nil {
+            pulsePhase = false
+            withAnimation(.easeInOut(duration: 1.35).repeatForever(autoreverses: true)) {
+                pulsePhase = true
+            }
+        } else {
+            withAnimation(.easeOut(duration: 0.2)) {
+                pulsePhase = false
+            }
         }
     }
 }

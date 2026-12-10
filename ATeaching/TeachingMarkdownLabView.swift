@@ -681,9 +681,20 @@ struct TeachingMarkdownLabView: View {
     }
 
     private func exitClass(_ notebook: URL, student: Int) {
-        notebookEdit = MarkdownEditorView.SourceEdit(apply: { $0 }, onError: { error in
+        notebookEdit = MarkdownEditorView.SourceEdit(apply: {
+            TeachingMarkdownLabStorage.removingBlankLines(from: $0)
+        }, onError: { error in
             errorMessage = error.localizedDescription
         }, afterSave: { _ in
+            if let plans = try? TeachingMarkdownLabStorage.lessonPlans(),
+               let dirtyResult = try? TeachingMarkdownLabStorage.updateDirtyLinkedPackages(
+                   in: notebook, plans: plans, baseline: sessionPackageBaseline,
+                   syncChecklist: { plan in
+                       try TeachingMarkdownLabStorage.syncStudentCompletionChecklist(for: student, planURL: plan)
+                   }
+               ) {
+                sessionPackageBaseline = dirtyResult.baseline
+            }
             try? TeachingMarkdownLabStorage.syncStudentCompletionChecklist(for: student)
             lastInsertBackup = nil
             classroom.notebook = nil
@@ -695,15 +706,33 @@ struct TeachingMarkdownLabView: View {
     private func finishClass(_ notebook: URL) {
         let student = classroom.student
         isFinishing = true
-        notebookEdit = MarkdownEditorView.SourceEdit(apply: { $0 }, onError: { error in
+        notebookEdit = MarkdownEditorView.SourceEdit(apply: {
+            TeachingMarkdownLabStorage.removingBlankLines(from: $0)
+        }, onError: { error in
             isFinishing = false
             errorMessage = error.localizedDescription
         }, afterSave: { text in
+            if let plans = try? TeachingMarkdownLabStorage.lessonPlans() {
+                if let dirtyResult = try? TeachingMarkdownLabStorage.updateDirtyLinkedPackages(
+                    in: notebook, plans: plans, baseline: sessionPackageBaseline,
+                    syncChecklist: { plan in
+                        if let student {
+                            try TeachingMarkdownLabStorage.syncStudentCompletionChecklist(for: student, planURL: plan)
+                        }
+                    }
+                ) {
+                    sessionPackageBaseline = dirtyResult.baseline
+                }
+                _ = try? TeachingMarkdownLabStorage.collectUnupdatedNewPackages(
+                    in: notebook, plans: plans, defaultPlan: lessonPlan, baseline: sessionPackageBaseline
+                )
+            }
+            let latestText = (try? String(contentsOf: notebook, encoding: .utf8)) ?? text
             var style = MarkdownEditorSettingsCenter.shared.lessonDocumentStyle
             style.showsLessonHeadingBands = true
             style.showsLevelPrefixes = false
             let exportResult = try TeachingMarkdownLabStorage.exportLessonOutputs(
-                source: text,
+                source: latestText,
                 notebookURL: notebook,
                 style: style
             )
@@ -1846,6 +1875,109 @@ enum TeachingMarkdownLabStorage {
 
     static func discardLessonPlanEditSession(_ session: LessonPlanEditSession) {
         try? FileManager.default.removeItem(at: session.sessionDirectoryURL)
+    }
+
+    /// 清理正文/标题/列表之间的纯空行（保留代码块和块级公式内部空行）。
+    static func removingBlankLines(from text: String) -> String {
+        let lines = text.components(separatedBy: "\n")
+        var result: [String] = []
+        result.reserveCapacity(lines.count)
+        var inFence = false
+        var fenceChar: Character = "`"
+        var fenceLength = 0
+        var inMathBlock = false
+        var mathEndMarker = "$$"
+
+        for line in lines {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if !inMathBlock {
+                if !inFence, let first = trimmed.first, (first == "`" || first == "~") {
+                    let count = trimmed.prefix { $0 == first }.count
+                    if count >= 3 {
+                        inFence = true
+                        fenceChar = first
+                        fenceLength = count
+                        result.append(line)
+                        continue
+                    }
+                } else if inFence, let first = trimmed.first, first == fenceChar {
+                    let count = trimmed.prefix { $0 == first }.count
+                    if count >= fenceLength && trimmed.dropFirst(count).trimmingCharacters(in: .whitespaces).isEmpty {
+                        inFence = false
+                        result.append(line)
+                        continue
+                    }
+                }
+            }
+            if !inFence {
+                if !inMathBlock {
+                    if trimmed == "$$" {
+                        inMathBlock = true
+                        mathEndMarker = "$$"
+                        result.append(line)
+                        continue
+                    } else if trimmed == "\\[" {
+                        inMathBlock = true
+                        mathEndMarker = "\\]"
+                        result.append(line)
+                        continue
+                    }
+                } else if trimmed == mathEndMarker {
+                    inMathBlock = false
+                    result.append(line)
+                    continue
+                }
+            }
+            if inFence || inMathBlock || !trimmed.isEmpty {
+                result.append(line)
+            }
+        }
+        return result.joined(separator: "\n")
+    }
+
+    /// 下课时将随堂笔记中未入库的新包自动收集到「系统/教案/上课收集/上课收集.md」。
+    @discardableResult
+    static func collectUnupdatedNewPackages(
+        in notebookURL: URL,
+        plans: [URL],
+        defaultPlan: URL?,
+        baseline: [UUID: String]
+    ) throws -> Int {
+        let notebookDoc = try readDocument(notebookURL)
+        let fallbackPlan = defaultPlan ?? plans.first
+        let collectionFolder = try ArchiveStorage.ensureWorkspace()
+            .appendingPathComponent(ArchiveStorage.systemFolderName, isDirectory: true)
+            .appendingPathComponent(ArchiveStorage.teachingPlanFolderName, isDirectory: true)
+            .appendingPathComponent("上课收集", isDirectory: true)
+        let collectionURL = collectionFolder.appendingPathComponent("上课收集.md")
+        let effectiveDefault = fallbackPlan ?? collectionURL
+        let context = ClassroomUpdateContext(plans: plans, defaultPlan: effectiveDefault, baseline: baseline)
+        guard let update = try context.prepare(notebook: notebookDoc, at: notebookURL) else { return 0 }
+        let newIDs = Set(update.items.filter(\.isNew).map(\.id))
+        guard !newIDs.isEmpty else { return 0 }
+
+        try FileManager.default.createDirectory(at: collectionFolder, withIntermediateDirectories: true)
+        if !FileManager.default.fileExists(atPath: collectionURL.path) {
+            try Data("# 上课收集\n".utf8).write(to: collectionURL, options: .atomic)
+        }
+        let targetPlanDoc = try readDocument(collectionURL)
+        let result = try update.applying(
+            newItems: newIDs,
+            targetPlan: targetPlanDoc,
+            targetPlanURL: collectionURL,
+            targetLinkedSourcePath: sourcePath(for: collectionURL)
+        )
+        try commitUpdate(update, notebook: result.notebook, plan: result.plan)
+        if result.targetPlan != targetPlanDoc.source {
+            try writeAssignedIDs(
+                Data(result.targetPlan.utf8),
+                replacing: Data(targetPlanDoc.source.utf8),
+                in: collectionURL
+            )
+        }
+        let updatedCollection = try TeachingMarkdownLabDocument(source: result.targetPlan)
+        try? syncLessonPlanChecklistTemplate(document: updatedCollection, planURL: collectionURL)
+        return result.inserted
     }
 
     static func completionChecklistURL(for student: Int) throws -> URL {
@@ -3393,9 +3525,12 @@ struct TeachingMarkdownCourseView: View {
     }
 
     private func exitClass(_ notebook: URL) {
-        notebookEdit = MarkdownEditorView.SourceEdit(apply: { $0 }, onError: { error in
+        notebookEdit = MarkdownEditorView.SourceEdit(apply: {
+            TeachingMarkdownLabStorage.removingBlankLines(from: $0)
+        }, onError: { error in
             errorMessage = error.localizedDescription
         }, afterSave: { _ in
+            saveDirtyLessonPackages(notebook)
             if let folder = try? TeachingMarkdownLabStorage.realStudentFolder(for: student),
                let plan = currentPlanURL {
                 try? TeachingMarkdownLabStorage.syncStudentCompletionChecklist(
@@ -3419,14 +3554,21 @@ struct TeachingMarkdownCourseView: View {
 
     private func finishClass(_ notebook: URL) {
         isFinishing = true
-        notebookEdit = MarkdownEditorView.SourceEdit(apply: { $0 }, onError: { error in
+        notebookEdit = MarkdownEditorView.SourceEdit(apply: {
+            TeachingMarkdownLabStorage.removingBlankLines(from: $0)
+        }, onError: { error in
             isFinishing = false
             errorMessage = error.localizedDescription
         }, afterSave: { text in
+            saveDirtyLessonPackages(notebook)
+            _ = try? TeachingMarkdownLabStorage.collectUnupdatedNewPackages(
+                in: notebook, plans: availablePlans, defaultPlan: currentPlanURL, baseline: sessionPackageBaseline
+            )
+            let latestText = (try? String(contentsOf: notebook, encoding: .utf8)) ?? text
             var style = MarkdownEditorSettingsCenter.shared.lessonDocumentStyle
             style.showsLessonHeadingBands = true
             let exportResult = try TeachingMarkdownLabStorage.exportClassroomOutputs(
-                source: text,
+                source: latestText,
                 notebookURL: notebook,
                 style: style,
                 student: student
