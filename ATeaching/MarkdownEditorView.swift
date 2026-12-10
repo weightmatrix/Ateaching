@@ -519,6 +519,33 @@ struct MarkdownLectureLayout: Codable, Hashable {
     }
 
     var editIndicator: EditIndicator?
+
+    struct Highlight: Codable, Hashable {
+        enum Shape: String, Codable, CaseIterable, Identifiable {
+            case rounded, ink, marker, glow
+            var id: Self { self }
+            var label: String {
+                switch self {
+                case .rounded: "圆角"
+                case .ink: "墨迹"
+                case .marker: "荧光笔"
+                case .glow: "柔光"
+                }
+            }
+        }
+
+        var shape = Shape.rounded
+        var radius: Double = 8
+        var color = MarkdownColorRecord(color: markdownHexColor(0xF0C847), semanticColor: nil)
+
+        var cssColor: String {
+            let rgb = [color.red, color.green, color.blue]
+                .map { Int((min(1, max(0, $0)) * 255).rounded()) }
+            return "rgba(\(rgb[0]), \(rgb[1]), \(rgb[2]), \(min(1, max(0, color.alpha))))"
+        }
+    }
+
+    var highlight: Highlight?
 }
 
 struct MarkdownDocumentStyle: Hashable {
@@ -630,6 +657,14 @@ extension MarkdownDocumentStyle {
             properties["--lecture-presentation"] = presentation.rawValue
         }
         if let indicator = lecture.editIndicator { properties["--lecture-edit-indicator"] = indicator.rawValue }
+        if let highlight = lecture.highlight {
+            properties["--md-highlight-color"] = highlight.cssColor
+            properties["--md-highlight-radius"] = highlight.shape == .rounded
+                ? "\(min(32, max(0, highlight.radius)))px" : "0px"
+            if highlight.shape != .rounded {
+                properties["--md-highlight-paint"] = "var(--md-highlight-\(highlight.shape.rawValue))"
+            }
+        }
         func color(_ value: MarkdownColorRecord?, fallback: String) -> String {
             guard let value else { return fallback }
             let rgb = [value.red, value.green, value.blue].map { Int((min(1, max(0, $0)) * 255).rounded()) }
@@ -681,7 +716,7 @@ extension MarkdownDocumentStyle {
             properties[key + "band"] = role.backgroundBand == true ? "\"\"" : "none"
             properties[key + "weight"] = role.bold == true ? "650" : "400"
             properties[key + "decoration"] = role.underline == true ? "underline" : "none"
-            properties[key + "highlight"] = role.highlight == true ? "#F0C847" : "transparent"
+            properties[key + "highlight"] = role.highlight == true ? (lecture.highlight?.cssColor ?? "#F0C847") : "transparent"
         }
         let marker = MarkdownColorRecord(color: listMarkerColor, semanticColor: nil)
         let rgb = [marker.red, marker.green, marker.blue].map { Int((min(1, max(0, $0)) * 255).rounded()) }
@@ -3639,6 +3674,30 @@ struct MarkdownStyleSettingsView: View {
             .frame(maxWidth: .infinity)
     }
 
+    private var lectureHighlightSection: some View {
+        let highlight = Binding(
+            get: { documentStyle.lectureLayout.highlight ?? MarkdownLectureLayout.Highlight() },
+            set: { documentStyle.lectureLayout.highlight = $0 }
+        )
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("高亮").font(.headline)
+            Picker("样式", selection: highlight.shape) {
+                ForEach(MarkdownLectureLayout.Highlight.Shape.allCases) { shape in
+                    Text(shape.label).tag(shape)
+                }
+            }
+            ColorPicker("颜色和透明度", selection: Binding(
+                get: { highlight.wrappedValue.color.styleColor.0 },
+                set: { highlight.wrappedValue.color = MarkdownColorRecord(color: $0, semanticColor: nil) }
+            ), supportsOpacity: true)
+            if highlight.wrappedValue.shape == .rounded {
+                lectureNumber("圆角大小", highlight.radius, range: 0...32)
+            }
+        }
+        .padding(14)
+        .markdownStyleSurface(radius: 18)
+    }
+
     private func lectureLevelSection(_ number: Int) -> some View {
         let level = Binding(
             get: { documentStyle.lectureLayout.level(number) },
@@ -3748,6 +3807,7 @@ struct MarkdownStyleSettingsView: View {
                         lessonPresetPicker
                         courseAppearanceSection(courseAppearance)
                         lectureLayoutSection
+                        lectureHighlightSection
                     }
                     VStack(alignment: .leading, spacing: 10) {
                         Text("显示与输入").font(.headline)

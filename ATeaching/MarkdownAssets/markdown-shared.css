@@ -3,12 +3,21 @@
   --md-box-radius: 8px; --md-box-inset: 8px;
   --md-cell-padding: .2em min(.6em, 1%);
   --md-table-row-background: color-mix(in srgb, var(--paper), var(--shade) 35%);
+  --md-highlight-ink:
+    radial-gradient(ellipse 57% 30% at 47% 62%, var(--md-highlight-color) 72%, transparent 99%),
+    radial-gradient(ellipse 44% 26% at 61% 55%, color-mix(in srgb, var(--md-highlight-color) 55%, transparent) 77%, transparent 100%),
+    radial-gradient(ellipse 49% 20% at 42% 70%, color-mix(in srgb, var(--md-highlight-color) 50%, transparent) 83%, transparent 100%);
+  --md-highlight-marker: linear-gradient(transparent 63%, var(--md-highlight-color) 63% 92%, transparent 92%);
+  --md-highlight-glow: radial-gradient(ellipse 52% 62% at 50% 57%, var(--md-highlight-color) 24%, transparent 99%);
 }
 :root.dark {
   --paper: #1e1e1e; --ink: #eee; --muted: #a6aeb7; --line: #51565c; --shade: #30343a;
 }
-:is(.cm-editor, #md-root) :is(.md-highlight, mark) {
-  background: #F0C847; border-radius: 8px; padding: 0 .2em; color: inherit;
+:is(.cm-editor, #md-root, .md-structure-panel) :is(.md-highlight, mark) {
+  background: var(--md-highlight-paint, var(--md-highlight-color, #F0C847));
+  border-radius: var(--md-highlight-radius, 8px); padding: 0 .2em; color: inherit;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }
 :is(.cm-editor, #md-root) :is(.md-code, code) {
   font-family: monospace; background: var(--shade); border-radius: 4px;
@@ -68,7 +77,12 @@
 #md-root li[data-md-layout] {
   --md-band-start: calc(var(--md-marker-indent, 0px) - 6px);
 }
-.md-level-inline { background-color: var(--md-level-highlight, transparent); border-radius: 4px; }
+.md-level-inline {
+  background: var(--md-highlight-paint, var(--md-level-highlight, transparent));
+  border-radius: var(--md-highlight-radius, 4px);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
 #md-root blockquote {
   margin: 0 0 0 var(--md-indent, 0px);
   border-inline-start: 2px solid var(--list-marker-color, #d9474b);
