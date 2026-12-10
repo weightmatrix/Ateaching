@@ -100,9 +100,7 @@ actor TeachingCourseJobCenter {
         job.readinessReport = nil
         job.finishedAt = Date()
         jobs[id] = job
-        if !hasActiveJobs() {
-            NotificationCenter.default.post(name: .teachingCourseJobsBecameIdle, object: nil)
-        }
+        notifyBecameIdleIfNeeded()
     }
 
     func markFailed(
@@ -119,9 +117,7 @@ actor TeachingCourseJobCenter {
         job.readinessReport = nil
         job.finishedAt = Date()
         jobs[id] = job
-        if !hasActiveJobs() {
-            NotificationCenter.default.post(name: .teachingCourseJobsBecameIdle, object: nil)
-        }
+        notifyBecameIdleIfNeeded()
     }
 
     func markCancelled(_ id: UUID, message: String) {
@@ -133,7 +129,12 @@ actor TeachingCourseJobCenter {
         job.readinessReport = nil
         job.finishedAt = Date()
         jobs[id] = job
-        if !hasActiveJobs() {
+        notifyBecameIdleIfNeeded()
+    }
+
+    private func notifyBecameIdleIfNeeded() {
+        guard !hasActiveJobs() else { return }
+        Task { @MainActor in
             NotificationCenter.default.post(name: .teachingCourseJobsBecameIdle, object: nil)
         }
     }
