@@ -130,9 +130,7 @@ struct ArchiveView: View {
     @State private var newFolderName = ""
     @State private var showCreateFileSheet = false
 
-    @State private var showRenameAlert = false
     @State private var renameTarget: ArchiveEntry?
-    @State private var renameName = ""
 
     @State private var showDeleteAlert = false
     @State private var deleteTarget: ArchiveEntry?
@@ -191,14 +189,11 @@ struct ArchiveView: View {
         } message: {
             Text("将在当前目录下创建文件夹。")
         }
-        .alert("改名", isPresented: $showRenameAlert) {
-            TextField("新名称", text: $renameName)
-            Button("取消", role: .cancel) {}
-            Button("保存") {
-                renameEntry()
+        .sheet(item: $renameTarget) { entry in
+            FileRenameSheet(currentName: entry.name, message: "修改选中文件或文件夹名称。") { name in
+                try ArchiveStorage.renameItem(at: entry.url, to: name)
+                refreshCurrentDirectory()
             }
-        } message: {
-            Text("修改选中文件或文件夹名称。")
         }
         .alert("确认删除", isPresented: $showDeleteAlert) {
             Button("取消", role: .cancel) {
@@ -378,8 +373,6 @@ struct ArchiveView: View {
                     .contextMenu {
                         Button("改名") {
                             renameTarget = entry
-                            renameName = entry.name
-                            showRenameAlert = true
                         }
                         Button("删除", role: .destructive) {
                             deleteTarget = entry
@@ -1213,21 +1206,6 @@ struct ArchiveView: View {
                     )
                 }
                 showCreateFileSheet = false
-                refreshCurrentDirectory()
-            } catch {
-                statusMessage = error.localizedDescription
-            }
-        }
-    }
-
-    private func renameEntry() {
-        guard let renameTarget else { return }
-        let newName = renameName
-
-        Task(priority: .userInitiated) {
-            do {
-                try ArchiveStorage.renameItem(at: renameTarget.url, to: newName)
-                self.renameTarget = nil
                 refreshCurrentDirectory()
             } catch {
                 statusMessage = error.localizedDescription
