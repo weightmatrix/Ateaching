@@ -18,7 +18,7 @@ import {createLessonInk} from "./lesson-ink.js"
 const {fragment, mathAt, renderMathText, levelPrefixLabel, levelPrefixUsesOrdinal, nextNumberedPrefix} = window.markdownContent
 
 let removeScrollThumb
-import {classroomBackspace, classroomEnter, classroomPlainMarker, continueOrdinal, hierarchyTab, normalizeClassroomParagraphs, protectClassroomHierarchy, usePlainBody} from "./hierarchy.js"
+import {classroomBackspace, classroomEnter, classroomLeft, classroomPlainMarker, continueOrdinal, hierarchyTab, normalizeClassroomParagraphs, protectClassroomHierarchy, usePlainBody} from "./hierarchy.js"
 import {configureQuickInput, quickInput, finishQuickInputComposition} from "./quick-input.js"
 
 const formula = {
@@ -1343,7 +1343,10 @@ window.immersive = {
         classroomHierarchy ? [
           protectedH3Offsets.init(state => offsetsForProtectedH3Rows(state.doc, protectedRows)),
           protectClassroomHierarchy(isProtectedH3, () => send({kind: "protectedH3BackspaceBlocked", epoch})),
-          Prec.highest(keymap.of([{key: "Enter", run: view => classroomEnter(view, isProtectedH3)}])),
+          Prec.highest(keymap.of([
+            {key: "Enter", run: view => classroomEnter(view, isProtectedH3)},
+            {key: "ArrowLeft", run: classroomLeft}
+          ])),
           Prec.highest(keymap.of([{key: "Backspace", run: deleteClassroomLine}])),
           Prec.highest(EditorView.domEventHandlers({
             beforeinput(event, view) {

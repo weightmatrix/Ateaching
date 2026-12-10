@@ -171,6 +171,40 @@ nonisolated struct TeachingMarkdownLabDocument {
                 unmatched.append(old)
             }
         }
+        // Enter on a registered H3 moves its title suffix into a new first H4.
+        // Match the exact original package after reversing that one split.
+        func packageText(_ package: Package, in source: String, undoHeadingSplit: Bool) -> String? {
+            let text = source as NSString
+            let heading = text.substring(with: package.headingLine)
+            let bodyStart = NSMaxRange(package.metadataLine ?? package.headingLine)
+            guard undoHeadingSplit else {
+                let body = text.substring(with: NSRange(location: bodyStart, length: NSMaxRange(package.range) - bodyStart))
+                return (heading + body).trimmingCharacters(in: .newlines)
+            }
+            let prefix = "#### "
+            guard let ending = Self.trailingLineEnding(in: heading),
+                  bodyStart + prefix.utf16.count < NSMaxRange(package.range),
+                  text.substring(with: NSRange(location: bodyStart, length: prefix.utf16.count)) == prefix else { return nil }
+            let firstBodyLine = text.lineRange(for: NSRange(location: bodyStart, length: 0))
+            let suffixStart = bodyStart + prefix.utf16.count
+            let suffix = text.substring(with: NSRange(location: suffixStart, length: NSMaxRange(firstBodyLine) - suffixStart))
+            guard !suffix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            let tail = text.substring(with: NSRange(location: suffixStart, length: NSMaxRange(package.range) - suffixStart))
+            return (String(heading.dropLast(ending.count)) + tail).trimmingCharacters(in: .newlines)
+        }
+        if !unmatched.isEmpty {
+            let originals = Dictionary(grouping: unmatched, by: { packageText($0, in: source, undoHeadingSplit: false) })
+            let splits = Dictionary(grouping: remaining.compactMap { index in
+                packageText(draft.packages[index], in: text, undoHeadingSplit: true).map { (index, $0) }
+            }, by: { $0.1 })
+            unmatched.removeAll { old in
+                guard let key = packageText(old, in: source, undoHeadingSplit: false),
+                      originals[key]?.count == 1, let matches = splits[key], matches.count == 1,
+                      let index = matches.first?.0, remaining.remove(index) != nil else { return false }
+                identities[index] = old
+                return true
+            }
+        }
         func body(_ package: Package, in source: String) -> String {
             let start = NSMaxRange(package.metadataLine ?? package.headingLine)
             return (source as NSString).substring(with: NSRange(location: start, length: NSMaxRange(package.range) - start))

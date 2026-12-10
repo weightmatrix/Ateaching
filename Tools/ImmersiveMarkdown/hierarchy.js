@@ -364,6 +364,22 @@ export function classroomBackspace(view, isProtected, notifyProtected) {
   return true
 }
 
+export function classroomLeft(view) {
+  const {state} = view
+  const {main, ranges} = state.selection
+  if (view.composing || !main.empty || ranges.length !== 1) return false
+  const line = state.doc.lineAt(main.head)
+  const prefix = classroomMarker(state, line)
+  if (!prefix || main.head !== line.from + prefix.length) return false
+  for (let row = line.number - 1; row > 0; row--) {
+    const previous = state.doc.line(row)
+    if (previous.text.trim() === classroomPlainMarker) continue
+    view.dispatch({selection: EditorSelection.cursor(previous.to), userEvent: "select", scrollIntoView: true})
+    return true
+  }
+  return true
+}
+
 function explicitPlainAtLine(state, line) {
   if (classroomLiteral(state, line.from)) return false
   if (isExplicitPlain(state, line.from)) return true
@@ -375,34 +391,6 @@ function explicitPlainAtLine(state, line) {
   return false
 }
 
-function insertAfterProtectedQuestion(view, line, prefix) {
-  const {state} = view
-  const {doc} = state
-  let offset = doc.length
-  for (let number = line.number + 1; number <= doc.lines; number++) {
-    const candidate = doc.line(number)
-    if (!/^ {0,3}#{1,3}(?:[ \t]+|$)/.test(candidate.text)) continue
-    const tree = ensureSyntaxTree(state, candidate.to, 60)
-    if (!tree) return true
-    let node = tree.resolveInner(candidate.from + candidate.text.search(/\S/), 1)
-    while (node && !/^ATXHeading[1-3]$/.test(node.name)) node = node.parent
-    if (node?.parent?.name === "Document") {
-      offset = candidate.from
-      break
-    }
-  }
-
-  const atEnd = offset === doc.length
-  const separator = atEnd && doc.lineAt(offset).from !== offset ? "\n" : ""
-  const insert = separator + prefix + (atEnd ? "" : "\n")
-  view.dispatch({
-    changes: {from: offset, insert},
-    selection: EditorSelection.cursor(offset + separator.length + prefix.length),
-    userEvent: "input.hierarchy", scrollIntoView: true
-  })
-  return true
-}
-
 export function classroomEnter(view, isProtected = () => false) {
   if (view.composing || view.state.readOnly || view.state.selection.ranges.length !== 1) return false
   const {state} = view
@@ -412,9 +400,8 @@ export function classroomEnter(view, isProtected = () => false) {
   if (state.doc.lineAt(to).number !== line.number) return false
   const prefix = classroomMarker(state, line)
   if (!prefix && !explicitPlainAtLine(state, line)) return false
-  if (prefix && isProtected(state, line.number)) return insertAfterProtectedQuestion(view, line, prefix)
 
-  const nextPrefix = prefix
+  const nextPrefix = prefix && isProtected(state, line.number) ? "#### " : prefix
     ? prefix.replace(/^([ \t]*)(\d+)([.)])/, (_, indent, number, dot) => {
         const next = String(Math.min(999999999, Number(number) + 1)).padStart(number.length, "0")
         return indent + next + dot
