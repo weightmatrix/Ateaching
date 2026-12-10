@@ -1159,20 +1159,28 @@ const preview = ViewPlugin.fromClass(class {
           if (region) {
             let inner = "0px", right = "0px"
             const gaps = []
+            const tintPadStarts = []
+            const tintPadEnds = []
             const layers = regions.map(({from, to, level}) => {
               const start = from >= line.from
+              const end = to <= line.to + 1
+              const tint = lectureDecorationLevels.get(level).region === "tint"
               const left = "max(" + inner + ",var(--layout-" + level + "-indent,0px))"
-              const layer = {level, start, end: to <= line.to + 1, left, right,
-                tint: lectureDecorationLevels.get(level).region === "tint"}
+              const layer = {level, start, end, left, right, tint}
               const inset = "var(--lecture-inset-" + level + ",0px)"
               inner = "calc(" + left + " + " + inset + ")"
               right = "calc(" + right + " + " + inset + ")"
               if (start) gaps.push("var(--lecture-spacing-" + level + ",0px)")
+              if (tint && start) tintPadStarts.push("var(--lecture-tint-padding-" + level + ",0px)")
+              if (tint && end) tintPadEnds.push("var(--lecture-tint-padding-" + level + ",0px)")
               return layer
             })
             lineClass(line.from, "md-lecture-question", "--lecture-row-inset:max(0px,calc(" + inner +
-              " - var(--md-indent,0px)));--lecture-row-spacing:" + (gaps.length ? "max(" + gaps.join(",") + ")" : "0px"))
-            if (gaps.length) lineClass(line.from, "md-lecture-question-start")
+              " - var(--md-indent,0px)));--lecture-row-spacing:" + (gaps.length ? "max(" + gaps.join(",") + ")" : "0px") +
+              ";--lecture-row-tint-pad-start:" + (tintPadStarts.length ? "calc(" + tintPadStarts.join(" + ") + ")" : "0px") +
+              ";--lecture-row-tint-pad-end:" + (tintPadEnds.length ? "calc(" + tintPadEnds.join(" + ") + ")" : "0px"))
+            if (gaps.length || tintPadStarts.length) lineClass(line.from, "md-lecture-question-start")
+            if (tintPadEnds.length) lineClass(line.from, "md-lecture-question-end")
             if (!paintedRows.has(line.from)) {
               paintedRows.add(line.from)
               result.push(Decoration.widget({widget: new LectureRegionWidget(layers), side: -25}).range(line.from))

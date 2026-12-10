@@ -459,6 +459,7 @@ struct MarkdownLectureLayout: Codable, Hashable {
         var tintBorderColor: MarkdownColorRecord?
         var tintBorderWidth: Double?
         var tintRadius: Double?
+        var tintPadding: Double?
         var regionStart: RegionStart?
         var regionEndLevel: Int?
         var region = QuestionStyle.off
@@ -829,6 +830,7 @@ extension MarkdownDocumentStyle {
             }
             if level.region == .tint {
                 properties["--lecture-tint-radius-\(index)"] = "\(min(48, max(0, level.tintRadius ?? 0)))px"
+                properties["--lecture-tint-padding-\(index)"] = "\(min(48, max(0, level.tintPadding ?? 10)))px"
                 if level.tintBorderEnabled == true {
                     properties["--lecture-tint-border-width-\(index)"] = "\(min(12, max(0.5, level.tintBorderWidth ?? 1)))px"
                     properties["--lecture-tint-border-color-\(index)"] = color(level.tintBorderColor, fallback: "#738AA2")
@@ -4120,10 +4122,16 @@ struct MarkdownStyleSettingsView: View {
                 }
             }
             if appearance.region == .tint {
-                lectureNumber("题块圆角", Binding(
-                    get: { level.wrappedValue.tintRadius ?? 0 },
-                    set: { level.wrappedValue.tintRadius = $0 }
-                ), range: 0...48)
+                HStack(spacing: 10) {
+                    lectureNumber("题块内留白", Binding(
+                        get: { level.wrappedValue.tintPadding ?? 10 },
+                        set: { level.wrappedValue.tintPadding = $0 }
+                    ), range: 0...48)
+                    lectureNumber("题块圆角", Binding(
+                        get: { level.wrappedValue.tintRadius ?? 0 },
+                        set: { level.wrappedValue.tintRadius = $0 }
+                    ), range: 0...48)
+                }
                 Toggle("题块边框", isOn: Binding(
                     get: { level.wrappedValue.tintBorderEnabled ?? false },
                     set: { level.wrappedValue.tintBorderEnabled = $0 }

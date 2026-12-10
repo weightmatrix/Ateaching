@@ -55,7 +55,10 @@ body { background: var(--paper); color: var(--ink); }
   padding-inline-start: calc(27px + var(--md-indent, 0px) + var(--lecture-row-inset, 0px));
 }
 .md-lecture-editor .cm-editor .md-lecture-question-start {
-  padding-block-start: calc(var(--md-before, 0px) + var(--lecture-row-spacing, 0px) + var(--lecture-row-rule-before, 0px));
+  padding-block-start: calc(var(--md-before, 0px) + var(--lecture-row-spacing, 0px) + var(--lecture-row-rule-before, 0px) + var(--lecture-row-tint-pad-start, 0px));
+}
+.md-lecture-editor .cm-editor .md-lecture-question-end {
+  padding-block-end: calc(var(--md-after, 0px) + var(--lecture-row-rule-after, 0px) + var(--lecture-row-tint-pad-end, 0px));
 }
 .md-lecture-editor .cm-editor .md-lecture-question { isolation: isolate; }
 .md-lecture-regions {
