@@ -3287,6 +3287,7 @@ struct TeachingMarkdownCourseView: View {
             }
             if createClassInfo {
                 _ = try? TeachingCourseWorkflowService.classInfoFileURL(student: student, on: Date())
+                TeachingReflectionTrackingStore.start(student.id)
             }
             try Task.checkCancellation()
             guard TeachingClassSessionCenter.shared.session == nil else {
