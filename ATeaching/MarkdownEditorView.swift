@@ -449,6 +449,10 @@ struct MarkdownLectureLayout: Codable, Hashable {
         var rulePosition: RulePosition?
         var ruleDistance: Double?
         var ruleOuterDistance: Double?
+        var tintBorderEnabled: Bool?
+        var tintBorderColor: MarkdownColorRecord?
+        var tintBorderWidth: Double?
+        var tintRadius: Double?
         var region = QuestionStyle.off
         var inset: Double = 12
         var spacing: Double = 10
@@ -546,6 +550,7 @@ struct MarkdownLectureLayout: Codable, Hashable {
         var backgroundEnabled = true
         var background: MarkdownColorRecord?
         var borderEnabled = false
+        var borderWidth: Double?
         var border: MarkdownColorRecord?
         var cornerRadius: Double = 16
         var padding: Double = 14
@@ -779,6 +784,8 @@ extension MarkdownDocumentStyle {
                 ? color(mosaic.background, fallback: "color-mix(in srgb,var(--paper) 92%,var(--ink))") : "transparent"
             properties["--mosaic-border"] = mosaic.borderEnabled
                 ? color(mosaic.border, fallback: "var(--line)") : "transparent"
+            properties["--mosaic-border-width"] = mosaic.borderEnabled
+                ? "\(min(12, max(0.5, mosaic.borderWidth ?? 1)))px" : "0px"
             properties["--mosaic-radius"] = "\(min(48, max(0, mosaic.cornerRadius)))px"
             properties["--mosaic-padding"] = "\(min(64, max(0, mosaic.padding)))px"
             properties["--mosaic-outer"] = "\(min(64, max(0, mosaic.outerPadding ?? 0)))px"
@@ -805,6 +812,13 @@ extension MarkdownDocumentStyle {
                 properties["--lecture-region-\(index)"] = level.region.rawValue
                 properties["--lecture-inset-\(index)"] = "\(min(64, max(0, level.inset)))px"
                 properties["--lecture-spacing-\(index)"] = "\(min(80, max(0, level.spacing)))px"
+            }
+            if level.region == .tint {
+                properties["--lecture-tint-radius-\(index)"] = "\(min(48, max(0, level.tintRadius ?? 0)))px"
+                if level.tintBorderEnabled == true {
+                    properties["--lecture-tint-border-width-\(index)"] = "\(min(12, max(0.5, level.tintBorderWidth ?? 1)))px"
+                    properties["--lecture-tint-border-color-\(index)"] = color(level.tintBorderColor, fallback: "#738AA2")
+                }
             }
             if level.rule || level.region != .off {
                 properties["--lecture-accent-\(index)"] = color(
@@ -3829,7 +3843,13 @@ struct MarkdownStyleSettingsView: View {
                 }
                 Toggle("框体边框", isOn: mosaic.borderEnabled)
                 if value.borderEnabled {
-                    ColorPicker("边框色", selection: lectureColor(mosaic.border, fallback: 0x9DAFBE), supportsOpacity: false)
+                    HStack {
+                        lectureNumber("边框粗细", Binding(
+                            get: { mosaic.wrappedValue.borderWidth ?? 1 },
+                            set: { mosaic.wrappedValue.borderWidth = $0 }
+                        ), range: 0.5...12)
+                        ColorPicker("边框色", selection: lectureColor(mosaic.border, fallback: 0x9DAFBE), supportsOpacity: false)
+                    }
                 }
                 HStack {
                     lectureNumber("阴影大小", mosaic.shadowSize, range: 0...40)
@@ -3944,6 +3964,26 @@ struct MarkdownStyleSettingsView: View {
                 HStack(spacing: 10) {
                     lectureNumber("区域留白", level.inset, range: 0...64)
                     lectureNumber("区域间距", level.spacing, range: 0...80)
+                }
+            }
+            if appearance.region == .tint {
+                lectureNumber("题块圆角", Binding(
+                    get: { level.wrappedValue.tintRadius ?? 0 },
+                    set: { level.wrappedValue.tintRadius = $0 }
+                ), range: 0...48)
+                Toggle("题块边框", isOn: Binding(
+                    get: { level.wrappedValue.tintBorderEnabled ?? false },
+                    set: { level.wrappedValue.tintBorderEnabled = $0 }
+                ))
+                if appearance.tintBorderEnabled == true {
+                    HStack {
+                        lectureNumber("边框粗细", Binding(
+                            get: { level.wrappedValue.tintBorderWidth ?? 1 },
+                            set: { level.wrappedValue.tintBorderWidth = $0 }
+                        ), range: 0.5...12)
+                        ColorPicker("边框颜色", selection: lectureColor(level.tintBorderColor, fallback: 0x738AA2),
+                                    supportsOpacity: false)
+                    }
                 }
             }
             if appearance.rule || appearance.region != .off {

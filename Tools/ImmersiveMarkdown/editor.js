@@ -1068,7 +1068,13 @@ const preview = ViewPlugin.fromClass(class {
               ",0px);--lecture-row-spacing:var(--lecture-spacing-" + level + ",0px);--lecture-row-accent:var(--lecture-accent-" +
               level + ",#738AA2)")
             if (start) lineClass(line.from, "md-lecture-question-start")
-            if (tint) lineClass(line.from, "md-lecture-question-tint")
+            if (tint) {
+              lineClass(line.from, "md-lecture-question-tint",
+                "--lecture-row-tint-radius:var(--lecture-tint-radius-" + level + ",0px)" +
+                ";--lecture-row-tint-border-width:var(--lecture-tint-border-width-" + level + ",0px)" +
+                ";--lecture-row-tint-border-color:var(--lecture-tint-border-color-" + level + ",transparent)")
+              if (region.to <= line.to + 1) lineClass(line.from, "md-lecture-question-end")
+            }
           }
         }
       }
