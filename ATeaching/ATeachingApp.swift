@@ -304,9 +304,8 @@ private final class ATeachingMacApplicationDelegate: NSObject, NSApplicationDele
         let pinned = FrequentDocumentUsage.pinnedDocumentURLs()
         if !pinned.isEmpty {
             menu.addItem(.separator())
-            let header = NSMenuItem(title: "常用", action: nil, keyEquivalent: "")
-            header.isEnabled = false
-            menu.addItem(header)
+            let frequentItem = NSMenuItem(title: "常用", action: nil, keyEquivalent: "")
+            let submenu = NSMenu(title: "常用")
             for entry in pinned {
                 let docItem = NSMenuItem(
                     title: entry.title,
@@ -315,8 +314,10 @@ private final class ATeachingMacApplicationDelegate: NSObject, NSApplicationDele
                 )
                 docItem.target = self
                 docItem.representedObject = entry.url
-                menu.addItem(docItem)
+                submenu.addItem(docItem)
             }
+            frequentItem.submenu = submenu
+            menu.addItem(frequentItem)
         }
         return menu
     }
