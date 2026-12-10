@@ -1030,10 +1030,79 @@ private struct TeachingMarkdownLabLessonPicker: View {
     @ObservedObject private var styleSettings = MarkdownEditorSettingsCenter.shared
     @State private var selected: [UUID] = []
     @State private var searchText = ""
+    @State private var collapsedRowIDs: Set<String> = []
     @State private var dragScope = UUID().uuidString
     @State private var dropTarget: UUID?
 
     private var style: MarkdownDocumentStyle { styleSettings.documentStyle(isLessonLab: true) }
+
+    private var isSearching: Bool {
+        !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var collapsibleHeadingIDs: [String] {
+        rows.filter { $0.level <= 2 }.map(\.id)
+    }
+
+    private var areAllCollapsed: Bool {
+        let ids = collapsibleHeadingIDs
+        return !ids.isEmpty && ids.allSatisfy { collapsedRowIDs.contains($0) }
+    }
+
+    private var visibleRows: [ChecklistTemplateRow] {
+        let base = filteredRows
+        guard !isSearching, !collapsedRowIDs.isEmpty else { return base }
+        var result: [ChecklistTemplateRow] = []
+        var hiddenByLevel: Int?
+        for row in base {
+            if let limit = hiddenByLevel {
+                if row.level <= limit {
+                    hiddenByLevel = nil
+                } else {
+                    continue
+                }
+            }
+            result.append(row)
+            if row.level <= 2, collapsedRowIDs.contains(row.id) {
+                hiddenByLevel = row.level
+            }
+        }
+        return result
+    }
+
+    private func toggleCollapse(for rowID: String) {
+        withAnimation(.snappy(duration: 0.2)) {
+            if collapsedRowIDs.contains(rowID) {
+                collapsedRowIDs.remove(rowID)
+            } else {
+                collapsedRowIDs.insert(rowID)
+            }
+        }
+    }
+
+    private func toggleCollapseAll() {
+        withAnimation(.snappy(duration: 0.2)) {
+            if areAllCollapsed {
+                collapsedRowIDs.removeAll()
+            } else {
+                collapsedRowIDs = Set(collapsibleHeadingIDs)
+            }
+        }
+    }
+
+    private func packageStats(for headingID: String, level: Int) -> (done: Int, total: Int) {
+        guard let startIdx = rows.firstIndex(where: { $0.id == headingID }) else { return (0, 0) }
+        var done = 0
+        var total = 0
+        for row in rows[(startIdx + 1)...] {
+            if row.level <= level { break }
+            if row.level == 3 {
+                total += 1
+                if row.status == 1 { done += 1 }
+            }
+        }
+        return (done, total)
+    }
 
     private var filteredRows: [ChecklistTemplateRow] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1079,37 +1148,95 @@ private struct TeachingMarkdownLabLessonPicker: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("教案完成清单").font(.headline)
-                if availablePlans.count > 1 {
-                    Picker("教案", selection: Binding(
-                        get: { currentPlan },
-                        set: { nextPlan in
-                            selected.removeAll()
-                            onSelectPlan(nextPlan)
-                        }
-                    )) {
-                        ForEach(availablePlans, id: \.self) { url in
-                            Text(url.deletingPathExtension().lastPathComponent).tag(url)
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(maxWidth: 180)
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                HStack(spacing: 7) {
+                    Image(systemName: "checklist")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(appHighlightBlue)
+                    Text("教案完成清单")
+                        .font(.system(size: 15, weight: .semibold))
                 }
-                Spacer()
-                if canUndoLastInsert {
-                    Button("撤销上次插入", systemImage: "arrow.uturn.backward") {
-                        onUndoLastInsert()
+
+                if availablePlans.count > 1 {
+                    Menu {
+                        ForEach(availablePlans, id: \.self) { url in
+                            Button {
+                                guard url != currentPlan else { return }
+                                selected.removeAll()
+                                collapsedRowIDs.removeAll()
+                                onSelectPlan(url)
+                            } label: {
+                                if url == currentPlan {
+                                    Label(url.deletingPathExtension().lastPathComponent, systemImage: "checkmark")
+                                } else {
+                                    Text(url.deletingPathExtension().lastPathComponent)
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text(currentPlan.deletingPathExtension().lastPathComponent)
+                                .font(.system(size: 13, weight: .medium))
+                                .lineLimit(1)
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .foregroundStyle(appHighlightBlue)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .floatingLightGlass(in: Capsule())
+                        .overlay(Capsule().strokeBorder(appHighlightBlue.opacity(0.28), lineWidth: 0.75))
                     }
-                    .controlSize(.small)
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                } else {
+                    Text(currentPlan.deletingPathExtension().lastPathComponent)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .floatingLightGlass(in: Capsule())
+                }
+
+                Spacer()
+
+                if !collapsibleHeadingIDs.isEmpty && !isSearching {
+                    Button {
+                        toggleCollapseAll()
+                    } label: {
+                        Image(systemName: areAllCollapsed ? "rectangle.expand.vertical" : "rectangle.compress.vertical")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 28, height: 28)
+                            .floatingLightGlass(in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(areAllCollapsed ? "展开全部章节" : "折叠全部章节")
+                }
+
+                if canUndoLastInsert {
+                    Button {
+                        onUndoLastInsert()
+                    } label: {
+                        Label("撤销插入", systemImage: "arrow.uturn.backward")
+                            .font(.system(size: 12, weight: .medium))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .floatingLightGlass(in: Capsule())
+                    }
+                    .buttonStyle(.plain)
                 }
             }
-            HStack(spacing: 6) {
+
+            HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
+                    .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(.secondary)
                 TextField("搜索标题或题包…", text: $searchText)
                     .textFieldStyle(.plain)
+                    .font(.system(size: 13))
                 if !searchText.isEmpty {
                     Button {
                         searchText = ""
@@ -1120,24 +1247,64 @@ private struct TeachingMarkdownLabLessonPicker: View {
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .floatingLightGlass(in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(.primary.opacity(0.08), lineWidth: 0.75)
+            )
+
             if !rows.contains(where: { $0.level == 3 }) {
                 ContentUnavailableView("教案还没有已入库的题", systemImage: "book.closed")
-            } else if filteredRows.isEmpty {
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if visibleRows.isEmpty {
                 ContentUnavailableView("没有匹配的题包", systemImage: "magnifyingglass")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(filteredRows) { row in
+                    LazyVStack(spacing: 4) {
+                        ForEach(visibleRows) { row in
                             if row.level <= 2 {
-                                MarkdownOutlineLabel(title: row.task, level: row.level, style: style)
-                                    .padding(.leading, CGFloat(row.level - 1) * 7)
-                                    .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
+                                let isCollapsed = !isSearching && collapsedRowIDs.contains(row.id)
+                                let stats = packageStats(for: row.id, level: row.level)
+                                Button {
+                                    guard !isSearching else { return }
+                                    toggleCollapse(for: row.id)
+                                } label: {
+                                    HStack(spacing: 7) {
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 10, weight: .semibold))
+                                            .foregroundStyle(.secondary)
+                                            .rotationEffect(.degrees(isCollapsed ? 0 : 90))
+                                            .frame(width: 14, height: 14)
+                                        MarkdownOutlineLabel(title: row.task, level: row.level, style: style)
+                                        Spacer(minLength: 8)
+                                        if stats.total > 0 {
+                                            Text("\(stats.done)/\(stats.total)")
+                                                .font(.system(size: 11, weight: .medium, design: .rounded))
+                                                .foregroundStyle(stats.done == stats.total ? appHighlightBlue : .secondary)
+                                                .padding(.horizontal, 7)
+                                                .padding(.vertical, 2)
+                                                .background(.primary.opacity(0.06), in: Capsule())
+                                        }
+                                    }
+                                    .padding(.leading, row.level == 1 ? 8 : 20)
+                                    .padding(.trailing, 10)
+                                    .padding(.vertical, row.level == 1 ? 7 : 5)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .fill(row.level == 1 ? Color.primary.opacity(0.05) : Color.clear)
+                                    )
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .padding(.top, row.level == 1 ? 4 : 0)
                             } else if let uuid = UUID(uuidString: row.sourceID) {
                                 let isDone = row.status == 1
-                                HStack {
+                                let isSelected = selected.contains(uuid)
+                                HStack(spacing: 8) {
                                     Button {
                                         guard !isDone else { return }
                                         if let index = selected.firstIndex(of: uuid) {
@@ -1146,16 +1313,21 @@ private struct TeachingMarkdownLabLessonPicker: View {
                                             selected.append(uuid)
                                         }
                                     } label: {
-                                        Label(
-                                            title: {
-                                                MarkdownOutlineLabel(title: isDone ? "\(row.task) · 已插入" : row.task,
-                                                                     level: row.level, style: style)
-                                            },
-                                            icon: {
-                                                Image(systemName: isDone || selected.contains(uuid) ? "checkmark.circle.fill" : "circle")
+                                        HStack(spacing: 8) {
+                                            Image(systemName: isDone || isSelected ? "checkmark.circle.fill" : "circle")
+                                                .font(.system(size: 15))
+                                                .foregroundStyle(isSelected ? appHighlightBlue : (isDone ? Color.secondary.opacity(0.6) : Color.secondary))
+                                            MarkdownOutlineLabel(title: row.task, level: row.level, style: style)
+                                                .opacity(isDone ? 0.6 : 1.0)
+                                            if isDone {
+                                                Text("已插入")
+                                                    .font(.system(size: 10, weight: .medium))
                                                     .foregroundStyle(.secondary)
+                                                    .padding(.horizontal, 6)
+                                                    .padding(.vertical, 2)
+                                                    .background(.primary.opacity(0.06), in: Capsule())
                                             }
-                                        )
+                                        }
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                         .contentShape(Rectangle())
                                     }
@@ -1197,10 +1369,26 @@ private struct TeachingMarkdownLabLessonPicker: View {
                                         .controlSize(.small)
                                     }
                                 }
-                                .padding(.leading, 14)
-                                .frame(minHeight: 28)
+                                .padding(.leading, 28)
+                                .padding(.trailing, 10)
+                                .padding(.vertical, 6)
+                                .frame(minHeight: 32)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .fill(
+                                            dropTarget == uuid
+                                                ? appHighlightBlue.opacity(0.22)
+                                                : (isSelected ? appHighlightBlue.opacity(0.14) : Color.primary.opacity(0.025))
+                                        )
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .strokeBorder(
+                                            dropTarget == uuid || isSelected ? appHighlightBlue.opacity(0.35) : Color.clear,
+                                            lineWidth: 0.75
+                                        )
+                                )
                                 .contentShape(Rectangle())
-                                .background(dropTarget == uuid ? Color.accentColor.opacity(0.12) : Color.clear)
                                 .draggable(dragScope + ":" + uuid.uuidString)
                                 .dropDestination(for: String.self) { items, _ in
                                     guard items.count == 1, let item = items.first,
@@ -1217,22 +1405,31 @@ private struct TeachingMarkdownLabLessonPicker: View {
                                     }
                                 }
                             }
-                            Divider()
                         }
                     }
+                    .padding(.vertical, 2)
                 }
             }
-            HStack {
+
+            HStack(spacing: 10) {
+                if !selected.isEmpty {
+                    Text("已选 \(selected.count) 题")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(appHighlightBlue)
+                }
                 Spacer()
                 Button("取消", role: .cancel) { dismiss() }
+                    .appGlassButtonStyle(.regular)
                 Button("插入 \(selected.count) 题") { onInsert(selected) }
+                    .appGlassButtonStyle(.prominent)
                     .disabled(selected.isEmpty)
+                    .opacity(selected.isEmpty ? 0.5 : 1.0)
             }
         }
-        .buttonStyle(.borderless)
         .focusEffectDisabled()
-        .padding()
-        .frame(minWidth: 460, minHeight: 380)
+        .padding(18)
+        .background(.ultraThinMaterial)
+        .frame(minWidth: 480, minHeight: 420)
     }
 }
 
@@ -3245,11 +3442,30 @@ struct TeachingMarkdownCourseView: View {
     }
 
     private func resolvePlansAndDefault() throws -> (plans: [URL], active: URL) {
-        let plans = try TeachingMarkdownLabStorage.realLessonPlans()
+        let allPlans = try TeachingMarkdownLabStorage.realLessonPlans()
+        let selectedFolders = TeachingCourseWorkflowService.selectedLessonPlanFolderNames(for: student)
+        let plans: [URL]
+        if selectedFolders.isEmpty {
+            plans = allPlans
+        } else {
+            let allowedSet = Set(selectedFolders + ["上课收集"])
+            let filtered = allPlans.filter { allowedSet.contains(TeachingMarkdownLabStorage.lessonPlanName(for: $0)) }
+            let orderMap = Dictionary(uniqueKeysWithValues: selectedFolders.enumerated().map { ($1, $0) })
+            plans = filtered.sorted { lhs, rhs in
+                let lName = TeachingMarkdownLabStorage.lessonPlanName(for: lhs)
+                let rName = TeachingMarkdownLabStorage.lessonPlanName(for: rhs)
+                let lOrder = orderMap[lName] ?? (lName == "上课收集" ? Int.max : Int.max - 1)
+                let rOrder = orderMap[rName] ?? (rName == "上课收集" ? Int.max : Int.max - 1)
+                if lOrder != rOrder { return lOrder < rOrder }
+                return lhs.lastPathComponent.localizedStandardCompare(rhs.lastPathComponent) == .orderedAscending
+            }
+        }
         availablePlans = plans
         let active: URL
         if let current = currentPlanURL, plans.contains(current) {
             active = current
+        } else if let firstSelected = plans.first(where: { TeachingMarkdownLabStorage.lessonPlanName(for: $0) != "上课收集" }) {
+            active = firstSelected
         } else if let first = plans.first {
             active = first
         } else {

@@ -2927,6 +2927,11 @@ nonisolated enum TeachingCourseWorkflowService {
         )
     }
 
+    static func selectedLessonPlanFolderNames(for student: TeachingStudentItem) -> [String] {
+        guard let effective = try? resolveEffectiveSettings(student: student) else { return [] }
+        return effective.lessonPlanFolderIDs
+    }
+
     private static func selectedLessonPlanFolders(effectiveSettings: TeachingStudentProfileSettings) throws -> [String] {
         if !effectiveSettings.lessonPlanFolderIDs.isEmpty {
             return effectiveSettings.lessonPlanFolderIDs
