@@ -123,33 +123,65 @@ const teachingInline = {
   }]
 }
 
+const imageWidthSuffix = /^(?:\{\s*width\s*=[^}\n]*\})+/i
+
 const protectImageLinks = EditorState.transactionFilter.of(tr => {
   if (!tr.docChanged || tr.isUserEvent("undo") || tr.isUserEvent("redo") || tr.annotation(Transaction.remote)) return tr
   const {doc} = tr.startState
   const changes = []
   let expanded = false
+  let blocked = false
   tr.changes.iterChanges((from, to, _fromB, _toB, inserted) => {
-    if (from < to) {
-      const first = doc.lineAt(from), last = doc.lineAt(to)
-      const text = doc.sliceString(first.from, last.to)
-      if (text.includes("![") || /<img\b/i.test(text)) {
-        const tree = ensureSyntaxTree(tr.startState, last.to, 8) ?? syntaxTree(tr.startState)
-        tree.iterate({from, to, enter(node) {
-          if (node.from >= to || node.to <= from) return
-          if (node.name === "Image" || node.name === "TeachingImage" || node.name === "HTMLBlock") {
-            const end = node.name === "HTMLBlock"
-              ? /^<img\b[^<>]*>/i.exec(doc.sliceString(node.from, Math.min(node.to, node.from + 8192)))?.[0].length
-              : node.to - node.from
-            if (!end || node.from + end <= from) return
-            const start = Math.min(from, node.from), finish = Math.max(to, node.from + end)
-            expanded ||= start !== from || finish !== to
-            from = start
-            to = finish
+    if (blocked) return
+    const first = doc.lineAt(from), last = doc.lineAt(to)
+    const text = doc.sliceString(first.from, last.to)
+    if (text.includes("![") || /<img\b/i.test(text)) {
+      const insertText = inserted.toString()
+      const tree = ensureSyntaxTree(tr.startState, last.to, 8) ?? syntaxTree(tr.startState)
+      tree.iterate({from: first.from, to: last.to, enter(node) {
+        if (blocked) return false
+        if (node.name === "Image" || node.name === "TeachingImage" || node.name === "HTMLBlock") {
+          const baseEnd = node.name === "HTMLBlock"
+            ? /^<img\b[^<>]*>/i.exec(doc.sliceString(node.from, Math.min(node.to, node.from + 8192)))?.[0].length
+            : node.to - node.from
+          if (!baseEnd) return
+          const imageEnd = node.from + baseEnd
+          const lineEnd = doc.lineAt(imageEnd).to
+          const suffix = node.name === "Image" ? imageWidthSuffix.exec(doc.sliceString(imageEnd, lineEnd)) : null
+          const tokenFrom = node.from
+          const tokenTo = imageEnd + (suffix ? suffix[0].length : 0)
+          if (to < tokenFrom || from > tokenTo) return
+          if (from === to && (from === tokenFrom || from === tokenTo)) return
+          if (suffix && from > imageEnd && to < tokenTo) {
+            const suffixText = suffix[0]
+            let offset = imageEnd
+            let insideBrace = false
+            for (const match of suffixText.matchAll(/\{\s*width\s*=[^}\n]*\}/gi)) {
+              const braceFrom = offset + match.index
+              const braceTo = braceFrom + match[0].length
+              if (from > braceFrom && to < braceTo) {
+                insideBrace = true
+                break
+              }
+            }
+            if (insideBrace) {
+              if (/[{}\n]/.test(insertText)) blocked = true
+              return false
+            }
+          }
+          if (from === to) {
+            blocked = true
             return false
           }
-        }})
-      }
+          const start = Math.min(from, tokenFrom), finish = Math.max(to, tokenTo)
+          expanded ||= start !== from || finish !== to
+          from = start
+          to = finish
+          return false
+        }
+      }})
     }
+    if (blocked) return
     const previous = changes.at(-1)
     if (previous && previous.to > from) {
       previous.to = Math.max(previous.to, to)
@@ -158,6 +190,7 @@ const protectImageLinks = EditorState.transactionFilter.of(tr => {
       changes.push({from, to, insert: inserted.toString()})
     }
   })
+  if (blocked) return []
   if (!expanded) return tr
   const changeSet = tr.startState.changes(changes)
   const selection = tr.newSelection.map(tr.changes.invert(doc)).map(changeSet)
@@ -946,7 +979,7 @@ const preview = ViewPlugin.fromClass(class {
             const source = url ? state.sliceDoc(url.from, url.to).replace(/^<|>$/g, "") : attribute && (attribute[1] ?? attribute[2])
             if (source && !/^(?:[a-z][a-z0-9+.-]*:|[\/])/i.test(source) && !raw.includes("\n")) {
               const alt = name === "Image" ? state.sliceDoc(from + 2, node.node.getChildren("LinkMark")[1]?.from ?? to) : "课件图片"
-              const suffix = name === "Image" && /^\{width=(\d+)\}/.exec(state.sliceDoc(to, Math.min(to + 24, state.doc.lineAt(to).to)))
+              const suffix = name === "Image" && /^\{\s*width\s*=\s*(\d+)\s*\}/i.exec(state.sliceDoc(to, Math.min(to + 32, state.doc.lineAt(to).to)))
               const width = Math.min(2000, Number(suffix?.[1] ?? (attribute && /\bwidth\s*=\s*["']?(\d+)/i.exec(raw)?.[1])) || 0)
               result.push(Decoration.replace({widget: new ImageWidget(source, alt, width)}).range(from, to))
               if (suffix) result.push(hidden.range(to, to + suffix[0].length))
