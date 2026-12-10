@@ -413,6 +413,42 @@ const mosaicSource = Facet.define({combine: values => values[0]})
 
 const lectureSectionsCache = new WeakMap()
 
+class LectureRegionWidget extends WidgetType {
+  constructor(layers) {
+    super()
+    this.layers = layers
+    this.key = JSON.stringify(layers)
+  }
+  eq(other) { return this.key === other.key }
+  toDOM() {
+    const overlay = document.createElement("span")
+    overlay.className = "md-lecture-regions"
+    overlay.setAttribute("aria-hidden", "true")
+    for (const {level, tint, start, end, left, right} of this.layers) {
+      const layer = document.createElement("span")
+      layer.className = "md-lecture-region-layer" + (tint ? " md-lecture-region-tint" : "") +
+        (start ? " md-lecture-region-start" : "") + (end ? " md-lecture-region-end" : "")
+      layer.style.cssText = "inset-inline:" + left + " " + right +
+        ";--region-accent:var(--lecture-accent-" + level + ",#738AA2)" +
+        ";--region-gap:var(--lecture-spacing-" + level + ",0px)" +
+        ";--region-radius:var(--lecture-tint-radius-" + level + ",0px)" +
+        ";--region-border:var(--lecture-tint-border-width-" + level + ",0px)" +
+        ";--region-border-color:var(--lecture-tint-border-color-" + level + ",transparent)"
+      overlay.append(layer)
+    }
+    return overlay
+  }
+}
+
+function lectureRegionEnd(sections, index, endLevel) {
+  const section = sections[index]
+  if (!endLevel) return section.to
+  for (let i = index + 1; i < sections.length && sections[i].from < section.to; i++) {
+    if (sections[i].level > endLevel) return sections[i].from
+  }
+  return section.to
+}
+
 function lectureSections(tree) {
   let sections = lectureSectionsCache.get(tree)
   if (sections) return sections
@@ -685,8 +721,6 @@ const preview = ViewPlugin.fromClass(class {
             const itemLine = item ? state.doc.lineAt(item.from) : line
             const marker = /^([ \t]*)(?:[-+*]|\d{1,9}[.)])[ \t]+/.exec(itemLine.text)
             if (classroomHierarchy && alignContent && marker) {
-              let indent = 0
-              for (const char of marker[1]) indent += char === "\t" ? 4 - indent % 4 : 1
               const list = item?.parent
               const head = item?.getChild("ListMark")
               const template = levelPrefixes[level - 1]
@@ -694,7 +728,7 @@ const preview = ViewPlugin.fromClass(class {
                 ? listPrefixOrdinal(state, list, item) : 1
               const label = template ? levelPrefixLabel(template, ordinal) : head ? listMarker(state, head) : "•"
               const width = label && !item?.getChild("Task") ? Math.max(3, label.length + 1) * .65 : 0
-              return [level, indent + "ch + " + width + "em"]
+              return [level, width + "em"]
             }
             return [level]
           }
@@ -844,7 +878,9 @@ const preview = ViewPlugin.fromClass(class {
             const standaloneMarker = /^[ \t]*$/.test(prefix)
             if (standaloneMarker) {
               let indent = 0
-              for (const char of prefix) indent += char === "\t" ? 4 - indent % 4 : 1
+              if (!classroomHierarchy) {
+                for (const char of prefix) indent += char === "\t" ? 4 - indent % 4 : 1
+              }
               const width = label ? Math.max(3, ordered || template ? label.length + 1 : 3) * 0.65 : 0
               const attributes = {
                 style: "--list-hang:calc(" + indent + "ch + " + width + "em);--list-marker-width:" + width + "em;--list-indent:" + indent + "ch"
@@ -1036,7 +1072,18 @@ const preview = ViewPlugin.fromClass(class {
       const sections = lectureSections(syntaxTree(state))
         .map(section => listDepthOffset && section.level >= 7 && section.level <= 11
           ? {...section, level: bodyLevel(section.level - 6)} : section)
-        .filter(section => lectureDecorationLevels.has(section.level))
+      const layoutSections = []
+      const enclosing = []
+      for (const [index, section] of sections.entries()) {
+        const layout = lectureDecorationLevels.get(section.level)
+        if (!layout) continue
+        while (enclosing.length && enclosing.at(-1).to <= section.from) enclosing.pop()
+        const to = Math.min(lectureRegionEnd(sections, index, layout.endLevel), enclosing.at(-1)?.to ?? Infinity)
+        const bounded = {...section, to}
+        layoutSections.push(bounded)
+        if (layout.region && to > section.from) enclosing.push(bounded)
+      }
+      const paintedRows = new Set()
       for (const visible of view.visibleRanges) {
         let index = 0
         let regions = []
@@ -1045,8 +1092,8 @@ const preview = ViewPlugin.fromClass(class {
           const line = state.doc.line(row)
           regions = regions.filter(region => region.to > line.from)
           let rule
-          while (index < sections.length && sections[index].from <= line.to) {
-            const section = sections[index++]
+          while (index < layoutSections.length && layoutSections[index].from <= line.to) {
+            const section = layoutSections[index++]
             const layout = lectureDecorationLevels.get(section.level)
             if (section.from >= line.from && layout.rule) rule = section
             if (section.to > line.from && layout.region) regions.push(section)
@@ -1061,19 +1108,25 @@ const preview = ViewPlugin.fromClass(class {
           }
           const region = regions.at(-1)
           if (region) {
-            const level = region.level
-            const tint = lectureDecorationLevels.get(level).region === "tint"
-            const start = region.from >= line.from
-            lineClass(line.from, "md-lecture-question", "--lecture-row-inset:var(--lecture-inset-" + level +
-              ",0px);--lecture-row-spacing:var(--lecture-spacing-" + level + ",0px);--lecture-row-accent:var(--lecture-accent-" +
-              level + ",#738AA2)")
-            if (start) lineClass(line.from, "md-lecture-question-start")
-            if (tint) {
-              lineClass(line.from, "md-lecture-question-tint",
-                "--lecture-row-tint-radius:var(--lecture-tint-radius-" + level + ",0px)" +
-                ";--lecture-row-tint-border-width:var(--lecture-tint-border-width-" + level + ",0px)" +
-                ";--lecture-row-tint-border-color:var(--lecture-tint-border-color-" + level + ",transparent)")
-              if (region.to <= line.to + 1) lineClass(line.from, "md-lecture-question-end")
+            let inner = "0px", right = "0px"
+            const gaps = []
+            const layers = regions.map(({from, to, level}) => {
+              const start = from >= line.from
+              const left = "max(" + inner + ",var(--layout-" + level + "-indent,0px))"
+              const layer = {level, start, end: to <= line.to + 1, left, right,
+                tint: lectureDecorationLevels.get(level).region === "tint"}
+              const inset = "var(--lecture-inset-" + level + ",0px)"
+              inner = "calc(" + left + " + " + inset + ")"
+              right = "calc(" + right + " + " + inset + ")"
+              if (start) gaps.push("var(--lecture-spacing-" + level + ",0px)")
+              return layer
+            })
+            lineClass(line.from, "md-lecture-question", "--lecture-row-inset:max(0px,calc(" + inner +
+              " - var(--md-indent,0px)));--lecture-row-spacing:" + (gaps.length ? "max(" + gaps.join(",") + ")" : "0px"))
+            if (gaps.length) lineClass(line.from, "md-lecture-question-start")
+            if (!paintedRows.has(line.from)) {
+              paintedRows.add(line.from)
+              result.push(Decoration.widget({widget: new LectureRegionWidget(layers), side: -25}).range(line.from))
             }
           }
         }
@@ -1627,7 +1680,8 @@ window.immersive = {
     for (let level = 1; level <= 12; level++) {
       const rule = Boolean(properties["--lecture-rule-" + level])
       const region = properties["--lecture-region-" + level]
-      if (rule || region) nextLevels.set(level, {rule, region})
+      const endLevel = Number(properties["--lecture-region-end-" + level])
+      if (rule || region) nextLevels.set(level, {rule, region, endLevel})
     }
     lectureDecorationLevels = nextLevels
     document.documentElement.classList.toggle("md-lecture-bounded", Boolean(properties["--lecture-width"]))

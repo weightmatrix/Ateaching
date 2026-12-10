@@ -453,6 +453,7 @@ struct MarkdownLectureLayout: Codable, Hashable {
         var tintBorderColor: MarkdownColorRecord?
         var tintBorderWidth: Double?
         var tintRadius: Double?
+        var regionEndLevel: Int?
         var region = QuestionStyle.off
         var inset: Double = 12
         var spacing: Double = 10
@@ -810,6 +811,9 @@ extension MarkdownDocumentStyle {
             }
             if level.region != .off {
                 properties["--lecture-region-\(index)"] = level.region.rawValue
+                if let end = level.regionEndLevel {
+                    properties["--lecture-region-end-\(index)"] = "\(min(12, max(index, end)))"
+                }
                 properties["--lecture-inset-\(index)"] = "\(min(64, max(0, level.inset)))px"
                 properties["--lecture-spacing-\(index)"] = "\(min(80, max(0, level.spacing)))px"
             }
@@ -830,21 +834,13 @@ extension MarkdownDocumentStyle {
                     ? "currentColor" : color(level.numberColor, fallback: "#566C82")
             }
         }
-        var indent = 0.0
         for (index, layout) in immersiveLayouts.enumerated() {
             let roleType = MarkdownStyleRole.layoutRoles.indices.contains(index) ? MarkdownStyleRole.layoutRoles[index] : nil
-            let roleIndent: Double
-            if roleType == .plainBody {
-                roleIndent = layout.indentStep
-            } else {
-                indent += layout.indentStep
-                roleIndent = indent
-            }
             let key = "--layout-\(index + 1)-"
             properties[key + "before"] = "\(layout.before)px"
             properties[key + "after"] = "\(layout.after)px"
             properties[key + "height"] = "\(layout.lineHeight)"
-            properties[key + "indent"] = "\(roleIndent)px"
+            properties[key + "indent"] = "\(layout.indentStep)px"
             guard let roleType else { continue }
             let role = renderedRole(roleType)
             properties[key + "band"] = role.backgroundBand == true ? "\"\"" : "none"
@@ -985,6 +981,7 @@ struct MarkdownDocumentStyleRecord: Codable, Hashable {
     var progressiveIndentStep: Double?
     var immersiveShowsLineNumbers: Bool?
     var immersiveLayouts: [MarkdownLevelLayout]?
+    var usesAbsoluteIndents: Bool?
     var listMarkerColor: MarkdownColorRecord?
     var showsLevelPrefixes: Bool?
     var levelPrefixes: NodeMarkdownLevelIconConfig?
@@ -1009,6 +1006,7 @@ struct MarkdownDocumentStyleRecord: Codable, Hashable {
         progressiveIndentStep = style.progressiveIndentStep
         immersiveShowsLineNumbers = style.immersiveShowsLineNumbers
         immersiveLayouts = style.immersiveLayouts
+        usesAbsoluteIndents = true
         listMarkerColor = MarkdownColorRecord(color: style.listMarkerColor, semanticColor: nil)
         showsLevelPrefixes = style.showsLevelPrefixes
         levelNumbering = style.levelNumbering
@@ -1034,16 +1032,21 @@ struct MarkdownDocumentStyleRecord: Codable, Hashable {
         value.progressiveIndentStep = min(50, max(5, progressiveIndentStep ?? 24))
         value.immersiveShowsLineNumbers = immersiveShowsLineNumbers ?? true
         if let immersiveLayouts {
+            var cumulativeIndent = 0.0
             for (index, layout) in immersiveLayouts.prefix(value.immersiveLayouts.count).enumerated() {
                 let rawHeight = layout.lineHeight
                 let migratedHeight = rawHeight > 6 ? ((rawHeight / 15.0) * 100).rounded() / 100 : rawHeight
+                let storedIndent = min(usesAbsoluteIndents == true ? 600 : 50, max(0, layout.indentStep))
+                cumulativeIndent += storedIndent
+                let indent = usesAbsoluteIndents == true || MarkdownStyleRole.layoutRoles[index] == .plainBody
+                    ? storedIndent : cumulativeIndent
                 value.immersiveLayouts[index] = MarkdownLevelLayout(
                     before: min(60, max(0, layout.before)), after: min(60, max(0, layout.after)),
-                    lineHeight: min(3, max(0.5, migratedHeight)), indentStep: min(50, max(0, layout.indentStep))
+                    lineHeight: min(3, max(0.5, migratedHeight)), indentStep: indent
                 )
             }
         } else if value.progressivelyIndentHeadings {
-            for index in 1...6 { value.immersiveLayouts[index].indentStep = value.progressiveIndentStep }
+            for index in 1..<12 { value.immersiveLayouts[index].indentStep = Double(min(index, 6)) * value.progressiveIndentStep }
         }
         if let listMarkerColor { value.listMarkerColor = listMarkerColor.styleColor.0 }
         value.showsLevelPrefixes = showsLevelPrefixes ?? false
@@ -3961,6 +3964,15 @@ struct MarkdownStyleSettingsView: View {
                 }
             }
             if appearance.region != .off {
+                Picker("结束层级", selection: Binding(
+                    get: { level.wrappedValue.regionEndLevel ?? 0 },
+                    set: { level.wrappedValue.regionEndLevel = $0 == 0 ? nil : $0 }
+                )) {
+                    Text("到当前区域末尾").tag(0)
+                    ForEach(number...12, id: \.self) { last in
+                        Text(MarkdownStyleRole.layoutRoles[last - 1].rawValue).tag(last)
+                    }
+                }
                 HStack(spacing: 10) {
                     lectureNumber("区域留白", level.inset, range: 0...64)
                     lectureNumber("区域间距", level.spacing, range: 0...80)
@@ -4327,8 +4339,8 @@ private struct MarkdownStyleRowView: View {
                     MarkdownStyleNumberField(title: "行距", unit: "×", value: $layout.lineHeight, range: 0.5...3,
                                              presets: [0.5, 0.75, 1, 1.15, 1.25, 1.5, 1.62, 1.75, 2, 2.5, 3])
                         .frame(minWidth: 86)
-                    MarkdownStyleNumberField(title: "缩进增加量", unit: "pt", value: $layout.indentStep, range: 0...50,
-                                             presets: pointPresets.filter { $0 <= 50 })
+                    MarkdownStyleNumberField(title: "本层缩进", unit: "pt", value: $layout.indentStep, range: 0...600,
+                                             presets: pointPresets)
                         .frame(minWidth: 86)
                 }
                 .frame(minWidth: 465)
