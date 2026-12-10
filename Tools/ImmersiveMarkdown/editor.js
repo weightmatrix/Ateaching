@@ -1194,6 +1194,25 @@ const preview = ViewPlugin.fromClass(class {
     }
     this.tableCells = Decoration.set(tableCells, true)
     this.hierarchyAtoms = Decoration.set(hierarchyAtoms, true)
+    const prevCount = this._lastDecoCount ?? 0
+    this._lastDecoCount = result.length
+    const sel = state.selection.main
+    const docLen = state.doc.length
+    if (prevCount > 5 && result.length === 0 && docLen > 20) {
+      send({
+        kind: "sourceDiag", epoch, reason: "decorationsDropped",
+        docLen, prevCount, curCount: 0,
+        sel: [sel.from, sel.to],
+        detail: "装饰数从 " + prevCount + " 骤降为 0"
+      })
+    } else if (docLen > 40 && (sel.to - sel.from) >= docLen * 0.8) {
+      send({
+        kind: "sourceDiag", epoch, reason: "selectionCoverAll",
+        docLen, prevCount, curCount: result.length,
+        sel: [sel.from, sel.to],
+        detail: "选区覆盖超过 80% 文档"
+      })
+    }
     return Decoration.set(result, true)
   }
 }, {
@@ -1524,10 +1543,19 @@ window.immersive = {
     window.immersive.insertFromHost(text, sourceEpoch, true, image)
   },
   open(text, nextEpoch, line, bundledDiagramURL, nativeMenu = false, requiresH3ForImages = false, lessonMode = false, protectedRows = []) {
+    const wasOpen = Boolean(editor)
     classroomHierarchy = lessonMode
     document.documentElement.classList.toggle("md-lecture-editor", lessonMode)
     diagramURL = bundledDiagramURL
     epoch = nextEpoch
+    if (wasOpen) {
+      send({
+        kind: "sourceDiag", epoch: nextEpoch, reason: "jsReopen",
+        docLen: text.length, prevCount: -1, curCount: -1,
+        sel: [0, 0],
+        detail: "open() 重建 EditorView (line=" + line + ", lessonMode=" + lessonMode + ")"
+      })
+    }
     lastScrollLine = undefined
     menuSelection = undefined
     removeScrollThumb?.()
@@ -1775,4 +1803,18 @@ window.immersive = {
     }
   }
 }
+window.addEventListener("error", event => {
+  send({
+    kind: "sourceDiag", epoch, reason: "jsError",
+    docLen: editor?.state.doc.length ?? 0, prevCount: -1, curCount: -1, sel: [0, 0],
+    detail: String(event.message || event.error || "unknown") + " @" + (event.lineno ?? 0) + ":" + (event.colno ?? 0)
+  })
+})
+window.addEventListener("unhandledrejection", event => {
+  send({
+    kind: "sourceDiag", epoch, reason: "jsRejection",
+    docLen: editor?.state.doc.length ?? 0, prevCount: -1, curCount: -1, sel: [0, 0],
+    detail: String(event.reason || "unknown")
+  })
+})
 send({kind: "ready"})

@@ -452,6 +452,18 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                     insertAtTarget(text, image: false, target: target)
                 }
             }
+            if kind == "sourceDiag", let reason = data["reason"] as? String {
+                let docLen = data["docLen"] as? Int ?? editableSource.length
+                let prevCount = data["prevCount"] as? Int ?? -1
+                let curCount = data["curCount"] as? Int ?? -1
+                let sel = (data["sel"] as? [Int] ?? []).map(String.init).joined(separator: ",")
+                let detail = data["detail"] as? String ?? ""
+                recordSourceDiagnostic(
+                    reason: reason,
+                    detail: "epoch=\(epoch) docLen=\(docLen) deco=\(prevCount)->\(curCount) sel=[\(sel)] \(detail)"
+                )
+                return
+            }
             if kind == "clickTrace",
                let id = data["id"] as? Int,
                let before = data["before"] as? [Int], before.count == 5,
@@ -742,13 +754,44 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            recordSourceDiagnostic(reason: "webkitTerminate", detail: "epoch=\(epoch) openedSource=\(openedSource)")
             fail(openedSource ? "WebKit 已打开后进程退出" : "WebKit 尚未打开时进程退出")
         }
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            recordSourceDiagnostic(reason: "provisionalNavFail", detail: error.localizedDescription)
             fail("WebKit 导航未启动", error: error)
         }
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            recordSourceDiagnostic(reason: "navFail", detail: error.localizedDescription)
             fail("WebKit 导航失败", error: error)
+        }
+
+        private static var sourceDiagnosticEntries: [String] = []
+
+        private func recordSourceDiagnostic(reason: String, detail: String) {
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            let ts = formatter.string(from: Date())
+            let line = "[\(ts)] reason=\(reason) \(detail)"
+            TeachingDebugLogStore.append("[诊断·源码] \(line)", category: "诊断·源码", force: true)
+            Self.sourceDiagnosticEntries.append(line)
+            if Self.sourceDiagnosticEntries.count > 40 {
+                Self.sourceDiagnosticEntries.removeFirst(Self.sourceDiagnosticEntries.count - 40)
+            }
+            let report = """
+            # 诊断·源码
+
+            - 最近记录条数: \(Self.sourceDiagnosticEntries.count)
+            - 当前文档长度: \(editableSource.length)
+            - ready: \(ready ? "是" : "否") / didOpen: \(didOpen ? "是" : "否") / epoch: \(epoch)
+
+            ```text
+            \(Self.sourceDiagnosticEntries.joined(separator: "\n"))
+            ```
+            """
+            Task.detached(priority: .utility) {
+                MarkdownLocalImageLoader.writeSourceDiagnosticReport(report)
+            }
         }
     }
 }
@@ -932,6 +975,10 @@ final class MarkdownLocalImageLoader: NSObject, WKURLSchemeHandler {
             return nil
         }
         return (data, mime)
+    }
+
+    nonisolated static func writeSourceDiagnosticReport(_ report: String) {
+        writeFailureReport(report)
     }
 
     private nonisolated static func writeFailureReport(_ report: String) {
