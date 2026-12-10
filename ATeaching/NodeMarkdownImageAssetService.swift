@@ -284,6 +284,83 @@ nonisolated enum NodeMarkdownImageResourceManager {
         try? FileManager.default.removeItem(at: undoImageStashRootURL(notebookFileURL: documentURL))
     }
 
+    struct ManagedImageUsageItem: Identifiable, Hashable, Sendable {
+        let id: String
+        let fileURL: URL
+        let relativePath: String
+        let fileName: String
+        let fileSize: Int64
+        let referencedBy: [String]
+
+        var isReferenced: Bool { !referencedBy.isEmpty }
+    }
+
+    nonisolated static func scanManagedImageUsageInWorkspace() throws -> [ManagedImageUsageItem] {
+        let workspaceRoot = try ArchiveStorage.ensureWorkspace().standardizedFileURL
+        let rootPrefix = workspaceRoot.path.hasSuffix("/") ? workspaceRoot.path : workspaceRoot.path + "/"
+        let fileManager = FileManager.default
+        guard let enumerator = fileManager.enumerator(
+            at: workspaceRoot,
+            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+            options: [.skipsHiddenFiles, .skipsPackageDescendants]
+        ) else {
+            return []
+        }
+
+        var documentURLs: [URL] = []
+        var managedImageURLs: [(url: URL, size: Int64)] = []
+        for case let url as URL in enumerator {
+            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  values.isRegularFile == true else { continue }
+            let ext = url.pathExtension.lowercased()
+            if ["csv", "nodemarkdown", "md", "markdown"].contains(ext) {
+                documentURLs.append(url.standardizedFileURL)
+            }
+            if managedImageExtensions.contains(ext),
+               isManagedWorkspaceImageURL(url, workspaceRoot: workspaceRoot) {
+                managedImageURLs.append((url.standardizedFileURL, Int64(values.fileSize ?? 0)))
+            }
+        }
+
+        var refsByImagePath: [String: Set<String>] = [:]
+        for docURL in documentURLs {
+            let ext = docURL.pathExtension.lowercased()
+            let docRel = docURL.path.hasPrefix(rootPrefix)
+                ? String(docURL.path.dropFirst(rootPrefix.count))
+                : docURL.lastPathComponent
+            let paths: Set<String>
+            if ext == "csv" || ext == "nodemarkdown" {
+                guard let payload = try? NodeMarkdownFileManager.read(fileURL: docURL) else { continue }
+                paths = referencedImageFilePaths(in: payload.0, notebookFileURL: docURL)
+            } else {
+                guard let raw = try? String(contentsOf: docURL, encoding: .utf8) else { continue }
+                paths = imagePaths(in: raw, notebookFileURL: docURL)
+            }
+            for imagePath in paths {
+                refsByImagePath[imagePath, default: []].insert(docRel)
+            }
+        }
+
+        return managedImageURLs.map { item in
+            let rel = item.url.path.hasPrefix(rootPrefix)
+                ? String(item.url.path.dropFirst(rootPrefix.count))
+                : item.url.lastPathComponent
+            let refs = Array(refsByImagePath[item.url.path] ?? []).sorted()
+            return ManagedImageUsageItem(
+                id: item.url.path,
+                fileURL: item.url,
+                relativePath: rel,
+                fileName: item.url.lastPathComponent,
+                fileSize: item.size,
+                referencedBy: refs
+            )
+        }
+        .sorted { lhs, rhs in
+            if lhs.isReferenced != rhs.isReferenced { return !lhs.isReferenced }
+            return lhs.relativePath.localizedStandardCompare(rhs.relativePath) == .orderedAscending
+        }
+    }
+
     /// Removes only managed images whose physical paths are not referenced by any
     /// NodeMarkdown or Markdown document in the workspace.
     nonisolated static func removeUnreferencedManagedImagesInWorkspace() throws -> NodeMarkdownImageCleanupResult {

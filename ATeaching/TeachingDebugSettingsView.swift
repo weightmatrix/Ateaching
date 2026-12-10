@@ -113,6 +113,15 @@ struct TeachingDebugSettingsView: View {
             }
 
             AppSettingsCard(title: "数据迁移与清洗", systemImage: "arrow.triangle.2.circlepath") {
+                AppSettingsDivider()
+                AppSettingsNavigationRow(
+                    title: "图片管理",
+                    subtitle: "查看工作区所有图片的使用情况并安全清理未使用图片",
+                    systemImage: "photo.stack"
+                ) {
+                    TeachingImageManagementView()
+                }
+                AppSettingsDivider()
                 AppSettingsNavigationRow(
                     title: "洗教案",
                     subtitle: "将旧 NodeMarkdown 教案移至 node教案 并转换为 MD 教案",
@@ -530,6 +539,178 @@ private struct TeachingLessonWashActionView: View {
                 DispatchQueue.main.async {
                     statusMessage = "合并教案失败：\(error.localizedDescription)"
                     isRunning = false
+                }
+            }
+        }
+    }
+}
+
+private struct TeachingImageManagementView: View {
+    enum FilterMode: String, CaseIterable, Identifiable {
+        case all = "全部"
+        case unused = "未使用"
+        case used = "已使用"
+        var id: String { rawValue }
+    }
+
+    @State private var items: [NodeMarkdownImageResourceManager.ManagedImageUsageItem] = []
+    @State private var isLoading = false
+    @State private var isCleaning = false
+    @State private var filter: FilterMode = .all
+    @State private var searchText = ""
+    @State private var statusMessage: String?
+    @State private var showCleanConfirm = false
+
+    private var filteredItems: [NodeMarkdownImageResourceManager.ManagedImageUsageItem] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return items.filter { item in
+            switch filter {
+            case .all: break
+            case .unused: if item.isReferenced { return false }
+            case .used: if !item.isReferenced { return false }
+            }
+            if q.isEmpty { return true }
+            return item.fileName.localizedCaseInsensitiveContains(q)
+                || item.relativePath.localizedCaseInsensitiveContains(q)
+                || item.referencedBy.contains(where: { $0.localizedCaseInsensitiveContains(q) })
+        }
+    }
+
+    private var unusedCount: Int { items.filter { !$0.isReferenced }.count }
+    private var usedCount: Int { items.filter(\.isReferenced).count }
+
+    var body: some View {
+        AppSettingsPage(title: "图片管理", subtitle: "扫描工作区所有受管图片的引用情况，仅允许清理零引用图片") {
+            AppSettingsCard(title: "总览与操作", systemImage: "photo.stack") {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("总计 \(items.count) 张 · 已使用 \(usedCount) · 未使用 \(unusedCount)")
+                            .font(.subheadline.weight(.medium))
+                        if let statusMessage {
+                            Text(statusMessage)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    Button {
+                        reload()
+                    } label: {
+                        Label("刷新", systemImage: "arrow.clockwise")
+                    }
+                    .appGlassButtonStyle(.regular)
+                    .disabled(isLoading || isCleaning)
+
+                    Button {
+                        showCleanConfirm = true
+                    } label: {
+                        Label("清理未使用(\(unusedCount))", systemImage: "trash")
+                    }
+                    .appGlassButtonStyle(.danger)
+                    .disabled(isLoading || isCleaning || unusedCount == 0)
+                }
+
+                HStack(spacing: 10) {
+                    Picker("筛选", selection: $filter) {
+                        ForEach(FilterMode.allCases) { mode in
+                            Text(mode.rawValue).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 220)
+
+                    TextField("搜索图片名或引用文档…", text: $searchText)
+                        .textFieldStyle(.roundedBorder)
+                }
+            }
+
+            AppSettingsCard(title: "图片列表（\(filteredItems.count)）", systemImage: "list.bullet.rectangle") {
+                if isLoading {
+                    ProgressView("正在扫描工作区图片引用…")
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.vertical, 16)
+                } else if filteredItems.isEmpty {
+                    Text("没有符合条件的图片。")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.vertical, 12)
+                } else {
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        ForEach(filteredItems) { item in
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text(item.fileName)
+                                        .font(.subheadline.weight(.medium))
+                                        .lineLimit(1)
+                                    Spacer()
+                                    Text(item.isReferenced ? "使用中（\(item.referencedBy.count)）" : "未使用")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(item.isReferenced ? appHighlightBlue : .orange)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 2)
+                                        .background((item.isReferenced ? appHighlightBlue : Color.orange).opacity(0.14), in: Capsule())
+                                }
+                                Text(item.relativePath)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                if !item.referencedBy.isEmpty {
+                                    Text("引用：" + item.referencedBy.joined(separator: "、"))
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(2)
+                                }
+                            }
+                            .padding(10)
+                            .background(.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                    }
+                }
+            }
+        }
+        .task { reload() }
+        .alert("确认清理未使用图片？", isPresented: $showCleanConfirm) {
+            Button("取消", role: .cancel) {}
+            Button("确认清理", role: .destructive) { cleanUnused() }
+        } message: {
+            Text("系统会在删除前再次全量校验所有教案与笔记引用，仅删除确认没有任何地方使用的图片。")
+        }
+    }
+
+    private func reload() {
+        isLoading = true
+        Task.detached(priority: .userInitiated) {
+            do {
+                let scanned = try NodeMarkdownImageResourceManager.scanManagedImageUsageInWorkspace()
+                await MainActor.run {
+                    items = scanned
+                    isLoading = false
+                }
+            } catch {
+                await MainActor.run {
+                    statusMessage = "扫描失败：\(error.localizedDescription)"
+                    isLoading = false
+                }
+            }
+        }
+    }
+
+    private func cleanUnused() {
+        isCleaning = true
+        Task.detached(priority: .userInitiated) {
+            do {
+                let result = try NodeMarkdownImageResourceManager.removeUnreferencedManagedImagesInWorkspace()
+                let scanned = try NodeMarkdownImageResourceManager.scanManagedImageUsageInWorkspace()
+                await MainActor.run {
+                    items = scanned
+                    statusMessage = "已安全清理 \(result.deletedImageCount) 张未使用图片（保留 \(result.referencedImageCount) 张在用图片）。"
+                    isCleaning = false
+                }
+            } catch {
+                await MainActor.run {
+                    statusMessage = "清理失败：\(error.localizedDescription)"
+                    isCleaning = false
                 }
             }
         }
