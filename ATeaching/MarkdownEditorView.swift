@@ -3706,14 +3706,17 @@ private struct MarkdownToolbarGroupModifier: ViewModifier {
     func body(content: Content) -> some View {
         if enabled {
             let activeColor = pulseColor ?? tint
-            let fillOpacity = pulseColor != nil ? (pulsePhase ? 0.34 : 0.16) : 0.06
+            let fillOpacity = pulseColor != nil ? (pulsePhase ? 0.42 : 0.24) : 0.06
             let strokeOpacity = pulseColor != nil ? (pulsePhase ? 0.78 : 0.42) : 0.24
             content
                 .frame(height: compact ? MarkdownCompactToolbarFace.height : nil)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 3)
-                .floatingLightGlass(in: Capsule())
-                .background(activeColor.opacity(fillOpacity), in: Capsule())
+                .background {
+                    Capsule()
+                        .fill(activeColor.opacity(fillOpacity))
+                        .floatingLightGlass(in: Capsule())
+                }
                 .overlay {
                     Capsule().strokeBorder(activeColor.opacity(strokeOpacity), lineWidth: pulseColor != nil ? 1.4 : 1)
                         .allowsHitTesting(false)
