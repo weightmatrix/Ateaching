@@ -987,8 +987,18 @@ nonisolated struct TeachingMarkdownLabDocument {
         guard let components = URLComponents(string: value), components.scheme == nil, components.host == nil,
               !components.path.isEmpty, !components.path.hasPrefix("/") else { return nil }
 
-        let resolved = URL(fileURLWithPath: components.path, relativeTo: origin)
-        let destinationParts = resolved.standardizedFileURL.pathComponents
+        let fm = FileManager.default
+        let resolved = URL(fileURLWithPath: components.path, relativeTo: origin).standardizedFileURL
+        if !fm.fileExists(atPath: resolved.path) {
+            let inTarget = URL(fileURLWithPath: components.path, relativeTo: target).standardizedFileURL
+            if fm.fileExists(atPath: inTarget.path) {
+                return nil
+            }
+            if components.path.split(separator: "/").dropLast().contains(where: { $0.caseInsensitiveCompare("Pic") == .orderedSame }) {
+                return nil
+            }
+        }
+        let destinationParts = resolved.pathComponents
         let targetParts = target.standardizedFileURL.pathComponents
         let commonLength = zip(destinationParts, targetParts).prefix { $0 == $1 }.count
         let path = Array(repeating: "..", count: targetParts.count - commonLength)
