@@ -3356,7 +3356,7 @@ struct MarkdownEditorView: View {
                 self.lessonDocument = updated
                 markdownDiskDigest = TeachingCloudFileAccess.digest(data)
                 if !deletesLessonPackageOnHeadingRemoval {
-                    try? TeachingMarkdownLabStorage.syncLessonPlanChecklistTemplate(document: updated, planURL: fileURL)
+                    _ = try? TeachingMarkdownLabStorage.syncLessonPlanChecklistTemplate(document: updated, planURL: fileURL)
                 }
                 return
             }

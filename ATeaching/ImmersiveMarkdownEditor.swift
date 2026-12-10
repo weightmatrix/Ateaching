@@ -828,7 +828,7 @@ final class MarkdownLocalImageLoader: NSObject, WKURLSchemeHandler {
         requests.removeValue(forKey: ObjectIdentifier(urlSchemeTask as AnyObject))?.cancel()
     }
 
-    nonisolated static let lessonPictureCache: NSCache<NSString, NSURL> = {
+    nonisolated(unsafe) static let lessonPictureCache: NSCache<NSString, NSURL> = {
         let cache = NSCache<NSString, NSURL>()
         cache.countLimit = 256
         return cache
