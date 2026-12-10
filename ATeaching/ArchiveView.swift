@@ -122,6 +122,8 @@ struct ArchiveView: View {
     @State private var archiveRootURL: URL?
     @State private var currentDirectoryURL: URL?
     @State private var entries: [ArchiveEntry] = []
+    @State private var dragScope = UUID().uuidString
+    @State private var dropTargetEntryID: ArchiveEntry.ID?
     @State private var statusMessage = ""
     @State private var isLoading = false
     @State private var isBackgroundRefreshing = false
@@ -360,6 +362,17 @@ struct ArchiveView: View {
                     .frame(minHeight: 44)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 4)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(dropTargetEntryID == entry.id ? appHighlightBlue.opacity(0.18) : Color.clear)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(
+                                dropTargetEntryID == entry.id ? appHighlightBlue.opacity(0.55) : Color.clear,
+                                lineWidth: 1.25
+                            )
+                    )
                     .contentShape(Rectangle())
                     .onTapGesture {
                         if isMultiSelecting {
@@ -368,9 +381,47 @@ struct ArchiveView: View {
                             openEntry(entry)
                         }
                     }
+                    .draggable("\(dragScope)|\(entry.url.standardizedFileURL.path)") {
+                        HStack(spacing: 8) {
+                            ArchiveEntryLabel(entry: entry)
+                            if isMultiSelecting, selectedEntryIDs.contains(entry.id), selectedEntryIDs.count > 1 {
+                                Text("\(selectedEntryIDs.count)")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(appHighlightBlue, in: Capsule())
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(appHighlightBlue.opacity(0.35), lineWidth: 1)
+                        )
+                    }
+                    .dropDestination(for: String.self) { items, _ in
+                        guard entry.isDirectory else { return false }
+                        return handleDrop(items: items, into: entry)
+                    } isTargeted: { active in
+                        guard entry.isDirectory else { return }
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            if active {
+                                dropTargetEntryID = entry.id
+                            } else if dropTargetEntryID == entry.id {
+                                dropTargetEntryID = nil
+                            }
+                        }
+                    }
                     .listRowBackground(isFloatingLight ? Color.clear : nil)
                     .listRowSeparator(isFloatingLight ? .hidden : .automatic)
                     .contextMenu {
+                        Button("选择") {
+                            isMultiSelecting = true
+                            selectedEntryIDs.insert(entry.id)
+                        }
+                        Divider()
                         Button("改名") {
                             renameTarget = entry
                         }
@@ -653,14 +704,15 @@ struct ArchiveView: View {
 
     private var headerBar: some View {
         HStack(spacing: 10) {
-            Button {
-                goUpOneLevel()
-            } label: {
-                Image(systemName: "chevron.left")
+            if canGoUp {
+                Button {
+                    goUpOneLevel()
+                } label: {
+                    Image(systemName: "chevron.left")
+                }
+                .appGlassButtonStyle()
+                .help("返回上级")
             }
-            .appGlassButtonStyle()
-            .disabled(!canGoUp)
-            .help("返回上级")
 
             Text(breadcrumbTitle)
                 .font(.title3)
@@ -1054,10 +1106,56 @@ struct ArchiveView: View {
     }
 
     private func applyEntriesIfVisibleListChanged(_ loadedEntries: [ArchiveEntry]) {
-        guard archiveVisibleSignature(entries) != archiveVisibleSignature(loadedEntries) else {
+        let isAtArchiveRoot = currentDirectoryURL?.standardizedFileURL == archiveRootURL?.standardizedFileURL
+        let visibleEntries = isAtArchiveRoot
+            ? loadedEntries.filter { !($0.isDirectory && $0.name == "学生") }
+            : loadedEntries
+        guard archiveVisibleSignature(entries) != archiveVisibleSignature(visibleEntries) else {
             return
         }
-        entries = loadedEntries
+        entries = visibleEntries
+    }
+
+    private func handleDrop(items: [String], into targetFolder: ArchiveEntry) -> Bool {
+        let prefix = "\(dragScope)|"
+        guard let payload = items.first, payload.hasPrefix(prefix) else { return false }
+        let draggedPath = String(payload.dropFirst(prefix.count))
+        let draggedURL = URL(fileURLWithPath: draggedPath).standardizedFileURL
+        let targetURL = targetFolder.url.standardizedFileURL
+
+        let urlsToMove: [URL]
+        if isMultiSelecting,
+           let draggedEntry = entries.first(where: { $0.url.standardizedFileURL == draggedURL }),
+           selectedEntryIDs.contains(draggedEntry.id) {
+            urlsToMove = selectedEntries.map { $0.url.standardizedFileURL }
+        } else {
+            urlsToMove = [draggedURL]
+        }
+
+        let validURLs = urlsToMove.filter { url in
+            url != targetURL && !targetURL.path.hasPrefix(url.path + "/")
+        }
+        guard !validURLs.isEmpty else { return false }
+
+        Task(priority: .userInitiated) {
+            do {
+                if validURLs.count == 1, let single = validURLs.first {
+                    _ = try ArchiveStorage.moveItem(at: single, to: targetURL)
+                } else {
+                    _ = try ArchiveStorage.moveItems(at: validURLs, to: targetURL)
+                }
+                await MainActor.run {
+                    selectedEntryIDs.removeAll()
+                    isMultiSelecting = false
+                    refreshCurrentDirectory()
+                }
+            } catch {
+                await MainActor.run {
+                    statusMessage = error.localizedDescription
+                }
+            }
+        }
+        return true
     }
 
     private func archiveVisibleSignature(_ values: [ArchiveEntry]) -> [String] {
