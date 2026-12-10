@@ -502,7 +502,7 @@ struct MarkdownLectureLayout: Codable, Hashable {
 
     struct Mosaic: Codable, Hashable {
         enum Role: String, Codable, CaseIterable, Identifiable {
-            case sticky, single, bare, multi, follow
+            case sticky, single, bare, multi, nested, follow
             var id: Self { self }
             var label: String {
                 switch self {
@@ -510,6 +510,7 @@ struct MarkdownLectureLayout: Codable, Hashable {
                 case .single: "独框"
                 case .bare: "无框"
                 case .multi: "多框"
+                case .nested: "嵌套多框"
                 case .follow: "跟随上一框体"
                 }
             }
@@ -538,6 +539,7 @@ struct MarkdownLectureLayout: Codable, Hashable {
 
         var roles: [Int: Role] = [:]
         var columns = 3
+        var nestedColumns: Int?
         var gap: Double = 10
         var backgroundEnabled = true
         var background: MarkdownColorRecord?
@@ -545,6 +547,7 @@ struct MarkdownLectureLayout: Codable, Hashable {
         var border: MarkdownColorRecord?
         var cornerRadius: Double = 16
         var padding: Double = 14
+        var outerPadding: Double?
         var shadowSize: Double = 0
         var shadowDirection = ShadowDirection.down
 
@@ -744,6 +747,7 @@ extension MarkdownDocumentStyle {
             let direction = mosaic.shadowDirection.offsets
             properties["--mosaic-roles"] = (1...12).map { mosaic.role($0).rawValue }.joined(separator: " ")
             properties["--mosaic-columns"] = "\(min(4, max(1, mosaic.columns)))"
+            properties["--mosaic-nested-columns"] = "\(min(4, max(2, mosaic.nestedColumns ?? 2)))"
             properties["--mosaic-gap"] = "\(min(48, max(0, mosaic.gap)))px"
             properties["--mosaic-bg"] = mosaic.backgroundEnabled
                 ? color(mosaic.background, fallback: "color-mix(in srgb,var(--paper) 92%,var(--ink))") : "transparent"
@@ -751,6 +755,7 @@ extension MarkdownDocumentStyle {
                 ? color(mosaic.border, fallback: "var(--line)") : "transparent"
             properties["--mosaic-radius"] = "\(min(48, max(0, mosaic.cornerRadius)))px"
             properties["--mosaic-padding"] = "\(min(64, max(0, mosaic.padding)))px"
+            properties["--mosaic-outer"] = "\(min(64, max(0, mosaic.outerPadding ?? 0)))px"
             properties["--mosaic-shadow"] = shadow > 0
                 ? "\(direction.x * shadow / 3)px \(direction.y * shadow / 3)px \(shadow)px #0003" : "none"
         }
@@ -3773,10 +3778,20 @@ struct MarkdownStyleSettingsView: View {
                 Picker("每行最多框数", selection: mosaic.columns) {
                     ForEach(1...4, id: \.self) { Text("\($0)").tag($0) }
                 }
+                Picker("嵌套每行最多框数", selection: Binding(
+                    get: { mosaic.wrappedValue.nestedColumns ?? 2 },
+                    set: { mosaic.wrappedValue.nestedColumns = $0 }
+                )) {
+                    ForEach(2...4, id: \.self) { Text("\($0)").tag($0) }
+                }
                 HStack {
                     lectureNumber("框间距", mosaic.gap, range: 0...48)
                     lectureNumber("圆角", mosaic.cornerRadius, range: 0...48)
                     lectureNumber("框内留白", mosaic.padding, range: 0...64)
+                    lectureNumber("框外留白", Binding(
+                        get: { mosaic.wrappedValue.outerPadding ?? 0 },
+                        set: { mosaic.wrappedValue.outerPadding = $0 }
+                    ), range: 0...64)
                 }
                 Toggle("框体背景", isOn: mosaic.backgroundEnabled)
                 if value.backgroundEnabled {

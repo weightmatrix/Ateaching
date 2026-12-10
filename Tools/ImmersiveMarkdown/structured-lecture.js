@@ -32,7 +32,7 @@ function documentLayout(state) {
       if (!entries.get(from)?.level) entries.set(from, {level})
     }
   }})
-  const sections = [{from: 0, title: "文档开头", leading: [], rows: []}]
+  const sections = [{from: 0, level: 0, title: "文档开头", leading: [], rows: []}]
   let sticky, section = sections[0]
   const starts = [...new Set([0, ...entries.keys()])].sort((a, b) => a - b)
   for (let index = 0; index < starts.length; index++) {
@@ -43,10 +43,11 @@ function documentLayout(state) {
     if (entry.level === 1) sticky = undefined
     if (entry.level && entry.level <= 3) {
       if (section.rows.length) {
-        section = {from, title: entry.title, leading: sticky ? [sticky] : [], rows: []}
+        section = {from, level: entry.level, title: entry.title, leading: sticky ? [sticky] : [], rows: []}
         sections.push(section)
       } else {
         section.title = entry.title
+        section.level = entry.level
       }
     }
     if (entry.level === 2) {
@@ -69,6 +70,7 @@ function arrange(rows, roles) {
     const role = roles[row.level] ?? "follow"
     if (role === "follow") {
       ;(stack.at(-1)?.blocks ?? blocks).push({row})
+      if (row.level) previous = row.level
       continue
     }
     if (role === "bare" || role === "sticky") {
@@ -121,10 +123,50 @@ function element(tag, className, text) {
 
 export function createStructuredLecture({createEditor, edit, moved, highlight}) {
   let root, panel, page, picker, mode, frame, active, origin, settings = ""
+  let edgeNav, edgeDirection = 0, edgeDistance = 0, lastEdgeWheel = 0
   let roles = defaultRoles
   let leaves = [], signature, topicIndex = 0, blocked = false
 
   const visible = () => panel && !panel.hidden
+  function clearEdge() {
+    edgeDistance = edgeDirection = lastEdgeWheel = 0
+    if (edgeNav) edgeNav.hidden = true
+  }
+
+  function edgeWheel(event) {
+    if (!visible() || event.ctrlKey || event.deltaY === 0 || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return
+    const direction = Math.sign(event.deltaY)
+    const atEdge = direction < 0 ? panel.scrollTop <= 1 :
+      panel.scrollTop + panel.clientHeight >= panel.scrollHeight - 1
+    if (!atEdge) { clearEdge(); return }
+    if (!edgeNav.hidden && edgeDirection === direction) return
+    const sections = documentLayout(root.state)
+    const candidates = (direction < 0 ? sections.slice(0, topicIndex).reverse() : sections.slice(topicIndex + 1))
+      .filter(section => section.level >= 1 && section.level <= 3)
+    if (!candidates.length) { clearEdge(); return }
+    if (edgeDirection !== direction || event.timeStamp - lastEdgeWheel > 650) clearEdge()
+    if (event.cancelable) event.preventDefault()
+    edgeDirection = direction
+    lastEdgeWheel = event.timeStamp
+    const factor = event.deltaMode === 1 ? 18 : event.deltaMode === 2 ? panel.clientHeight : 1
+    edgeDistance += Math.min(55, Math.abs(event.deltaY) * factor)
+    if (edgeDistance < 105) return
+    edgeNav.dataset.edge = direction < 0 ? "top" : "bottom"
+    edgeNav.setAttribute("aria-label", direction < 0 ? "上方标题" : "下方标题")
+    edgeNav.replaceChildren(...candidates.map(section => {
+      const button = element("button", "", section.title || "未命名")
+      button.type = "button"
+      button.dataset.level = section.level
+      button.onclick = () => {
+        show(section.from, {reset: true, focus: true})
+        moved(section.from)
+      }
+      return button
+    }))
+    edgeNav.scrollTop = 0
+    edgeNav.hidden = false
+  }
+
   const atOffset = offset => leaves.find(leaf => offset >= leaf.from && offset <= leaf.to)
   function focusLeaf(leaf, offset, focus) {
     if (!leaf) return
@@ -196,7 +238,7 @@ export function createStructuredLecture({createEditor, edit, moved, highlight}) 
           const dock = element("div", "md-mosaic-dock")
           const next = blocks[index + 1]
           if (next?.role) {
-            dock.dataset.merge = next.role
+            dock.dataset.merge = next.role === "nested" ? "multi" : next.role
             dock.dataset.level = next.level
             dock.style.setProperty("--mosaic-card-indent", "var(--layout-" + next.level + "-indent, 0px)")
           }
@@ -207,10 +249,11 @@ export function createStructuredLecture({createEditor, edit, moved, highlight}) 
       }
       const card = element("section", "md-mosaic-card")
       card.dataset.level = block.level
-      card.dataset.role = block.role
+      const layoutRole = block.role === "nested" ? "multi" : block.role
+      card.dataset.role = layoutRole
       if (blocks[index - 1]?.sticky) card.dataset.docked = ""
       card.style.setProperty("--mosaic-card-indent", "var(--layout-" + block.level + "-indent, 0px)")
-      if (block.role === "multi") {
+      if (layoutRole === "multi") {
         if (!grid) {
           grid = element("div", "md-mosaic-grid")
           parent.append(grid)
@@ -226,6 +269,7 @@ export function createStructuredLecture({createEditor, edit, moved, highlight}) 
 
   function show(offset, {focus = false, reset = false, keepTopic = false} = {}) {
     if (!mode || blocked) return
+    if (reset) clearEdge()
     const sections = documentLayout(root.state)
     const editingDock = keepTopic && sections[topicIndex]?.leading.some(row => offset >= row.from && offset <= row.to)
     if (!editingDock) topicIndex = Math.max(0, sections.findLastIndex(section => section.from <= offset))
@@ -266,6 +310,7 @@ export function createStructuredLecture({createEditor, edit, moved, highlight}) 
 
   function hide() {
     if (!root || !panel) return
+    clearEdge()
     const wasVisible = visible()
     panel.hidden = true
     root.dom.inert = false
@@ -306,11 +351,18 @@ export function createStructuredLecture({createEditor, edit, moved, highlight}) 
     mount(view) {
       hide()
       panel?.remove()
+      edgeNav?.remove()
       root = view
       mode = undefined
       signature = undefined
       panel = element("div", "md-structure-panel")
       panel.hidden = true
+      panel.addEventListener("wheel", edgeWheel, {passive: false})
+      panel.addEventListener("scroll", () => {
+        if (edgeDirection < 0 && panel.scrollTop > 1 ||
+            edgeDirection > 0 && panel.scrollTop + panel.clientHeight < panel.scrollHeight - 1) clearEdge()
+      }, {passive: true})
+      panel.addEventListener("keydown", event => { if (event.key === "Escape") clearEdge() })
       const guide = element("nav", "md-structure-guide")
       picker = element("select", "")
       picker.setAttribute("aria-label", "选择词条")
@@ -322,7 +374,10 @@ export function createStructuredLecture({createEditor, edit, moved, highlight}) 
       guide.append(picker)
       page = element("article", "md-structure-page")
       panel.append(guide, page)
-      root.dom.after(panel)
+      edgeNav = element("nav", "md-mosaic-edge-nav")
+      edgeNav.hidden = true
+      edgeNav.addEventListener("keydown", event => { if (event.key === "Escape") { clearEdge(); picker.focus() } })
+      root.dom.after(panel, edgeNav)
     },
     configure(properties) {
       const next = properties["--mosaic-roles"] ?? ""
@@ -346,6 +401,7 @@ export function createStructuredLecture({createEditor, edit, moved, highlight}) 
     },
     update(update) {
       if (!visible() || !update.docChanged && syntaxTree(update.startState) === syntaxTree(update.state)) return
+      if (update.docChanged) clearEdge()
       if (update.docChanged) for (const leaf of leaves) {
         leaf.from = update.changes.mapPos(leaf.from, origin === leaf ? -1 : 1)
         leaf.to = Math.max(leaf.from, update.changes.mapPos(leaf.to, origin === leaf ? 1 : -1))
