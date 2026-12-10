@@ -28,7 +28,11 @@
 :is(.cm-editor, #md-root) .katex-display { margin: .25em 0; }
 :is(.cm-editor .md-image, .cm-editor .md-html-preview img, #md-root img) {
   max-width: 100%; height: auto; vertical-align: middle;
+  box-sizing: border-box;
+  border: var(--md-image-border, none);
+  border-radius: var(--md-image-radius, 0px);
 }
+:is(.cm-editor, #md-root) .md-image-only { text-align: var(--md-image-align, inherit); }
 
 #md-root {
   --heading-weight: 650;

@@ -735,6 +735,7 @@ const preview = ViewPlugin.fromClass(class {
             lineClass(to, editing(from, to) ? "md-source-marker" : "md-setext-marker")
         }
         if (name === "Paragraph" || name === "Task") {
+          const imageOnly = name === "Paragraph" && isImageOnlyParagraph(node.node)
           let depth = 0
           let quoted = false
           for (let parent = node.node.parent; parent; parent = parent.parent) {
@@ -742,17 +743,19 @@ const preview = ViewPlugin.fromClass(class {
             if (parent.name === "Blockquote") quoted = true
           }
           if (!quoted) {
-            if (classroomHierarchy && name === "Paragraph" && isImageOnlyParagraph(node.node)) {
+            if (classroomHierarchy && imageOnly) {
               layoutAfterPreviousContent(from, to, visible)
             }
             const level = depth > 0
               ? bodyLevel(depth)
-              : (name === "Paragraph" && isImageOnlyParagraph(node.node) ? previousLineIndentLevel(from) : 13)
+              : (imageOnly ? previousLineIndentLevel(from) : 13)
             layoutBlock(from, to, level, visible)
           }
+          if (imageOnly) lineClass(from, "md-image-only")
         }
         if (name === "Table" || name === "HTMLBlock" && /^<img\b/i.test(state.sliceDoc(from, to).trim())) {
           layoutAfterPreviousContent(from, to, visible)
+          if (name === "HTMLBlock" && isImageOnlyParagraph(node.node)) lineClass(from, "md-image-only")
         }
         if (classroomHierarchy && name === "HTMLBlock" && state.sliceDoc(from, to).trim() === classroomPlainMarker) {
           lineClass(from, "md-classroom-plain-marker")
@@ -1582,7 +1585,8 @@ window.immersive = {
     document.documentElement.classList.toggle("md-editor-indicator-off", indicator === "off")
     document.documentElement.classList.toggle("md-editor-indicator-wash", indicator === "wash")
     const nextGeometry = JSON.stringify(Object.entries(properties).filter(([key]) =>
-      key.startsWith("--layout-") || key.startsWith("--lecture-") || key.endsWith("-size") || key.endsWith("-font")))
+      key.startsWith("--layout-") || key.startsWith("--lecture-") || key.startsWith("--md-image-") ||
+      key.endsWith("-size") || key.endsWith("-font")))
     const anchor = editor && geometry !== nextGeometry ? editor.scrollSnapshot() : null
     geometry = nextGeometry
     const css = document.documentElement.style

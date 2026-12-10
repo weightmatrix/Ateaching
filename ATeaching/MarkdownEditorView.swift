@@ -613,6 +613,22 @@ struct MarkdownLectureLayout: Codable, Hashable {
     }
 
     var highlight: Highlight?
+
+    struct ImageAppearance: Codable, Hashable {
+        enum Alignment: String, Codable, CaseIterable, Identifiable {
+            case left, center
+            var id: Self { self }
+            var label: String { self == .left ? "置左" : "置中" }
+        }
+
+        var alignment = Alignment.left
+        var radius: Double = 0
+        var borderEnabled = false
+        var borderWidth: Double = 1
+        var borderColor: MarkdownColorRecord?
+    }
+
+    var imageAppearance: ImageAppearance?
 }
 
 struct MarkdownDocumentStyle: Hashable {
@@ -736,6 +752,14 @@ extension MarkdownDocumentStyle {
             guard let value else { return fallback }
             let rgb = [value.red, value.green, value.blue].map { Int((min(1, max(0, $0)) * 255).rounded()) }
             return "rgb(\(rgb[0]), \(rgb[1]), \(rgb[2]))"
+        }
+        if let image = lecture.imageAppearance {
+            properties["--md-image-align"] = image.alignment.rawValue
+            properties["--md-image-radius"] = "\(min(48, max(0, image.radius)))px"
+            if image.borderEnabled {
+                properties["--md-image-border"] = "\(min(12, max(0.5, image.borderWidth)))px solid "
+                    + color(image.borderColor, fallback: "var(--line)")
+            }
         }
         if lecture.limitsWidth {
             properties["--lecture-width"] = "\(min(1400, max(420, lecture.width)))px"
@@ -3845,6 +3869,32 @@ struct MarkdownStyleSettingsView: View {
         .markdownStyleSurface(radius: 18)
     }
 
+    private var lectureImageSection: some View {
+        let image = Binding(
+            get: { documentStyle.lectureLayout.imageAppearance ?? MarkdownLectureLayout.ImageAppearance() },
+            set: { documentStyle.lectureLayout.imageAppearance = $0 }
+        )
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("图片").font(.headline)
+            Picker("对齐方式", selection: image.alignment) {
+                ForEach(MarkdownLectureLayout.ImageAppearance.Alignment.allCases) { alignment in
+                    Text(alignment.label).tag(alignment)
+                }
+            }
+            lectureNumber("圆角大小", image.radius, range: 0...48)
+            Toggle("图片边框", isOn: image.borderEnabled)
+            if image.wrappedValue.borderEnabled {
+                HStack {
+                    lectureNumber("边框宽度", image.borderWidth, range: 0.5...12)
+                    ColorPicker("边框颜色", selection: lectureColor(image.borderColor, fallback: 0xD5D9DF),
+                                supportsOpacity: false)
+                }
+            }
+        }
+        .padding(14)
+        .markdownStyleSurface(radius: 18)
+    }
+
     private func lectureLevelSection(_ number: Int) -> some View {
         let level = Binding(
             get: { documentStyle.lectureLayout.level(number) },
@@ -3971,6 +4021,7 @@ struct MarkdownStyleSettingsView: View {
                         courseAppearanceSection(courseAppearance)
                         lectureLayoutSection
                         lectureHighlightSection
+                        lectureImageSection
                     }
                     VStack(alignment: .leading, spacing: 10) {
                         Text("显示与输入").font(.headline)

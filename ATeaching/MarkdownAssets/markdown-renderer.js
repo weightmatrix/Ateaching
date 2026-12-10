@@ -376,6 +376,11 @@
                 img.width = Math.min(2400, Math.max(1, Number(width[1])));
                 suffix.deleteData(0, width[0].length);
             }
+            var imageBlock = img.closest('p,li');
+            if (imageBlock && imageBlock.querySelectorAll('img').length === 1 &&
+                !imageBlock.querySelector('ol,ul,table') && !imageBlock.textContent.trim()) {
+                imageBlock.classList.add('md-image-only');
+            }
             if (!usesLocalImages) return;
             var source = img.getAttribute('src');
             var candidates = img.getAttribute('srcset');
