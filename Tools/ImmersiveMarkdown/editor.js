@@ -456,7 +456,7 @@ function lectureSections(tree) {
   tree.iterate({enter(node) {
     const level = headingLevel(node.name)
     if (level) {
-      const section = {from: node.from, to: node.to, level}
+      const section = {from: node.from, to: node.to, headTo: node.to, level}
       if (node.node.parent?.name === "Document") {
         while (headings.length && headings.at(-1).level >= level) headings.pop().to = node.from
         headings.push(section)
@@ -1078,10 +1078,24 @@ const preview = ViewPlugin.fromClass(class {
         if (!layout) continue
         while (enclosing.length && enclosing.at(-1).to <= section.from) enclosing.pop()
         const to = Math.min(lectureRegionEnd(sections, index, layout.endLevel), enclosing.at(-1)?.to ?? Infinity)
-        const bounded = {...section, to}
-        layoutSections.push(bounded)
-        if (layout.region && to > section.from) enclosing.push(bounded)
+        let regionFrom = section.from
+        if (layout.region && layout.start === "next") {
+          const headLine = state.doc.lineAt(Math.min(section.headTo ?? section.from, state.doc.length))
+          let nextRow = headLine.number + 1
+          while (nextRow <= state.doc.lines && state.doc.line(nextRow).from < to &&
+                 !state.doc.line(nextRow).text.trim()) {
+            nextRow++
+          }
+          regionFrom = nextRow <= state.doc.lines ? state.doc.line(nextRow).from : to
+        }
+        if (layout.rule) layoutSections.push({from: section.from, to: section.from, level: section.level, rule: true})
+        if (layout.region && to > regionFrom) {
+          const bounded = {from: regionFrom, to, level: section.level, region: true}
+          layoutSections.push(bounded)
+          enclosing.push(bounded)
+        }
       }
+      layoutSections.sort((a, b) => a.from - b.from)
       const paintedRows = new Set()
       for (const visible of view.visibleRanges) {
         let index = 0
@@ -1093,9 +1107,8 @@ const preview = ViewPlugin.fromClass(class {
           let rule
           while (index < layoutSections.length && layoutSections[index].from <= line.to) {
             const section = layoutSections[index++]
-            const layout = lectureDecorationLevels.get(section.level)
-            if (section.from >= line.from && layout.rule) rule = section
-            if (section.to > line.from && layout.region) regions.push(section)
+            if (section.rule && section.from >= line.from) rule = section
+            if (section.region && section.to > line.from) regions.push(section)
           }
           if (rule) {
             const level = rule.level
@@ -1672,8 +1685,9 @@ window.immersive = {
     for (let level = 1; level <= 12; level++) {
       const rule = Boolean(properties["--lecture-rule-" + level])
       const region = properties["--lecture-region-" + level]
+      const start = properties["--lecture-region-start-" + level] || "current"
       const endLevel = Number(properties["--lecture-region-end-" + level])
-      if (rule || region) nextLevels.set(level, {rule, region, endLevel})
+      if (rule || region) nextLevels.set(level, {rule, region, start, endLevel})
     }
     lectureDecorationLevels = nextLevels
     document.documentElement.classList.toggle("md-lecture-bounded", Boolean(properties["--lecture-width"]))

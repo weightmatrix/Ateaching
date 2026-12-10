@@ -443,6 +443,12 @@ struct MarkdownLectureLayout: Codable, Hashable {
         var label: String { self == .above ? "行上方" : "行下方" }
     }
 
+    enum RegionStart: String, Codable, CaseIterable, Identifiable {
+        case current, next
+        var id: Self { self }
+        var label: String { self == .current ? "从该层级开始" : "从下一层级开始" }
+    }
+
     struct Level: Codable, Hashable {
         var rule = false
         var ruleLength: Double = 84
@@ -453,6 +459,7 @@ struct MarkdownLectureLayout: Codable, Hashable {
         var tintBorderColor: MarkdownColorRecord?
         var tintBorderWidth: Double?
         var tintRadius: Double?
+        var regionStart: RegionStart?
         var regionEndLevel: Int?
         var region = QuestionStyle.off
         var inset: Double = 12
@@ -811,6 +818,9 @@ extension MarkdownDocumentStyle {
             }
             if level.region != .off {
                 properties["--lecture-region-\(index)"] = level.region.rawValue
+                if level.regionStart == .next {
+                    properties["--lecture-region-start-\(index)"] = "next"
+                }
                 if let end = level.regionEndLevel {
                     properties["--lecture-region-end-\(index)"] = "\(min(12, max(index, end)))"
                 }
@@ -3964,6 +3974,14 @@ struct MarkdownStyleSettingsView: View {
                 }
             }
             if appearance.region != .off {
+                Picker("起始位置", selection: Binding(
+                    get: { level.wrappedValue.regionStart ?? .current },
+                    set: { level.wrappedValue.regionStart = $0 == .current ? nil : $0 }
+                )) {
+                    ForEach(MarkdownLectureLayout.RegionStart.allCases) { start in
+                        Text(start.label).tag(start)
+                    }
+                }
                 Picker("结束层级", selection: Binding(
                     get: { level.wrappedValue.regionEndLevel ?? 0 },
                     set: { level.wrappedValue.regionEndLevel = $0 == 0 ? nil : $0 }
