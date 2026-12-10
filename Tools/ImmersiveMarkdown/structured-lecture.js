@@ -3,61 +3,6 @@ import marked from "../../ATeaching/MarkdownAssets/marked.min.js"
 
 const lectureParser = parser.configure(GFM)
 const headingDepth = /^(?:ATX|Setext)Heading([1-6])$/
-const editableLayouts = new WeakMap()
-
-function editableBlocks(tree) {
-  if (editableLayouts.has(tree)) return editableLayouts.get(tree)
-  const blocks = []
-  let inTopic = false, keyword = 0
-  for (let node = tree.topNode.firstChild; node; node = node.nextSibling) {
-    const level = Number(headingDepth.exec(node.name)?.[1] ?? 0)
-    if (level && level <= 3) inTopic = level === 3
-    if (!inTopic) continue
-    if (level === 3 || level === 4) keyword = 0
-    if (level === 5) keyword++
-    const lane = keyword % 2 ? " md-lecture-start" : " md-lecture-inset"
-    let kind
-    if (level === 3) kind = "md-lecture-topic-title"
-    else if (level === 4) kind = "md-lecture-category"
-    else if (level === 5) kind = "md-lecture-keyword" + lane
-    else if (level === 6) kind = "md-lecture-main-text" + lane
-    else if (node.name === "BulletList" || node.name === "OrderedList") kind = "md-lecture-note" + lane
-    if (!kind) continue
-    const previous = blocks.at(-1)
-    if (level === 6 && previous?.kind === kind && previous.to + 1 === node.from) {
-      previous.to = node.to
-    } else {
-      blocks.push({from: node.from, to: node.to, kind})
-    }
-  }
-  editableLayouts.set(tree, blocks)
-  return blocks
-}
-
-// Use line decorations so the editable layout and the source share one
-// CodeMirror document, selection, viewport and undo history.
-export function decorateEditableLecture(tree, doc, visibleRanges, lineClass) {
-  const blocks = editableBlocks(tree)
-  for (const visible of visibleRanges) {
-    const first = doc.lineAt(visible.from), last = doc.lineAt(visible.to)
-    let low = 0, high = blocks.length
-    while (low < high) {
-      const middle = (low + high) >>> 1
-      if (blocks[middle].to < first.from) low = middle + 1
-      else high = middle
-    }
-    for (let index = low; index < blocks.length && blocks[index].from <= last.to; index++) {
-      const block = blocks[index]
-      const start = doc.lineAt(block.from).number
-      const end = doc.lineAt(Math.max(block.from, block.to - 1)).number
-      for (let row = Math.max(start, first.number); row <= Math.min(end, last.number); row++) {
-        const edges = (row === start ? " md-lecture-block-first" : "") + (row === end ? " md-lecture-block-last" : "")
-        lineClass(doc.line(row).from, block.kind + edges)
-      }
-    }
-  }
-}
-
 function element(tag, text, className) {
   const node = document.createElement(tag)
   if (text) node.textContent = text
