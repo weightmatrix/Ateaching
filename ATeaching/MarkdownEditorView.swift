@@ -448,6 +448,7 @@ struct MarkdownLectureLayout: Codable, Hashable {
         var ruleLength: Double = 84
         var rulePosition: RulePosition?
         var ruleDistance: Double?
+        var ruleOuterDistance: Double?
         var region = QuestionStyle.off
         var inset: Double = 12
         var spacing: Double = 10
@@ -793,10 +794,12 @@ extension MarkdownDocumentStyle {
             if level.rule {
                 properties["--lecture-rule-\(index)"] = "\(min(600, max(1, level.ruleLength)))px"
                 let above = level.rulePosition == .above
-                let distance = "\(min(80, max(0, level.ruleDistance ?? 0)))px"
-                properties["--lecture-rule-edge-\(index)"] = above ? "top" : "bottom"
-                properties["--lecture-rule-before-\(index)"] = above ? distance : "0px"
-                properties["--lecture-rule-after-\(index)"] = above ? "0px" : distance
+                let inner = min(80, max(0, level.ruleDistance ?? 0))
+                let outer = min(80, max(0, level.ruleOuterDistance ?? 0))
+                let space = "\(inner + outer)px"
+                properties["--lecture-rule-edge-\(index)"] = above ? "\(outer)px" : "calc(100% - \(outer)px)"
+                properties["--lecture-rule-before-\(index)"] = above ? space : "0px"
+                properties["--lecture-rule-after-\(index)"] = above ? "0px" : space
             }
             if level.region != .off {
                 properties["--lecture-region-\(index)"] = level.region.rawValue
@@ -3920,9 +3923,13 @@ struct MarkdownStyleSettingsView: View {
                 }
                 HStack(spacing: 10) {
                     lectureNumber("分隔线长度", level.ruleLength, range: 1...600)
-                    lectureNumber("分隔线额外留白", Binding(
+                    lectureNumber("对内留白", Binding(
                         get: { level.wrappedValue.ruleDistance ?? 0 },
                         set: { level.wrappedValue.ruleDistance = $0 }
+                    ), range: 0...80)
+                    lectureNumber("对外留白", Binding(
+                        get: { level.wrappedValue.ruleOuterDistance ?? 0 },
+                        set: { level.wrappedValue.ruleOuterDistance = $0 }
                     ), range: 0...80)
                 }
             }
