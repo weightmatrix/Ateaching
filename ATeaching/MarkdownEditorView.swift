@@ -5136,14 +5136,65 @@ struct MarkdownOutlineLabel: View {
     let level: Int
     let style: MarkdownDocumentStyle
 
+    @Environment(\.colorScheme) private var colorScheme
     @ScaledMetric(relativeTo: .body) private var bodySize = 13.0
     @ScaledMetric(relativeTo: .body) private var levelSizeStep = 1.0
 
     var body: some View {
+        let textStyle = level <= 6 ? style.headingStyle(level: level) : style.body
         Text(title)
             .lineLimit(1)
             .font(.system(size: bodySize + Double(max(0, 7 - level)) * levelSizeStep))
-            .foregroundStyle((level <= 6 ? style.headingStyle(level: level) : style.body).renderedColor)
+            .foregroundStyle(Self.adaptiveColor(textStyle.renderedColor, for: colorScheme))
+    }
+
+    private static func adaptiveColor(_ baseColor: Color, for scheme: ColorScheme) -> Color {
+        var r: CGFloat = 0
+        var g: CGFloat = 0
+        var b: CGFloat = 0
+        var a: CGFloat = 1
+        #if os(macOS)
+        guard let converted = NSColor(baseColor).usingColorSpace(.sRGB) else { return baseColor }
+        converted.getRed(&r, green: &g, blue: &b, alpha: &a)
+        #else
+        guard UIColor(baseColor).getRed(&r, green: &g, blue: &b, alpha: &a) else { return baseColor }
+        #endif
+        let red = min(1, max(0, Double(r)))
+        let green = min(1, max(0, Double(g)))
+        let blue = min(1, max(0, Double(b)))
+        let alpha = min(1, max(0, Double(a)))
+        let maxC = max(red, green, blue)
+        let minC = min(red, green, blue)
+        let delta = maxC - minC
+        let brightness = maxC
+        let saturation = maxC == 0 ? 0 : delta / maxC
+
+        var hue: Double = 0
+        if delta > 0 {
+            if maxC == red {
+                hue = ((green - blue) / delta).truncatingRemainder(dividingBy: 6)
+            } else if maxC == green {
+                hue = (blue - red) / delta + 2
+            } else {
+                hue = (red - green) / delta + 4
+            }
+            hue /= 6
+            if hue < 0 { hue += 1 }
+        }
+
+        if saturation < 0.08 {
+            let targetBrightness = scheme == .dark ? max(0.84, brightness) : min(0.22, brightness)
+            return Color(hue: hue, saturation: saturation, brightness: targetBrightness, opacity: alpha)
+        }
+        if scheme == .dark {
+            let targetBrightness = max(0.76, min(0.95, 0.74 + (1 - brightness) * 0.20))
+            let targetSaturation = min(saturation, 0.68)
+            return Color(hue: hue, saturation: targetSaturation, brightness: targetBrightness, opacity: alpha)
+        } else {
+            let targetBrightness = min(0.46, max(0.24, brightness * 0.62))
+            let targetSaturation = max(saturation, 0.48)
+            return Color(hue: hue, saturation: targetSaturation, brightness: targetBrightness, opacity: alpha)
+        }
     }
 }
 

@@ -1029,10 +1029,50 @@ private struct TeachingMarkdownLabLessonPicker: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var styleSettings = MarkdownEditorSettingsCenter.shared
     @State private var selected: [UUID] = []
+    @State private var searchText = ""
     @State private var dragScope = UUID().uuidString
     @State private var dropTarget: UUID?
 
     private var style: MarkdownDocumentStyle { styleSettings.documentStyle(isLessonLab: true) }
+
+    private var filteredRows: [ChecklistTemplateRow] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return rows }
+        var result: [ChecklistTemplateRow] = []
+        var pendingH1: ChecklistTemplateRow?
+        var pendingH2: ChecklistTemplateRow?
+        var matchedAncestorLevel = 0
+        for row in rows {
+            if row.level == 1 {
+                pendingH1 = row
+                pendingH2 = nil
+                if row.task.localizedCaseInsensitiveContains(query) {
+                    matchedAncestorLevel = 1
+                    result.append(row)
+                    pendingH1 = nil
+                } else {
+                    matchedAncestorLevel = 0
+                }
+            } else if row.level == 2 {
+                pendingH2 = row
+                if matchedAncestorLevel == 1 || row.task.localizedCaseInsensitiveContains(query) {
+                    if let h1 = pendingH1 { result.append(h1); pendingH1 = nil }
+                    result.append(row)
+                    pendingH2 = nil
+                    if matchedAncestorLevel == 0 { matchedAncestorLevel = 2 }
+                } else if matchedAncestorLevel >= 2 {
+                    matchedAncestorLevel = 0
+                }
+            } else {
+                if matchedAncestorLevel > 0 || row.task.localizedCaseInsensitiveContains(query) {
+                    if let h1 = pendingH1 { result.append(h1); pendingH1 = nil }
+                    if let h2 = pendingH2 { result.append(h2); pendingH2 = nil }
+                    result.append(row)
+                }
+            }
+        }
+        return result
+    }
 
     private var otherPlans: [URL] {
         availablePlans.filter { $0.standardizedFileURL != currentPlan.standardizedFileURL }
@@ -1065,12 +1105,32 @@ private struct TeachingMarkdownLabLessonPicker: View {
                     .controlSize(.small)
                 }
             }
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.secondary)
+                TextField("搜索标题或题包…", text: $searchText)
+                    .textFieldStyle(.plain)
+                if !searchText.isEmpty {
+                    Button {
+                        searchText = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
             if !rows.contains(where: { $0.level == 3 }) {
                 ContentUnavailableView("教案还没有已入库的题", systemImage: "book.closed")
+            } else if filteredRows.isEmpty {
+                ContentUnavailableView("没有匹配的题包", systemImage: "magnifyingglass")
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        ForEach(rows) { row in
+                        ForEach(filteredRows) { row in
                             if row.level <= 2 {
                                 MarkdownOutlineLabel(title: row.task, level: row.level, style: style)
                                     .padding(.leading, CGFloat(row.level - 1) * 7)
@@ -2247,7 +2307,28 @@ enum TeachingMarkdownLabStorage {
             }
         }
 
+        try ensureTodayDateHeading(in: notebookURL)
         return (notebookURL, updatedCount, removedCount, completedUUIDs.count, classInfoCreated)
+    }
+
+    /// 刚上课时参考 NodeMarkdown 规则自动追加当天日期 H1（格式 `yyMMdd`，整篇唯一不重复）。
+    static func ensureTodayDateHeading(in notebookURL: URL, date: Date = Date()) throws {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.dateFormat = "yyMMdd"
+        let dateText = formatter.string(from: date)
+        let current = try String(contentsOf: notebookURL, encoding: .utf8)
+        let lines = current.components(separatedBy: "\n")
+        let alreadyExists = lines.contains { line in
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard trimmed.hasPrefix("# ") else { return false }
+            return trimmed.dropFirst(2).trimmingCharacters(in: .whitespaces) == dateText
+        }
+        guard !alreadyExists else { return }
+        let trimmedEnd = current.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
+        let updated = trimmedEnd.isEmpty ? "# \(dateText)\n" : "\(trimmedEnd)\n# \(dateText)\n"
+        try Data(updated.utf8).write(to: notebookURL, options: .atomic)
     }
 
     private static func directory(_ name: String) throws -> URL {
@@ -2468,6 +2549,7 @@ extension TeachingMarkdownLabStorage {
             }
         }
 
+        try ensureTodayDateHeading(in: notebookURL)
         return (notebookURL, updatedCount, removedCount, completedUUIDs.count, classInfoCreated)
     }
 
