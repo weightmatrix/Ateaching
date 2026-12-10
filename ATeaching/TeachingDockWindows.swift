@@ -9,14 +9,14 @@ enum TeachingDockWindows {
 
         var label: String {
             switch self {
-            case .markdown: "MD文档"
+            case .markdown: "普通文档"
             case .singleList: "单列表格"
-            case .classroom: "上课中"
+            case .classroom: "上课之中"
             case .checklist: "完成清单"
-            case .lessonPlan: "教案"
-            case .nodeMarkdown: "NodeMarkdown"
-            case .course: "课程页"
-            case .other: "窗口"
+            case .lessonPlan: "修改教案"
+            case .nodeMarkdown: "节点文档"
+            case .course: "学生课程"
+            case .other: "其他窗口"
             }
         }
 
@@ -25,12 +25,12 @@ enum TeachingDockWindows {
             switch self {
             case .markdown: "▤"
             case .singleList: "▦"
-            case .classroom: "▷"
-            case .checklist: "☑︎"
-            case .lessonPlan: "◫"
-            case .nodeMarkdown: "≡"
+            case .classroom: "▧"
+            case .checklist: "▨"
+            case .lessonPlan: "▥"
+            case .nodeMarkdown: "▩"
             case .course: "▣"
-            case .other: "□"
+            case .other: "◈"
             }
         }
     }
