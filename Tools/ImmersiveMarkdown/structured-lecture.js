@@ -62,7 +62,7 @@ function documentLayout(state) {
 
 // The stack only extends through adjacent levels. Plain text is already part
 // of the preceding row's source range, so it follows the same card.
-function arrange(rows, roles) {
+function arrange(rows, roles, doc) {
   const blocks = []
   const stack = []
   let previous = 0
@@ -73,9 +73,9 @@ function arrange(rows, roles) {
       if (row.level) previous = row.level
       continue
     }
-    if (role === "bare" || role === "sticky") {
+    if (role === "bare" || role === "sticky" || role === "stickyDown") {
       stack.length = 0
-      blocks.push({row, sticky: role === "sticky"})
+      blocks.push({row, sticky: role === "sticky", attachDown: role === "stickyDown"})
     } else {
       while (stack.length && (row.level < stack.at(-1).level ||
         (row.level === stack.at(-1).level && previous !== row.level) ||
@@ -92,7 +92,30 @@ function arrange(rows, roles) {
     }
     previous = row.level
   }
-  return joinAdjacentEditors(blocks)
+  return joinAdjacentEditors(attachSubtitles(blocks, doc))
+}
+
+function attachSubtitles(blocks, doc) {
+  const result = []
+  let subtitles = []
+  for (const block of blocks) {
+    if (block.attachDown) {
+      subtitles.push({...block, subtitle: true})
+      continue
+    }
+    if (subtitles.length && !block.row && block.blocks[0]?.row) {
+      const [heading, ...rest] = block.blocks
+      const end = Math.min(heading.row.to, doc.lineAt(heading.row.from).to)
+      const tail = end < heading.row.to ? [{row: {...heading.row, from: end + 1}}] : []
+      block.blocks = [{row: {...heading.row, to: end}}, ...subtitles, ...tail, ...rest]
+    } else {
+      result.push(...subtitles.map(item => ({row: item.row})))
+    }
+    subtitles = []
+    result.push(block)
+  }
+  result.push(...subtitles.map(item => ({row: item.row})))
+  return result
 }
 
 function joinAdjacentEditors(blocks) {
@@ -101,7 +124,8 @@ function joinAdjacentEditors(blocks) {
     const last = joined.at(-1)
     if (!block.row) {
       block.blocks = joinAdjacentEditors(block.blocks)
-    } else if (!block.sticky && last?.row && !last.sticky && last.row.to + 1 === block.row.from) {
+    } else if (!block.sticky && !block.subtitle && last?.row && !last.sticky && !last.subtitle &&
+        last.row.to + 1 === block.row.from) {
       last.row = {...last.row, to: block.row.to}
       continue
     }
@@ -215,9 +239,10 @@ export function createStructuredLecture({createEditor, edit, moved, highlight}) 
     })])
   }
 
-  function mountLeaf(row, parent) {
+  function mountLeaf(row, parent, subtitle = false) {
     const leaf = {from: row.from, to: row.to, level: row.level}
     const container = element("div", "md-mosaic-leaf")
+    if (subtitle) container.classList.add("md-mosaic-subtitle")
     container.dataset.level = row.level
     parent.append(container)
     leaf.view = createEditor(container, root.state.doc.sliceString(row.from, row.to), {
@@ -244,7 +269,7 @@ export function createStructuredLecture({createEditor, edit, moved, highlight}) 
           }
           parent.append(dock)
           mountLeaf(block.row, dock)
-        } else mountLeaf(block.row, parent)
+        } else mountLeaf(block.row, parent, block.subtitle)
         continue
       }
       const card = element("section", "md-mosaic-card")
@@ -273,9 +298,15 @@ export function createStructuredLecture({createEditor, edit, moved, highlight}) 
     const sections = documentLayout(root.state)
     const editingDock = keepTopic && sections[topicIndex]?.leading.some(row => offset >= row.from && offset <= row.to)
     if (!editingDock) topicIndex = Math.max(0, sections.findLastIndex(section => section.from <= offset))
-    const topic = sections[topicIndex]
-    const leading = topic.leading.filter(row => roles[row.level] === "sticky")
-    const blocks = arrange([...leading, ...topic.rows], roles)
+    let topic = sections[topicIndex]
+    const next = sections[topicIndex + 1]
+    if (roles[topic.level] === "stickyDown" && next?.leading.some(row => row.from === topic.from) &&
+        topic.rows.slice(1).every(row => !root.state.doc.sliceString(row.from, row.to).trim())) {
+      topic = next
+      topicIndex++
+    }
+    const leading = topic.leading.filter(row => ["sticky", "stickyDown"].includes(roles[row.level]))
+    const blocks = arrange([...leading, ...topic.rows], roles, root.state.doc)
     const rows = editableRanges(blocks)
     const shape = JSON.stringify(blocks, (key, value) => ["title", "from", "to", "last"].includes(key) ? undefined : value)
     const key = topicIndex + ":" + shape

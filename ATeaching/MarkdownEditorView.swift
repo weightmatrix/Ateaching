@@ -502,11 +502,12 @@ struct MarkdownLectureLayout: Codable, Hashable {
 
     struct Mosaic: Codable, Hashable {
         enum Role: String, Codable, CaseIterable, Identifiable {
-            case sticky, single, bare, multi, nested, follow
+            case sticky, stickyDown, single, bare, multi, nested, follow
             var id: Self { self }
             var label: String {
                 switch self {
-                case .sticky: "磁吸标题"
+                case .sticky: "向上磁吸"
+                case .stickyDown: "向下磁吸"
                 case .single: "独框"
                 case .bare: "无框"
                 case .multi: "多框"
