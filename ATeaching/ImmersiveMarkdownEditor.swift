@@ -854,6 +854,19 @@ final class MarkdownLocalImageLoader: NSObject, WKURLSchemeHandler {
                     }
             } ?? false
         }
+        if !isAbsolute, !FileManager.default.fileExists(atPath: url.path) {
+            let parts = path.split(separator: "/")
+            if let sharedIdx = parts.lastIndex(of: "Markdown图片"), sharedIdx + 1 < parts.count {
+                let relativeInShared = parts[(sharedIdx + 1)...].joined(separator: "/")
+                for allowed in allowedRoots where allowed.lastPathComponent == "Markdown图片" {
+                    let resolved = allowed.appendingPathComponent(relativeInShared).resolvingSymlinksInPath().standardizedFileURL
+                    if FileManager.default.fileExists(atPath: resolved.path) {
+                        url = resolved
+                        break
+                    }
+                }
+            }
+        }
         if !isAbsolute, let lessonPlanRoot, !FileManager.default.fileExists(atPath: url.path),
            path.split(separator: "/").dropLast().contains(where: { $0.caseInsensitiveCompare("Pic") == .orderedSame }) {
             let cacheKey = "\(lessonPlanRoot.path)|\(path)" as NSString
