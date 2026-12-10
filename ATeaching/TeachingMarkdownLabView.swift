@@ -1699,6 +1699,155 @@ enum TeachingMarkdownLabStorage {
         return rows
     }
 
+    struct LessonPlanEditSession: Sendable {
+        let sessionID: String
+        let originalPlanURL: URL
+        let sessionDirectoryURL: URL
+        let stagedPlanURL: URL
+        let stagedChecklistURL: URL
+        let backupDirectoryURL: URL
+        let backupPlanURL: URL
+        let backupChecklistURL: URL
+        let originalPlanDigest: String
+        var hasStagedEdits: Bool = false
+    }
+
+    private static func lessonPlanStagingRootURL() throws -> URL {
+        let workspace = try ArchiveStorage.ensureWorkspace()
+        let root = workspace
+            .appendingPathComponent(ArchiveStorage.systemFolderName, isDirectory: true)
+            .appendingPathComponent("暂存", isDirectory: true)
+            .appendingPathComponent("教案修改", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        return root
+    }
+
+    static func beginLessonPlanEditSession(for planURL: URL, rawData: Data) throws -> LessonPlanEditSession {
+        let sessionID = UUID().uuidString
+        let sessionDir = try lessonPlanStagingRootURL().appendingPathComponent(sessionID, isDirectory: true)
+        try FileManager.default.createDirectory(at: sessionDir, withIntermediateDirectories: true)
+        let stagedPlanURL = sessionDir.appendingPathComponent("plan.md")
+        let stagedChecklistURL = sessionDir.appendingPathComponent("checklist.csv")
+        let backupDir = sessionDir.appendingPathComponent("backup", isDirectory: true)
+        let backupPlanURL = backupDir.appendingPathComponent("plan.md")
+        let backupChecklistURL = backupDir.appendingPathComponent("checklist.csv")
+        try rawData.write(to: stagedPlanURL, options: .atomic)
+        return LessonPlanEditSession(
+            sessionID: sessionID,
+            originalPlanURL: planURL.standardizedFileURL,
+            sessionDirectoryURL: sessionDir,
+            stagedPlanURL: stagedPlanURL,
+            stagedChecklistURL: stagedChecklistURL,
+            backupDirectoryURL: backupDir,
+            backupPlanURL: backupPlanURL,
+            backupChecklistURL: backupChecklistURL,
+            originalPlanDigest: TeachingCloudFileAccess.digest(rawData),
+            hasStagedEdits: false
+        )
+    }
+
+    static func saveStagedLessonPlan(_ data: Data, session: inout LessonPlanEditSession) throws {
+        let current = try Data(contentsOf: session.stagedPlanURL)
+        try writeAssignedIDs(data, replacing: current, in: session.stagedPlanURL)
+        session.hasStagedEdits = true
+    }
+
+    static func commitLessonPlanEditSession(_ session: LessonPlanEditSession) throws {
+        let fm = FileManager.default
+        guard session.hasStagedEdits else {
+            try? fm.removeItem(at: session.sessionDirectoryURL)
+            return
+        }
+        // 1. 生成新的完成清单到暂存文件
+        let stagedPlanData = try Data(contentsOf: session.stagedPlanURL)
+        guard let stagedText = String(data: stagedPlanData, encoding: .utf8) else {
+            throw CocoaError(.fileReadInapplicableStringEncoding)
+        }
+        let stagedDoc = try TeachingMarkdownLabDocument(source: stagedText)
+        let targetChecklistURL: URL
+        let checklistRows: [ChecklistTemplateRow]
+        let checklistMeta: ChecklistDocumentMeta
+        if let folder = lessonPlanFolder(for: session.originalPlanURL) {
+            let chapters = chapterFiles(in: folder)
+            let lessonName = folder.lastPathComponent
+            var allRows: [ChecklistTemplateRow] = []
+            for chapterURL in chapters {
+                let doc: TeachingMarkdownLabDocument?
+                if chapterURL.standardizedFileURL == session.originalPlanURL {
+                    doc = stagedDoc
+                } else {
+                    doc = try? readDocument(chapterURL)
+                }
+                guard let doc else { continue }
+                allRows.append(contentsOf: doc.checklistRows(sourcePath: sourcePath(for: chapterURL), completedIDs: []))
+            }
+            targetChecklistURL = try lessonPlanTemplateRootURL().appendingPathComponent("教案_\(lessonName)_模板.csv")
+            let existingMeta = (try? ArchiveStorage.readChecklistDocument(fileURL: targetChecklistURL))?.1
+            checklistMeta = existingMeta ?? ChecklistDocumentMeta(
+                id: UUID().uuidString,
+                title: "教案_\(lessonName)_模板",
+                templateID: lessonName,
+                createdAt: ISO8601DateFormatter().string(from: Date()),
+                type: "workbook"
+            )
+            checklistRows = allRows
+        } else {
+            targetChecklistURL = lessonPlanChecklistTemplateURL(for: session.originalPlanURL)
+            let existingMeta = (try? ArchiveStorage.readChecklistDocument(fileURL: targetChecklistURL))?.1
+            checklistMeta = existingMeta ?? ChecklistDocumentMeta(
+                id: UUID().uuidString,
+                title: "\(session.originalPlanURL.deletingPathExtension().lastPathComponent)·完成清单模板",
+                templateID: session.originalPlanURL.lastPathComponent,
+                createdAt: ISO8601DateFormatter().string(from: Date()),
+                type: "workbook"
+            )
+            checklistRows = stagedDoc.checklistRows(sourcePath: sourcePath(for: session.originalPlanURL), completedIDs: [])
+        }
+        try ArchiveStorage.writeChecklistDocument(fileURL: session.stagedChecklistURL, rows: checklistRows, meta: checklistMeta)
+        let stagedChecklistData = try Data(contentsOf: session.stagedChecklistURL)
+
+        // 2. 备份原有教案与原有完成清单
+        try fm.createDirectory(at: session.backupDirectoryURL, withIntermediateDirectories: true)
+        let originalPlanData = try TeachingCloudFileAccess.read(session.originalPlanURL)
+        try originalPlanData.write(to: session.backupPlanURL, options: .atomic)
+        let hadOriginalChecklist = fm.fileExists(atPath: targetChecklistURL.path)
+        if hadOriginalChecklist {
+            let originalChecklistData = try Data(contentsOf: targetChecklistURL)
+            try originalChecklistData.write(to: session.backupChecklistURL, options: .atomic)
+        }
+
+        // 3. 更改原教案与完成清单；失败时从备份回滚并保留备份
+        do {
+            try TeachingCloudFileAccess.write(
+                stagedPlanData, to: session.originalPlanURL,
+                expectedDigest: session.originalPlanDigest, requiresExistingFile: true
+            )
+            try fm.createDirectory(at: targetChecklistURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try stagedChecklistData.write(to: targetChecklistURL, options: .atomic)
+        } catch {
+            try? originalPlanData.write(to: session.originalPlanURL, options: .atomic)
+            if hadOriginalChecklist, let backupChecklistData = try? Data(contentsOf: session.backupChecklistURL) {
+                try? backupChecklistData.write(to: targetChecklistURL, options: .atomic)
+            }
+            throw error
+        }
+
+        // 4. 确认最终落盘与暂存完全一致后，才删除备份与暂存目录
+        let finalPlanDigest = TeachingCloudFileAccess.digest(try TeachingCloudFileAccess.read(session.originalPlanURL))
+        let finalChecklistDigest = TeachingCloudFileAccess.digest(try Data(contentsOf: targetChecklistURL))
+        guard finalPlanDigest == TeachingCloudFileAccess.digest(stagedPlanData),
+              finalChecklistDigest == TeachingCloudFileAccess.digest(stagedChecklistData) else {
+            throw NSError(domain: "LessonPlanEditSession", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "教案或完成清单提交校验未通过，已保留备份。"
+            ])
+        }
+        try? fm.removeItem(at: session.sessionDirectoryURL)
+    }
+
+    static func discardLessonPlanEditSession(_ session: LessonPlanEditSession) {
+        try? FileManager.default.removeItem(at: session.sessionDirectoryURL)
+    }
+
     static func completionChecklistURL(for student: Int) throws -> URL {
         let folder = try directory("随堂笔记/学生\(student)")
         return folder.appendingPathComponent("完成情况清单·学生\(student).csv")

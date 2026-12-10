@@ -1839,6 +1839,7 @@ struct MarkdownEditorView: View {
     @State private var protectedH3ToastTask: Task<Void, Never>?
     @State private var pendingMotherH3Delete: PendingMotherH3Delete?
     @State private var pendingMotherH3DeleteTask: Task<Void, Never>?
+    @State private var lessonPlanEditSession: TeachingMarkdownLabStorage.LessonPlanEditSession?
     @State private var searchGeneration = 0
     @State private var syntaxHeadings: [MarkdownHeading] = []
     @State private var outlineSource: MarkdownEditorSource?
@@ -2330,6 +2331,21 @@ struct MarkdownEditorView: View {
             pendingAutoSaveWorkItem?.cancel()
             pendingAutoSaveWorkItem = nil
             saveBeforeClosing()
+            if isLessonPlanMother, let session = lessonPlanEditSession {
+                lessonPlanEditSession = nil
+                if saveState == .clean {
+                    do {
+                        try TeachingMarkdownLabStorage.commitLessonPlanEditSession(session)
+                    } catch {
+                        TeachingDebugLogStore.append(
+                            "教案暂存提交失败（已保留备份）：\(error.localizedDescription)",
+                            category: "LessonPlan.Staging", force: true
+                        )
+                    }
+                } else if !session.hasStagedEdits {
+                    TeachingMarkdownLabStorage.discardLessonPlanEditSession(session)
+                }
+            }
             if saveState == .clean, !textKit2CommitBridge.removedImmersiveImagePaths.isEmpty {
                 scheduleImmersiveImageCleanup(previous: lastSavedSource.text, current: lastSavedSource.text)
             }
@@ -2648,7 +2664,7 @@ struct MarkdownEditorView: View {
     }
 
     private var lessonDocumentToolbar: some View {
-        HStack(spacing: floatingClassroomToolbar ? 2 : 4) {
+        HStack(spacing: floatingLessonDocumentToolbar ? 2 : 4) {
             searchButton
             if usesCompactToolbar {
                 tocButton
@@ -2669,11 +2685,11 @@ struct MarkdownEditorView: View {
                     ? (saveState == .clean ? Color.secondary.opacity(0.1) : saveButtonTint)
                     : Color.clear, in: Circle())
         }
-        .buttonStyle(MarkdownToolbarButtonStyle(compact: floatingClassroomToolbar))
+        .buttonStyle(MarkdownToolbarButtonStyle(compact: floatingLessonDocumentToolbar))
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .focusEffectDisabled()
-        .markdownToolbarGroup(.blue, enabled: usesFloatingLightToolbar, compact: floatingClassroomToolbar)
+        .markdownToolbarGroup(.blue, enabled: usesFloatingLightToolbar, compact: floatingLessonDocumentToolbar)
     }
 
     private var compactDocumentMenu: some View {
@@ -2686,7 +2702,7 @@ struct MarkdownEditorView: View {
             exportMenu
         } label: {
             Image(systemName: "ellipsis")
-                .markdownLessonMenuLabel(compact: floatingClassroomToolbar)
+                .markdownLessonMenuLabel(compact: floatingLessonDocumentToolbar)
         }
         .accessibilityLabel("文档操作")
     }
@@ -3048,7 +3064,7 @@ struct MarkdownEditorView: View {
         .popover(isPresented: $showTOCPopover, arrowEdge: .bottom) {
             MarkdownTOCPanelView(
                 headings: headings,
-                lessonStyle: usesLessonControls ? documentStyle : nil,
+                lessonStyle: (usesLessonControls || isLessonPlanMother) ? documentStyle : nil,
                 maxLevel: tocDepthBinding,
                 allowsReordering: !isLessonInkActive,
                 onMove: moveOutlineSection
@@ -3172,11 +3188,19 @@ struct MarkdownEditorView: View {
             LessonPlanOpenDiagnostics.record(lessonPlanOpenID, file: fileURL, stage: "读取开始")
         }
         do {
-            let rawText = try withFileAccess {
+            let (rawText, rawData) = try withFileAccess { () -> (String, Data) in
                 let data = try TeachingCloudFileAccess.read(fileURL)
                 guard let text = String(data: data, encoding: .utf8) else { throw CocoaError(.fileReadInapplicableStringEncoding) }
                 markdownDiskDigest = TeachingCloudFileAccess.digest(data)
-                return text
+                return (text, data)
+            }
+            if isLessonPlanMother {
+                if let existing = lessonPlanEditSession {
+                    TeachingMarkdownLabStorage.discardLessonPlanEditSession(existing)
+                }
+                lessonPlanEditSession = try TeachingMarkdownLabStorage.beginLessonPlanEditSession(
+                    for: fileURL, rawData: rawData
+                )
             }
             let text: String
             if isLessonLab {
@@ -3273,6 +3297,12 @@ struct MarkdownEditorView: View {
                 guard let lessonDocument else { throw CocoaError(.fileReadUnknown) }
                 let updated = try lessonDocument.storingEditorText(markdownText)
                 let data = Data(updated.source.utf8)
+                if isLessonPlanMother, var session = lessonPlanEditSession {
+                    try TeachingMarkdownLabStorage.saveStagedLessonPlan(data, session: &session)
+                    lessonPlanEditSession = session
+                    self.lessonDocument = updated
+                    return
+                }
                 let current = try TeachingCloudFileAccess.read(fileURL)
                 guard TeachingCloudFileAccess.digest(current) == expected else {
                     throw TeachingCloudFileAccess.AccessError.changed(fileURL.lastPathComponent)
