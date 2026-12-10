@@ -4,24 +4,28 @@ enum MarkdownShortcutDefaults {
     static let save = "Markdown.shortcut.save"
     static let plainBody = "Markdown.shortcut.plainBody"
     static let continueNumber = "Markdown.shortcut.continueNumber"
+    static let comment = "Markdown.shortcut.comment"
 }
 
 struct MarkdownShortcutSettingsView: View {
     @AppStorage(MarkdownShortcutDefaults.save) private var save = "s"
     @AppStorage(MarkdownShortcutDefaults.plainBody) private var plainBody = "r"
     @AppStorage(MarkdownShortcutDefaults.continueNumber) private var continueNumber = "t"
+    @AppStorage(MarkdownShortcutDefaults.comment) private var comment = "y"
 
     var body: some View {
         AppSettingsPage(title: "MD 快捷键", subtitle: "Command 与所选字母组合") {
             AppSettingsCard(title: "编辑与保存", systemImage: "keyboard") {
-                shortcut("保存", key: $save, otherKeys: [plainBody, continueNumber])
+                shortcut("保存", key: $save, otherKeys: [plainBody, continueNumber, comment])
                 Text("上课模式保存并回写已关联的脏包。普通 Markdown 保存当前文档。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                 AppSettingsDivider()
-                shortcut("切换到无标记正文", key: $plainBody, otherKeys: [save, continueNumber])
+                shortcut("切换到无标记正文", key: $plainBody, otherKeys: [save, continueNumber, comment])
                 AppSettingsDivider()
-                shortcut("延续同层编号", key: $continueNumber, otherKeys: [save, plainBody])
+                shortcut("延续同层编号", key: $continueNumber, otherKeys: [save, plainBody, comment])
+                AppSettingsDivider()
+                shortcut("切换到注释（上课与教案）", key: $comment, otherKeys: [save, plainBody, continueNumber])
             }
         }
     }

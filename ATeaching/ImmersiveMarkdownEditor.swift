@@ -157,6 +157,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
     @AppStorage("Markdown.diagnoseBodyFlicker") var diagnoseBodyFlicker = false
     @AppStorage(MarkdownShortcutDefaults.plainBody) var plainBodyShortcut = "r"
     @AppStorage(MarkdownShortcutDefaults.continueNumber) var continueNumberShortcut = "t"
+    @AppStorage(MarkdownShortcutDefaults.comment) var commentShortcut = "y"
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -299,7 +300,8 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 send("window.immersive.diagnoseBodyFlicker(enabled)", ["enabled": diagnose])
                 lastBodyFlickerDiagnostics = diagnose
             }
-            let shortcuts = ["plain": parent.plainBodyShortcut, "continue": parent.continueNumberShortcut]
+            let shortcuts = ["plain": parent.plainBodyShortcut, "continue": parent.continueNumberShortcut,
+                             "comment": parent.commentShortcut]
             if lastShortcuts != shortcuts {
                 lastShortcuts = shortcuts
                 send("window.immersive.shortcuts(keys)", ["keys": shortcuts])

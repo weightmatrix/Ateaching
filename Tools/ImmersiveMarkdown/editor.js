@@ -19,7 +19,7 @@ import {createLessonInk} from "./lesson-ink.js"
 const {fragment, mathAt, renderMathText, levelPrefixLabel, levelPrefixUsesOrdinal, nextNumberedPrefix} = window.markdownContent
 
 let removeScrollThumb
-import {classroomBackspace, classroomEnter, classroomLeft, classroomPlainMarker, continueOrdinal, hierarchyTab, normalizeClassroomParagraphs, protectClassroomHierarchy, usePlainBody} from "./hierarchy.js"
+import {classroomBackspace, classroomEnter, classroomLeft, classroomPlainMarker, continueOrdinal, hierarchyTab, normalizeClassroomParagraphs, protectClassroomHierarchy, useComment, usePlainBody} from "./hierarchy.js"
 import {configureQuickInput, quickInput, finishQuickInputComposition} from "./quick-input.js"
 
 const formula = {
@@ -187,7 +187,7 @@ const deleteClassroomLine = view => classroomBackspace(
 )
 let classroomHierarchy = false
 let lectureDecorationLevels = new Map()
-let markdownShortcuts = {plain: "r", continue: "t"}
+let markdownShortcuts = {plain: "r", continue: "t", comment: "y"}
 const nativeSearch = StateField.define({
   create: () => Decoration.none,
   update(value, tr) {
@@ -1000,15 +1000,15 @@ const preview = ViewPlugin.fromClass(class {
         }
         const style = spanStyles[name]
         if (style && from < to) result.push(Decoration.mark({class: style}).range(from, to))
-        if (classroomHierarchy && name === "QuoteMark" && node.node.parent?.from === from &&
-            from >= visible.from && to <= visible.to) {
-          const label = levelPrefixLabel(levelPrefixes[11], 1)
-          if (label) {
-            let end = to
-            while (state.sliceDoc(end, end + 1) === " ") end++
-            concealHierarchy(from, end, new LevelPrefixWidget(label, "md-level-prefix md-heading-prefix"))
-            return
-          }
+        if (classroomHierarchy && name === "QuoteMark" && from >= visible.from && to <= visible.to) {
+          const line = state.doc.lineAt(from)
+          let end = to
+          while (end < line.to && /[ \t]/.test(state.sliceDoc(end, end + 1))) end++
+          const first = /^[ \t]*$/.test(state.sliceDoc(line.from, from))
+          const label = first ? levelPrefixLabel(levelPrefixes[11], 1) : ""
+          concealHierarchy(first ? line.from : from, end,
+            label ? new LevelPrefixWidget(label, "md-level-prefix md-heading-prefix") : undefined)
+          return
         }
         if (from >= visible.from && to <= visible.to && from < to && !editing(from, to)) {
           const parent = node.node.parent?.name
@@ -1305,6 +1305,7 @@ function createMosaicEditor(parent, doc, bridge) {
           if (key === markdownShortcuts.continue) {
             return structuredLecture.run(view, root => continueOrdinal(root, nextNumberedPrefix))
           }
+          if (key === markdownShortcuts.comment) return structuredLecture.run(view, root => useComment(root, isProtectedH3))
           return false
         },
         contextmenu(event) {
@@ -1473,7 +1474,8 @@ window.immersive = {
             if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.isComposing) return false
             const key = event.key.toLowerCase()
             if (key === markdownShortcuts.plain) return usePlainBody(view, classroomHierarchy, row => isProtectedH3(view.state, row))
-            if (key === markdownShortcuts.continue) return continueOrdinal(view, nextNumberedPrefix)
+            if (key === markdownShortcuts.continue) return continueOrdinal(view, nextNumberedPrefix, classroomHierarchy)
+            if (classroomHierarchy && key === markdownShortcuts.comment) return useComment(view, isProtectedH3)
             return false
           }
         }),

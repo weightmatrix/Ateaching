@@ -141,9 +141,9 @@ function classroomLiteral(state, position) {
   return false
 }
 
-function classroomMarker(state, line) {
-  const marker = /^([ \t]*)(#{1,6}|[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/.exec(line.text)
-  if (!marker) return null
+function classroomMarker(state, line, includeQuotes = true) {
+  const marker = /^([ \t]*)(?:#{1,6}(?:[ \t]+|$)|(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)|(?:>[ \t]*)+)/.exec(line.text)
+  if (!marker || !includeQuotes && marker[0].trimStart().startsWith(">")) return null
   return classroomLiteral(state, line.from + marker[1].length) ? null : marker[0]
 }
 
@@ -423,7 +423,7 @@ export function usePlainBody(view, classroom, isProtected) {
   const {state} = view
   const line = state.doc.lineAt(state.selection.main.head)
   if (classroomLiteral(state, line.from) || isProtected?.(line.number)) return true
-  const prefix = classroomMarker(state, line) ?? ""
+  const prefix = classroomMarker(state, line, classroom) ?? ""
   if (classroom && isExplicitPlain(state, line.from)) return true
   if (!classroom && !prefix) return true
   const marker = classroom ? classroomPlainMarker + "\n\n" : ""
@@ -433,15 +433,34 @@ export function usePlainBody(view, classroom, isProtected) {
   return true
 }
 
-export function continueOrdinal(view, nextNumberedPrefix) {
+export function useComment(view, isProtected) {
+  if (view.composing || view.state.readOnly) return false
+  const {state} = view
+  const selection = state.selection.main
+  const line = state.doc.lineAt(selection.head)
+  if (classroomLiteral(state, line.from) || isProtected(state, line.number) ||
+      selectionTouchesProtectedHeading(state, selection, isProtected)) return true
+  const prefix = classroomMarker(state, line) ?? ""
+  if (prefix.trimStart().startsWith(">")) return true
+  const insert = "> "
+  const caret = line.from + insert.length + Math.max(0, selection.head - line.from - prefix.length)
+  view.dispatch({
+    changes: {from: line.from, to: line.from + prefix.length, insert},
+    selection: {anchor: caret}, userEvent: "input.hierarchy"
+  })
+  return true
+}
+
+export function continueOrdinal(view, nextNumberedPrefix, classroom = true) {
   if (view.composing || view.state.readOnly) return false
   const {state} = view
   const line = state.doc.lineAt(state.selection.main.head)
   if (classroomLiteral(state, line.from)) return true
   function entry(row) {
-    const prefix = classroomMarker(state, row) ?? ""
+    const prefix = classroomMarker(state, row, classroom) ?? ""
     const trimmed = prefix.trim()
-    const level = trimmed.startsWith("#") ? trimmed.length : trimmed ? "list:" + prefix.search(/\S/) : "body"
+    const level = trimmed.startsWith("#") ? trimmed.length
+      : trimmed.startsWith(">") ? "comment" : trimmed ? "list:" + prefix.search(/\S/) : "body"
     return {prefix, level, content: row.text.slice(prefix.length)}
   }
   const current = entry(line)
