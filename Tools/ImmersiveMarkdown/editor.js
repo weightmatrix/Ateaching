@@ -775,11 +775,12 @@ const preview = ViewPlugin.fromClass(class {
       const [level, extra] = previousLineLayout(from, true)
       layoutBlock(from, to, level, visible, extra)
     }
-    const isImageOnlyParagraph = paragraph => {
-      const raw = state.sliceDoc(paragraph.from, paragraph.to).trim()
+    const isImageOnlyText = text => {
+      const raw = text.trim()
       if (!raw) return false
-      return /^(?:!\[[^\]]*\]\([^)]+\)(?:\{width=\d+\})?|<img\b[^<>]*>)$/i.test(raw)
+      return /^(?:!\[[^\]]*\]\([^)]+\)(?:\{\s*width\s*=\s*\d+\s*\})?|<img\b[^<>]*>)$/i.test(raw)
     }
+    const isImageOnlyParagraph = paragraph => isImageOnlyText(state.sliceDoc(paragraph.from, paragraph.to))
     for (const visible of view.visibleRanges) syntaxTree(state).iterate({
       from: visible.from, to: visible.to,
       enter: node => {
@@ -787,6 +788,9 @@ const preview = ViewPlugin.fromClass(class {
         const level = headingLevel(name)
         if (level) {
           lineClass(from, "md-heading md-h" + level)
+          if (isImageOnlyText(state.sliceDoc(from, to).replace(/^#{1,6}[ \t]+/, ""))) {
+            lineClass(from, "md-image-only")
+          }
           layoutBlock(from, state.doc.lineAt(from).to, level, visible)
           if (from >= visible.from && from <= visible.to && (classroomHierarchy || !editing(from, to))) {
             const label = headingLabel(level, from)
