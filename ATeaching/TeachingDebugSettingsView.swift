@@ -1069,7 +1069,7 @@ nonisolated enum TeachingNodeToMarkdownMigrationService {
 
     static func mergeLessonPlanFolders(_ folders: [URL]) throws -> MergeLessonPlansReport {
         let fm = FileManager.default
-        let lessonRoot = try LessonPlanStorage.lessonPlanRootURL(fileManager: fm)
+        _ = try LessonPlanStorage.lessonPlanRootURL(fileManager: fm)
 
         var mergedLessonCount = 0
         var mergedChapterCount = 0

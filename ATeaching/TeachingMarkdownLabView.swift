@@ -1236,7 +1236,7 @@ private struct TeachingMarkdownLabLessonPicker: View {
     }
 }
 
-enum TeachingMarkdownLabStorage {
+nonisolated enum TeachingMarkdownLabStorage {
     struct ConsistencyIssue: Identifiable {
         enum Kind: String {
             case orphanPackage = "孤儿 H3 包"
@@ -1331,7 +1331,7 @@ enum TeachingMarkdownLabStorage {
             let path = "教案/\(planURL.lastPathComponent)"
             if let doc = try? readDocument(planURL) {
                 planIDsByPath[path] = Set(doc.packages.compactMap(\.id))
-                try? syncLessonPlanChecklistTemplate(document: doc, planURL: planURL)
+                _ = try? syncLessonPlanChecklistTemplate(document: doc, planURL: planURL)
             }
         }
 
@@ -2036,7 +2036,7 @@ enum TeachingMarkdownLabStorage {
             )
         }
         let updatedCollection = try TeachingMarkdownLabDocument(source: result.targetPlan)
-        try? syncLessonPlanChecklistTemplate(document: updatedCollection, planURL: collectionURL)
+        _ = try? syncLessonPlanChecklistTemplate(document: updatedCollection, planURL: collectionURL)
         return result.inserted
     }
 
@@ -2133,6 +2133,7 @@ enum TeachingMarkdownLabStorage {
     }
 
     /// 正式课堂沿用 NodeMarkdown 的同步目录，HTML 内嵌对应 PDF 以便脱离笔记目录打开。
+    @MainActor
     static func exportClassroomOutputs(
         source: String,
         notebookURL: URL,
@@ -2173,6 +2174,7 @@ enum TeachingMarkdownLabStorage {
     }
 
     /// Exports full PDF, full HTML, and per-H1 (daily) split PDF & HTML files on class finish.
+    @MainActor
     static func exportLessonOutputs(
         source: String,
         notebookURL: URL,
@@ -2632,7 +2634,7 @@ extension TeachingMarkdownLabStorage {
             let path = "教案/\(planURL.lastPathComponent)"
             if let doc = try? readDocument(planURL) {
                 planIDsByPath[path] = Set(doc.packages.compactMap(\.id))
-                try? syncLessonPlanChecklistTemplate(document: doc, planURL: planURL)
+                _ = try? syncLessonPlanChecklistTemplate(document: doc, planURL: planURL)
             }
         }
 
@@ -3401,13 +3403,6 @@ struct TeachingMarkdownCourseView: View {
     }
 
     private func requestInsertion(_ ids: [UUID], selection: CourseLessonSelection) {
-        let titlesByID = Dictionary(
-            uniqueKeysWithValues: selection.document.packages.compactMap { pkg -> (UUID, String)? in
-                guard let id = pkg.id else { return nil }
-                return (id, pkg.title)
-            }
-        )
-        let insertedTitles = ids.compactMap { titlesByID[$0] }
         notebookEdit = MarkdownEditorView.SourceEdit(apply: { source in
             let diskData = try TeachingCloudFileAccess.read(selection.plan)
             guard diskData == Data(selection.document.source.utf8) else {
