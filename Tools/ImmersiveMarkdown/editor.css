@@ -33,14 +33,19 @@ body { background: var(--paper); color: var(--ink); }
 .md-lecture-editor .cm-editor :is(.md-lecture-rule, .md-lecture-question) {
   position: relative;
 }
+.md-lecture-editor .cm-editor .md-lecture-rule {
+  padding-block-start: calc(var(--md-before, 0px) + var(--lecture-row-rule-before, 0px));
+  padding-block-end: calc(var(--md-after, 0px) + var(--lecture-row-rule-after, 0px));
+}
 .md-lecture-editor .cm-editor .md-lecture-rule::before {
   content: "";
   position: absolute;
   inset-inline-start: calc(12px + var(--md-indent, 0px));
-  bottom: 0;
+  inset-block: 0;
   width: var(--lecture-row-rule, 0px);
-  height: 1px;
-  background: color-mix(in srgb, var(--lecture-row-rule-accent, currentColor) 55%, transparent);
+  background: linear-gradient(var(--lecture-rule-ink), var(--lecture-rule-ink))
+    left var(--lecture-row-rule-edge, bottom) / 100% 1px no-repeat;
+  --lecture-rule-ink: color-mix(in srgb, var(--lecture-row-rule-accent, currentColor) 55%, transparent);
   pointer-events: none;
 }
 .md-lecture-editor .cm-editor .md-lecture-question {
@@ -50,7 +55,7 @@ body { background: var(--paper); color: var(--ink); }
   padding-inline-start: calc(27px + var(--md-indent, 0px) + var(--lecture-row-inset, 0px));
 }
 .md-lecture-editor .cm-editor .md-lecture-question-start {
-  padding-block-start: calc(var(--md-before, 0px) + var(--lecture-row-spacing, 0px));
+  padding-block-start: calc(var(--md-before, 0px) + var(--lecture-row-spacing, 0px) + var(--lecture-row-rule-before, 0px));
 }
 .md-lecture-editor .cm-editor .md-lecture-question {
   box-shadow: inset 2px 0 color-mix(in srgb, var(--lecture-row-accent, currentColor) 55%, transparent);
@@ -178,7 +183,8 @@ html:not(.md-editor-indicator-off, .md-editor-indicator-wash) .cm-editor .md-cla
   content: attr(data-classroom-marker);
   position: absolute;
   inset-inline-start: calc(12px + var(--md-indent, 0px) + var(--lecture-row-inset, 0px) + var(--list-indent));
-  inset-block-start: calc(var(--md-before, 0px) + var(--md-marker-region-gap, 0px));
+  inset-block-start: 0;
+  padding-block-start: calc(var(--md-before, 0px) + var(--md-marker-region-gap, 0px) + var(--lecture-row-rule-before, 0px));
   inset-block-end: 0;
   width: var(--list-marker-width);
   height: auto;
@@ -200,7 +206,7 @@ html:not(.md-editor-indicator-off, .md-editor-indicator-wash) .cm-editor .md-cla
   background: linear-gradient(
     color-mix(in srgb, var(--lecture-row-rule-accent, currentColor) 55%, transparent),
     color-mix(in srgb, var(--lecture-row-rule-accent, currentColor) 55%, transparent)
-  ) left bottom / var(--lecture-row-rule, 0px) 1px no-repeat;
+  ) left var(--lecture-row-rule-edge, bottom) / var(--lecture-row-rule, 0px) 1px no-repeat;
 }
 .md-list-marker { display: inline-block; inline-size: var(--list-marker-width, 3ch); text-indent: 0; color: var(--list-marker-color, #d9474b); }
 /* Keep the caret buffers beside a rendered marker within the text's ascent. */

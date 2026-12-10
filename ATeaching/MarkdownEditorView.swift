@@ -437,9 +437,17 @@ struct MarkdownLectureLayout: Codable, Hashable {
         }
     }
 
+    enum RulePosition: String, Codable, CaseIterable, Identifiable {
+        case above, below
+        var id: Self { self }
+        var label: String { self == .above ? "行上方" : "行下方" }
+    }
+
     struct Level: Codable, Hashable {
         var rule = false
         var ruleLength: Double = 84
+        var rulePosition: RulePosition?
+        var ruleDistance: Double?
         var region = QuestionStyle.off
         var inset: Double = 12
         var spacing: Double = 10
@@ -682,6 +690,11 @@ extension MarkdownDocumentStyle {
             let level = lecture.level(index)
             if level.rule {
                 properties["--lecture-rule-\(index)"] = "\(min(600, max(1, level.ruleLength)))px"
+                let above = level.rulePosition == .above
+                let distance = "\(min(80, max(0, level.ruleDistance ?? 0)))px"
+                properties["--lecture-rule-edge-\(index)"] = above ? "top" : "bottom"
+                properties["--lecture-rule-before-\(index)"] = above ? distance : "0px"
+                properties["--lecture-rule-after-\(index)"] = above ? "0px" : distance
             }
             if level.region != .off {
                 properties["--lecture-region-\(index)"] = level.region.rawValue
@@ -3711,7 +3724,23 @@ struct MarkdownStyleSettingsView: View {
         return VStack(alignment: .leading, spacing: 10) {
             Text("分隔与区域").font(.subheadline.weight(.semibold))
             Toggle("分隔线", isOn: level.rule)
-            if appearance.rule { lectureNumber("分隔线长度", level.ruleLength, range: 1...600) }
+            if appearance.rule {
+                Picker("分隔线位置", selection: Binding(
+                    get: { level.wrappedValue.rulePosition ?? .below },
+                    set: { level.wrappedValue.rulePosition = $0 }
+                )) {
+                    ForEach(MarkdownLectureLayout.RulePosition.allCases) { position in
+                        Text(position.label).tag(position)
+                    }
+                }
+                HStack(spacing: 10) {
+                    lectureNumber("分隔线长度", level.ruleLength, range: 1...600)
+                    lectureNumber("分隔线额外留白", Binding(
+                        get: { level.wrappedValue.ruleDistance ?? 0 },
+                        set: { level.wrappedValue.ruleDistance = $0 }
+                    ), range: 0...80)
+                }
+            }
             Picker("区域样式", selection: level.region) {
                 ForEach(MarkdownLectureLayout.QuestionStyle.allCases) { style in
                     Text(style.label).tag(style)

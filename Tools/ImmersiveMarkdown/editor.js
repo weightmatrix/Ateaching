@@ -1042,7 +1042,10 @@ const preview = ViewPlugin.fromClass(class {
           if (rule) {
             const level = rule.level
             lineClass(line.from, "md-lecture-rule", "--lecture-row-rule:var(--lecture-rule-" + level +
-              ");--lecture-row-rule-accent:var(--lecture-accent-" + level + ",currentColor)")
+              ");--lecture-row-rule-accent:var(--lecture-accent-" + level + ",currentColor)" +
+              ";--lecture-row-rule-edge:var(--lecture-rule-edge-" + level + ",bottom)" +
+              ";--lecture-row-rule-before:var(--lecture-rule-before-" + level + ",0px)" +
+              ";--lecture-row-rule-after:var(--lecture-rule-after-" + level + ",0px)")
           }
           const region = regions.at(-1)
           if (region) {
