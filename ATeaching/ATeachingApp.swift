@@ -300,11 +300,38 @@ private final class ATeachingMacApplicationDelegate: NSObject, NSApplicationDele
         )
         item.target = self
         menu.addItem(item)
+
+        let pinned = FrequentDocumentUsage.pinnedDocumentURLs()
+        if !pinned.isEmpty {
+            menu.addItem(.separator())
+            let header = NSMenuItem(title: "常用", action: nil, keyEquivalent: "")
+            header.isEnabled = false
+            menu.addItem(header)
+            for entry in pinned {
+                let docItem = NSMenuItem(
+                    title: entry.title,
+                    action: #selector(openPinnedDocumentFromDockMenu(_:)),
+                    keyEquivalent: ""
+                )
+                docItem.target = self
+                docItem.representedObject = entry.url
+                menu.addItem(docItem)
+            }
+        }
         return menu
     }
 
     @objc private func showMainWindowFromDockMenu(_ sender: Any?) {
         ATeachingMacMainWindowPresenter.ensureMainWindowVisible()
+    }
+
+    @objc private func openPinnedDocumentFromDockMenu(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        if !openMarkdown(url) {
+            NSWorkspace.shared.open(url)
+        }
+        FrequentDocumentUsage.record(url)
     }
 }
 

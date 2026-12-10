@@ -90,6 +90,29 @@ nonisolated enum FrequentDocumentUsage {
         UserDefaults.standard.stringArray(forKey: pinnedKey) ?? []
     }
 
+    static func pinnedDocumentURLs() -> [(title: String, url: URL)] {
+        let pinned = pinnedPaths()
+        guard !pinned.isEmpty else { return [] }
+        let root = try? ArchiveStorage.ensureWorkspace()
+        let snapshotByPath = Dictionary(
+            uniqueKeysWithValues: loadSnapshot().map { ($0.relativePath, $0) }
+        )
+        let fm = FileManager.default
+        return pinned.compactMap { relativePath in
+            let url: URL
+            if let item = snapshotByPath[relativePath], let abs = item.absolutePath {
+                url = URL(fileURLWithPath: abs)
+            } else if let root {
+                url = root.appendingPathComponent(relativePath)
+            } else {
+                return nil
+            }
+            guard fm.fileExists(atPath: url.path) else { return nil }
+            let title = url.deletingPathExtension().lastPathComponent
+            return (title: title.isEmpty ? url.lastPathComponent : title, url: url)
+        }
+    }
+
     static func setPinnedPaths(_ paths: [String]) {
         UserDefaults.standard.set(paths, forKey: pinnedKey)
     }
