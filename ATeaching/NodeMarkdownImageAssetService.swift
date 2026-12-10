@@ -316,16 +316,30 @@ nonisolated enum NodeMarkdownImageResourceManager {
         }
 
         var referencedPaths = Set<String>()
+        var decodedDocuments: [String] = []
         for documentURL in documentURLs {
             let fileExtension = documentURL.pathExtension.lowercased()
-            if fileExtension == "csv" || fileExtension == "nodemarkdown",
-               let payload = try? NodeMarkdownFileManager.read(fileURL: documentURL) {
+            if fileExtension == "csv" || fileExtension == "nodemarkdown" {
+                guard let payload = try? NodeMarkdownFileManager.read(fileURL: documentURL) else {
+                    return NodeMarkdownImageCleanupResult(
+                        scannedImageCount: managedImageURLs.count,
+                        referencedImageCount: managedImageURLs.count,
+                        deletedImageCount: 0
+                    )
+                }
                 referencedPaths.formUnion(
                     referencedImageFilePaths(in: payload.0, notebookFileURL: documentURL)
                 )
                 continue
             }
-            guard let source = try? String(contentsOf: documentURL, encoding: .utf8) else { continue }
+            guard let source = try? String(contentsOf: documentURL, encoding: .utf8) else {
+                return NodeMarkdownImageCleanupResult(
+                    scannedImageCount: managedImageURLs.count,
+                    referencedImageCount: managedImageURLs.count,
+                    deletedImageCount: 0
+                )
+            }
+            decodedDocuments.append(source.removingPercentEncoding ?? source)
             for token in parseImageTokens(in: source) {
                 guard let resolved = resolvedImageURL(
                     relativePath: token.relativePath,
@@ -335,8 +349,19 @@ nonisolated enum NodeMarkdownImageResourceManager {
             }
         }
 
+        func isReferenced(_ imageURL: URL) -> Bool {
+            if referencedPaths.contains(imageURL.path) { return true }
+            let fileName = imageURL.lastPathComponent
+            return decodedDocuments.contains { $0.contains(fileName) }
+        }
+
+        var referencedCount = 0
         var deletedCount = 0
-        for imageURL in managedImageURLs where !referencedPaths.contains(imageURL.path) {
+        for imageURL in managedImageURLs {
+            if isReferenced(imageURL) {
+                referencedCount += 1
+                continue
+            }
             do {
                 try fileManager.removeItem(at: imageURL)
                 deletedCount += 1
@@ -346,7 +371,7 @@ nonisolated enum NodeMarkdownImageResourceManager {
         }
         return NodeMarkdownImageCleanupResult(
             scannedImageCount: managedImageURLs.count,
-            referencedImageCount: managedImageURLs.filter { referencedPaths.contains($0.path) }.count,
+            referencedImageCount: referencedCount,
             deletedImageCount: deletedCount
         )
     }
