@@ -10,7 +10,6 @@ struct TeachingDebugSettingsView: View {
     @State private var didLoad = false
     @State private var isExportingFrequentTiming = false
     @State private var frequentTimingMessage = ""
-    @AppStorage("Markdown.diagnoseBodyFlicker") private var diagnoseBodyFlicker = false
     @State private var lessonPlanTimingMessage = ""
 
     var body: some View {
@@ -67,12 +66,6 @@ struct TeachingDebugSettingsView: View {
             }
 
             AppSettingsCard(title: "教案", systemImage: "book") {
-                settingsToggle("诊断·正文闪烁", isOn: $diagnoseBodyFlicker)
-                if diagnoseBodyFlicker {
-                    Text("上课和教案编辑时自动记录，结果写入《检测.md》。")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                AppSettingsDivider()
                 Button("检测·教案", systemImage: "stopwatch") {
                     do {
                         let url = try LessonPlanOpenDiagnostics.export()
@@ -1555,32 +1548,6 @@ enum LessonPlanOpenDiagnostics {
             } catch {
                 TeachingDebugLogStore.append("教案检测自动导出失败：\(error.localizedDescription)",
                                              category: "LessonPlanOpen", force: true)
-            }
-        }
-    }
-
-    static func exportBodyFlicker(events: [[String: Any]], epoch: Int, isLessonPlan: Bool) {
-        let rows = events.suffix(180).compactMap { row -> String? in
-            guard JSONSerialization.isValidJSONObject(row),
-                  let data = try? JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]) else { return nil }
-            return String(data: data, encoding: .utf8)
-        }
-        let mode = isLessonPlan ? "教案模式" : "上课模式"
-        let report = """
-        # 诊断·正文闪烁
-
-        \(Date().formatted(.iso8601)) · \(mode) · WebKit 轮次 \(epoch) · \(ProcessInfo.processInfo.operatingSystemVersionString)
-
-        ```jsonl
-        \(rows.joined(separator: "\n"))
-        ```
-        """
-        reportWriter.async {
-            do {
-                _ = try write(report)
-            } catch {
-                TeachingDebugLogStore.append("正文闪烁诊断自动导出失败：\(error.localizedDescription)",
-                                             category: "Markdown.BodyFlicker", force: true)
             }
         }
     }

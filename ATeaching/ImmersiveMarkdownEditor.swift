@@ -154,7 +154,6 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
     let onRequestMotherDeleteLine: ((Int) -> Void)?
     let onScroll: (Int) -> Void
     let onFailure: () -> Void
-    @AppStorage("Markdown.diagnoseBodyFlicker") var diagnoseBodyFlicker = false
     @AppStorage(MarkdownShortcutDefaults.plainBody) var plainBodyShortcut = "r"
     @AppStorage(MarkdownShortcutDefaults.continueNumber) var continueNumberShortcut = "t"
     @AppStorage(MarkdownShortcutDefaults.comment) var commentShortcut = "y"
@@ -176,7 +175,6 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
         private var parent: ImmersiveMarkdownSurface
         private weak var webView: WKWebView?
         private var indexURL: URL?
-        private var lastBodyFlickerDiagnostics = false
         private var lastShortcuts: [String: String] = [:]
         private var ready = false
         private var didOpen = false
@@ -296,11 +294,6 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 lastProtectedH3Lines = parent.protectedH3Lines
                 didOpen = true
             }
-            let diagnose = parent.isLessonLab && parent.diagnoseBodyFlicker
-            if diagnose != lastBodyFlickerDiagnostics {
-                send("window.immersive.diagnoseBodyFlicker(enabled)", ["enabled": diagnose])
-                lastBodyFlickerDiagnostics = diagnose
-            }
             let shortcuts = ["plain": parent.plainBodyShortcut, "continue": parent.continueNumberShortcut,
                              "comment": parent.commentShortcut, "topicArrows": parent.topicArrows ? "on" : "off"]
             if lastShortcuts != shortcuts {
@@ -395,9 +388,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 case .success where opening:
                     self.openedSource = true
                     self.recordOpen("WebKit 打开教案完成", since: started)
-                    if !self.parent.diagnoseBodyFlicker, let id = self.parent.lessonPlanOpenID {
-                        LessonPlanOpenDiagnostics.exportAutomatically(id)
-                    }
+                    if let id = self.parent.lessonPlanOpenID { LessonPlanOpenDiagnostics.exportAutomatically(id) }
                 case .success:
                     break
                 case .failure(let error):
@@ -432,14 +423,6 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 recordOpen("WebKit 已就绪", since: pageStarted)
                 parent.commitBridge.commitHandler = { [weak self] in self?.publishSource() }
                 sync()
-                return
-            }
-            if kind == "bodyFlickerTrace", parent.isLessonLab, parent.diagnoseBodyFlicker,
-               let traceEpoch = data["epoch"] as? Int, traceEpoch <= epoch,
-               let events = data["events"] as? [[String: Any]], !events.isEmpty {
-                LessonPlanOpenDiagnostics.exportBodyFlicker(
-                    events: events, epoch: traceEpoch, isLessonPlan: parent.isLessonPlanMother
-                )
                 return
             }
             guard didOpen, data["epoch"] as? Int == epoch else { return }
@@ -823,6 +806,7 @@ final class MarkdownLocalImageLoader: NSObject, WKURLSchemeHandler {
         requests[key] = Task { @MainActor [weak self] in
             let payload = await Task.detached(priority: .utility) {
                 Self.readImage(
+                    rawPath: path,
                     path: path.removingPercentEncoding ?? path, directory: directory,
                     allowedRoots: [sharedImages, labRoot].compactMap { $0 },
                     lessonPlanRoot: lessonPlanRoot
@@ -844,34 +828,111 @@ final class MarkdownLocalImageLoader: NSObject, WKURLSchemeHandler {
         requests.removeValue(forKey: ObjectIdentifier(urlSchemeTask as AnyObject))?.cancel()
     }
 
+    nonisolated static let lessonPictureCache: NSCache<NSString, NSURL> = {
+        let cache = NSCache<NSString, NSURL>()
+        cache.countLimit = 256
+        return cache
+    }()
+
     nonisolated static func readImage(
+        rawPath: String? = nil,
         path: String,
         directory: URL,
         allowedRoots: [URL],
         lessonPlanRoot: URL?
     ) -> (Data, String)? {
         let root = directory.resolvingSymlinksInPath().standardizedFileURL
-        let candidate = NSString(string: path).isAbsolutePath
-            ? URL(fileURLWithPath: path) : root.appendingPathComponent(path)
-        let url = candidate.resolvingSymlinksInPath().standardizedFileURL
+        let isAbsolute = NSString(string: path).isAbsolutePath
+        let candidate = isAbsolute ? URL(fileURLWithPath: path) : root.appendingPathComponent(path)
+        var url = candidate.resolvingSymlinksInPath().standardizedFileURL
+        let lessonComponents = lessonPlanRoot?.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+        func isAllowedLessonPicture(_ target: URL) -> Bool {
+            lessonComponents.map { components in
+                target.pathComponents.starts(with: components)
+                    && target.pathComponents.dropFirst(components.count).dropLast().contains {
+                        $0.caseInsensitiveCompare("Pic") == .orderedSame
+                    }
+            } ?? false
+        }
+        if !isAbsolute, let lessonPlanRoot, !FileManager.default.fileExists(atPath: url.path),
+           path.split(separator: "/").dropLast().contains(where: { $0.caseInsensitiveCompare("Pic") == .orderedSame }) {
+            let cacheKey = "\(lessonPlanRoot.path)|\(path)" as NSString
+            if let cached = lessonPictureCache.object(forKey: cacheKey) as URL?,
+               FileManager.default.fileExists(atPath: cached.path) {
+                url = cached
+            } else if let folders = try? FileManager.default.contentsOfDirectory(
+                at: lessonPlanRoot, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]
+            ) {
+                for folder in folders {
+                    guard (try? folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
+                    let resolved = folder.appendingPathComponent(path).resolvingSymlinksInPath().standardizedFileURL
+                    if isAllowedLessonPicture(resolved), FileManager.default.fileExists(atPath: resolved.path) {
+                        lessonPictureCache.setObject(resolved as NSURL, forKey: cacheKey)
+                        url = resolved
+                        break
+                    }
+                }
+            }
+        }
         let isInAllowedRoot = ([root] + allowedRoots).contains {
             url.pathComponents.starts(with: $0.resolvingSymlinksInPath().standardizedFileURL.pathComponents)
         }
-        let lessonComponents = lessonPlanRoot?.resolvingSymlinksInPath().standardizedFileURL.pathComponents
-        let isLessonPicture = lessonComponents.map { components in
-            url.pathComponents.starts(with: components)
-                && url.pathComponents.dropFirst(components.count).dropLast().contains {
-                    $0.caseInsensitiveCompare("Pic") == .orderedSame
-                }
-        } ?? false
-        guard isInAllowedRoot || isLessonPicture else { return nil }
+        let isLessonPicture = isAllowedLessonPicture(url)
+        func reportFailure(_ reason: String) {
+            let exists = FileManager.default.fileExists(atPath: url.path)
+            let rootsText = allowedRoots.map(\.path).joined(separator: ", ")
+            let report = """
+            # 诊断·图片
+
+            - 失败原因: \(reason)
+            - Loader directory: `\(directory.path)`
+            - 规范化 root: `\(root.path)`
+            - 原始 path: `\(rawPath ?? path)`
+            - 解码后 path: `\(path)`
+            - 拼接最终 url: `\(url.path)`
+            - 文件存在: \(exists ? "是" : "否")
+            - isInAllowedRoot: \(isInAllowedRoot ? "是" : "否")
+            - isLessonPicture: \(isLessonPicture ? "是" : "否")
+            - lessonPlanRoot: `\(lessonPlanRoot?.path ?? "nil")`
+            - allowedRoots: `\(rootsText.isEmpty ? "空" : rootsText)`
+            """
+            Self.writeFailureReport(report)
+        }
+        guard isInAllowedRoot || isLessonPicture else {
+            reportFailure("路径未通过允许目录校验")
+            return nil
+        }
         let didAccess = directory.startAccessingSecurityScopedResource()
         defer { if didAccess { directory.stopAccessingSecurityScopedResource() } }
         let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-        guard values?.isRegularFile == true, let size = values?.fileSize, size <= 32 * 1024 * 1024,
-              let type = UTType(filenameExtension: url.pathExtension), type.conforms(to: .image),
-              type != .svg, let mime = type.preferredMIMEType,
-              let data = try? Data(contentsOf: url), data.count <= 32 * 1024 * 1024 else { return nil }
+        guard values?.isRegularFile == true, let size = values?.fileSize, size <= 32 * 1024 * 1024 else {
+            reportFailure("文件不存在、非常规文件或超过 32MB")
+            return nil
+        }
+        guard let type = UTType(filenameExtension: url.pathExtension), type.conforms(to: .image),
+              type != .svg, let mime = type.preferredMIMEType else {
+            reportFailure("图片扩展名或 UTType 不受支持: \(url.pathExtension)")
+            return nil
+        }
+        guard let data = try? Data(contentsOf: url), data.count <= 32 * 1024 * 1024 else {
+            reportFailure("Data(contentsOf:) 读取失败")
+            return nil
+        }
         return (data, mime)
+    }
+
+    private nonisolated static func writeFailureReport(_ report: String) {
+        do {
+            let url = try ArchiveStorage.ensureWorkspace().appendingPathComponent("检测.md")
+            try report.write(to: url, atomically: true, encoding: .utf8)
+        } catch {
+            if let fallback = try? FileManager.default.url(
+                for: .applicationSupportDirectory, in: .userDomainMask,
+                appropriateFor: nil, create: true
+            ).appendingPathComponent("ATeaching", isDirectory: true) {
+                try? FileManager.default.createDirectory(at: fallback, withIntermediateDirectories: true)
+                try? report.write(to: fallback.appendingPathComponent("检测.md"), atomically: true, encoding: .utf8)
+            }
+        }
     }
 }

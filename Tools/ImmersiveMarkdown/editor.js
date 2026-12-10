@@ -12,7 +12,6 @@ import "../../ATeaching/MarkdownAssets/markdown-content.js"
 import "../../ATeaching/MarkdownAssets/markdown-shared.css"
 import "./editor.css"
 import {installScrollThumb} from "./scroll-thumb.js"
-import {createBodyFlickerDiagnostics} from "./body-flicker-diagnostics.js"
 import {createStructuredLecture} from "./structured-lecture.js"
 import {createLessonInk} from "./lesson-ink.js"
 
@@ -1389,14 +1388,10 @@ function createMosaicEditor(parent, doc, bridge) {
   return view
 }
 
-const bodyFlickerDiagnostics = createBodyFlickerDiagnostics((sourceEpoch, events) => {
-  send({kind: "bodyFlickerTrace", epoch: sourceEpoch, events})
-})
 let lecturePresentation
 let clickDiagnostics
 window.immersive = {
   quickInput: configureQuickInput,
-  diagnoseBodyFlicker(enabled) { bodyFlickerDiagnostics.setEnabled(enabled && classroomHierarchy) },
   setLessonInk(settings) {
     const wasBlocked = lessonInk.blocksEditing()
     lessonInk.configure(settings)
@@ -1565,7 +1560,6 @@ window.immersive = {
         EditorView.contentAttributes.of({"aria-label": "Markdown 沉浸编辑", spellcheck: "false"}),
         EditorView.updateListener.of(update => {
           structuredLecture.update(update)
-          if (classroomHierarchy) bodyFlickerDiagnostics.update(update)
           clickDiagnostics?.transaction(update)
           if ((update.docChanged || update.selectionSet) &&
               !update.transactions.some(tr => tr.isUserEvent("input.type.compose"))) inputRevision++
@@ -1601,8 +1595,6 @@ window.immersive = {
     }
     lessonInk.attach(editor.scrollDOM)
     structuredLecture.mount(editor)
-    if (classroomHierarchy) bodyFlickerDiagnostics.mount(editor, epoch)
-    else bodyFlickerDiagnostics.setEnabled(false)
     editor.dom.addEventListener("keydown", event => {
       if (event.key === "Escape") {
         if (lessonInk.blocksEditing()) {
