@@ -987,14 +987,18 @@ nonisolated struct TeachingMarkdownLabDocument {
         guard let components = URLComponents(string: value), components.scheme == nil, components.host == nil,
               !components.path.isEmpty, !components.path.hasPrefix("/") else { return nil }
 
+        let parentComponents = components.path.split(separator: "/").dropLast()
+        if parentComponents.contains(where: {
+            $0.caseInsensitiveCompare("Pic") == .orderedSame || $0 == "Markdown图片"
+        }) {
+            return nil
+        }
+
         let fm = FileManager.default
         let resolved = URL(fileURLWithPath: components.path, relativeTo: origin).standardizedFileURL
         if !fm.fileExists(atPath: resolved.path) {
             let inTarget = URL(fileURLWithPath: components.path, relativeTo: target).standardizedFileURL
             if fm.fileExists(atPath: inTarget.path) {
-                return nil
-            }
-            if components.path.split(separator: "/").dropLast().contains(where: { $0.caseInsensitiveCompare("Pic") == .orderedSame }) {
                 return nil
             }
         }
