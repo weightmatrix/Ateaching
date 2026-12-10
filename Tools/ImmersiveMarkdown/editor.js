@@ -1,9 +1,10 @@
-import {EditorView, Decoration, ViewPlugin, WidgetType, highlightSpecialChars, keymap} from "@codemirror/view"
-import {Compartment, EditorSelection, EditorState, Prec, StateEffect, StateField, Transaction} from "@codemirror/state"
+import {EditorView, Decoration, ViewPlugin, WidgetType, highlightSpecialChars, keymap, lineNumbers} from "@codemirror/view"
+import {Compartment, EditorSelection, EditorState, Facet, Prec, StateEffect, StateField, Transaction} from "@codemirror/state"
 import {foldService, foldKeymap, foldedRanges, unfoldEffect, ensureSyntaxTree, syntaxTree} from "@codemirror/language"
 import {markdown} from "@codemirror/lang-markdown"
 import {GFM} from "@lezer/markdown"
 import {basicSetup} from "codemirror"
+import {undo, redo} from "@codemirror/commands"
 import katex from "katex"
 import "katex/dist/katex.min.css"
 import "katex/contrib/mhchem"
@@ -408,6 +409,7 @@ const spanStyles = {
   InlineKeyboard: "md-code", InlineSmall: "md-small", WikiLink: "md-link", FootnoteReference: "md-footnote"
 }
 const headingLevel = name => /^(?:ATX|Setext)Heading([1-6])$/.exec(name)?.[1] * 1 || 0
+const mosaicSource = Facet.define({combine: values => values[0]})
 
 const lectureSectionsCache = new WeakMap()
 
@@ -502,6 +504,9 @@ const preview = ViewPlugin.fromClass(class {
   compute(view) {
     this.composing = view.composing
     const {state} = view
+    const mosaic = state.facet(mosaicSource)
+    const listDepthOffset = mosaic?.level >= 7 && mosaic.level <= 11 ? mosaic.level - 7 : 0
+    const bodyLevel = depth => 6 + Math.min(5, depth + listDepthOffset)
     const composing = classroomHierarchy && (view.composing || view.dom.classList.contains("md-ime-composing"))
     if (!view.hasFocus && !composing) {
       this.editingCursors = []
@@ -613,7 +618,8 @@ const preview = ViewPlugin.fromClass(class {
     const headingLabel = (level, from) => {
       const template = levelPrefixes[level - 1]
       if (!template) return ""
-      const ordinal = levelPrefixUsesOrdinal(template) ? headingPrefixOrdinal(state, from) : 1
+      const ordinal = levelPrefixUsesOrdinal(template)
+        ? headingPrefixOrdinal(mosaic ? editor.state : state, mosaic ? mosaic.from() + from : from) : 1
       return levelPrefixLabel(template, ordinal)
     }
     const prefixWidths = new Map()
@@ -673,7 +679,7 @@ const preview = ViewPlugin.fromClass(class {
             return [12, width ? width + "px" : ""]
           }
           if (depth > 0) {
-            const level = 6 + Math.min(5, depth)
+            const level = bodyLevel(depth)
             let item = cursor
             while (item && item.name !== "ListItem") item = item.parent
             const itemLine = item ? state.doc.lineAt(item.from) : line
@@ -740,7 +746,7 @@ const preview = ViewPlugin.fromClass(class {
               layoutAfterPreviousContent(from, to, visible)
             }
             const level = depth > 0
-              ? 6 + Math.min(5, depth)
+              ? bodyLevel(depth)
               : (name === "Paragraph" && isImageOnlyParagraph(node.node) ? previousLineIndentLevel(from) : 13)
             layoutBlock(from, to, level, visible)
           }
@@ -812,7 +818,7 @@ const preview = ViewPlugin.fromClass(class {
               if (parent.name === "ListItem") depth++
               if (parent.name === "Blockquote") quoted = true
             }
-            if (!quoted) layoutBlock(from, to, depth > 0 ? 6 + Math.min(5, depth) : 13, visible)
+            if (!quoted) layoutBlock(from, to, depth > 0 ? bodyLevel(depth) : 13, visible)
           }
           if (task) {
             if (classroomHierarchy) concealHierarchy(from, end)
@@ -826,7 +832,7 @@ const preview = ViewPlugin.fromClass(class {
               for (let parent = list; parent; parent = parent.parent) {
                 if (parent.name === "BulletList" || parent.name === "OrderedList") listDepth++
               }
-              template = levelPrefixes[5 + Math.min(5, Math.max(1, listDepth))]
+              template = levelPrefixes[bodyLevel(Math.max(1, listDepth)) - 1]
             }
             const ordinal = template && levelPrefixUsesOrdinal(template) && list ? listPrefixOrdinal(state, list, item) : 1
             const label = template ? levelPrefixLabel(template, ordinal) : listMarker(state, node.node)
@@ -1024,7 +1030,10 @@ const preview = ViewPlugin.fromClass(class {
       }
     })
     if (classroomHierarchy && lectureDecorationLevels.size) {
-      const sections = lectureSections(syntaxTree(state)).filter(section => lectureDecorationLevels.has(section.level))
+      const sections = lectureSections(syntaxTree(state))
+        .map(section => listDepthOffset && section.level >= 7 && section.level <= 11
+          ? {...section, level: bodyLevel(section.level - 6)} : section)
+        .filter(section => lectureDecorationLevels.has(section.level))
       for (const visible of view.visibleRanges) {
         let index = 0
         let regions = []
@@ -1115,6 +1124,7 @@ const send = payload => host?.postMessage(payload)
 const remote = Transaction.remote
 const lessonInkEditing = new Compartment()
 const lessonInk = createLessonInk(() => send({kind: "lessonInkEscape", epoch}))
+let classroomClipboardPaste
 function lessonInkInputExtensions(blocked) {
   return [EditorState.readOnly.of(blocked), EditorView.editable.of(!blocked)]
 }
@@ -1232,14 +1242,79 @@ function editAt(offset, focus) {
   if (focus) editor.focus()
 }
 const structuredLecture = createStructuredLecture({
-  katex, edit: editAt,
+  edit: editAt, createEditor: createMosaicEditor,
+  highlight(view, from, to) { view.dispatch({effects: updateSearch.of([from, to])}) },
   moved(offset) {
     const line = editor.state.doc.lineAt(offset).number - 1
     lastScrollLine = line
     send({kind: "scroll", epoch, line})
-  },
-  openLink: url => send({kind: "link", epoch, url})
+  }
 })
+
+function createMosaicEditor(parent, doc, bridge) {
+  const onRoot = command => view => {
+    if (!view.composing) return structuredLecture.run(view, command)
+    return false
+  }
+  const view = new EditorView({
+    parent, doc,
+    dispatchTransactions: bridge.dispatch,
+    extensions: [
+      mosaicSource.of(bridge),
+      Prec.highest(keymap.of([
+        {key: "Enter", run: onRoot(view => classroomEnter(view, isProtectedH3))},
+        {key: "ArrowLeft", run: onRoot(classroomLeft)},
+        {key: "Backspace", run: onRoot(deleteClassroomLine)},
+        {key: "Mod-z", run: onRoot(undo), shift: onRoot(redo)},
+        {key: "Tab", run: onRoot(hierarchyTab(false, {
+          classroom: true, isProtectedH3Line: (row, state) => isProtectedH3(state, row)
+        })), shift: onRoot(hierarchyTab(true, {
+          classroom: true, isProtectedH3Line: (row, state) => isProtectedH3(state, row)
+        }))}
+      ])),
+      basicSetup,
+      Prec.high(lineNumbers({
+        formatNumber: localRow => String(editor.state.doc.lineAt(bridge.from()).number + localRow - 1)
+      })),
+      markdown({extensions: [GFM, formula, teachingInline, {remove: ["IndentedCode"]}]}),
+      EditorView.lineWrapping, nativeSearch, preview, followLink, quickInput,
+      EditorView.contentAttributes.of({"aria-label": "错落卡片编辑", spellcheck: "false"}),
+      EditorView.domEventObservers({
+        focus(_event, view) {
+          const {main} = view.state.selection
+          editor.dispatch({selection: {anchor: bridge.from() + main.anchor, head: bridge.from() + main.head}})
+          bridge.focus()
+        },
+        compositionstart(_event, view) { view.dom.classList.add("md-ime-composing") },
+        compositionend(_event, view) {
+          view.dom.classList.remove("md-ime-composing")
+          finishQuickInputComposition(view)
+        },
+        blur(_event, view) { view.dom.classList.remove("md-ime-composing") }
+      }),
+      EditorView.domEventHandlers({
+        keydown(event, view) {
+          if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.isComposing) return false
+          const key = event.key.toLowerCase()
+          if (key === markdownShortcuts.plain) {
+            return structuredLecture.run(view, root => usePlainBody(root, true, row => isProtectedH3(root.state, row)))
+          }
+          if (key === markdownShortcuts.continue) {
+            return structuredLecture.run(view, root => continueOrdinal(root, nextNumberedPrefix))
+          }
+          return false
+        },
+        contextmenu(event) {
+          if (!host) return false
+          window.immersive.requestMenu(event.clientX, event.clientY)
+          return true
+        }
+      })
+    ]
+  })
+  view.dom.addEventListener("paste", classroomClipboardPaste, true)
+  return view
+}
 
 const bodyFlickerDiagnostics = createBodyFlickerDiagnostics((sourceEpoch, events) => {
   send({kind: "bodyFlickerTrace", epoch: sourceEpoch, events})
@@ -1275,7 +1350,7 @@ window.immersive = {
     const from = doc.line(s).from
     let to = doc.line(e).to
     if (!text && to < doc.length) to += 1
-    editor.focus()
+    if (!structuredLecture.focus()) editor.focus()
     editor.dispatch({
       changes: {from, to, insert: text},
       selection: {anchor: Math.min(from + text.length, editor.state.doc.length - (to - from) + text.length)},
@@ -1288,7 +1363,7 @@ window.immersive = {
     const row = Math.max(1, Math.min(lineNumber, doc.lines))
     const line = doc.line(row)
     const insert = "\n" + text
-    editor.focus()
+    if (!structuredLecture.focus()) editor.focus()
     editor.dispatch({
       changes: {from: line.to, to: line.to, insert},
       selection: {anchor: line.to + insert.length},
@@ -1301,7 +1376,7 @@ window.immersive = {
     const selection = useMenu ? menuSelection.selection : editor.state.selection
     menuSelection = undefined
     const state = editor.state
-    editor.focus()
+    if (!structuredLecture.focus()) editor.focus()
     if (image) {
       const {from, to} = selection.main
       const insert = to === state.doc.lineAt(to).to ? text + "\n" : text
@@ -1415,6 +1490,7 @@ window.immersive = {
         nativeMenu ? EditorView.editorAttributes.of({class: "md-scroll-thumb-enabled"}) : [],
         EditorView.contentAttributes.of({"aria-label": "Markdown 沉浸编辑", spellcheck: "false"}),
         EditorView.updateListener.of(update => {
+          structuredLecture.update(update)
           if (classroomHierarchy) bodyFlickerDiagnostics.update(update)
           clickDiagnostics?.transaction(update)
           if ((update.docChanged || update.selectionSet) &&
@@ -1464,7 +1540,7 @@ window.immersive = {
         }
       }
     }, true)
-    editor.dom.addEventListener("paste", event => {
+    classroomClipboardPaste = event => {
       if (!host || lessonInk.blocksEditing()) return
       const item = [...(event.clipboardData?.items ?? [])].find(item => item.type.startsWith("image/"))
       const pasted = !item && requiresH3ForImages ? event.clipboardData?.getData("text/plain") : ""
@@ -1488,7 +1564,8 @@ window.immersive = {
         }
         reader.readAsDataURL(file)
       }
-    }, true)
+    }
+    editor.dom.addEventListener("paste", classroomClipboardPaste, true)
     if (line > 0) {
       const anchor = editor.state.doc.line(Math.min(line + 1, editor.state.doc.lines)).from
       editor.dispatch({effects: EditorView.scrollIntoView(anchor, {y: "start"})})
@@ -1501,6 +1578,7 @@ window.immersive = {
     document.documentElement.classList.toggle("hide-line-numbers", !lineNumbers)
     document.documentElement.classList.toggle("dark", dark)
     const indicator = properties["--lecture-edit-indicator"]
+    structuredLecture.configure(properties)
     document.documentElement.classList.toggle("md-editor-indicator-off", indicator === "off")
     document.documentElement.classList.toggle("md-editor-indicator-wash", indicator === "wash")
     const nextGeometry = JSON.stringify(Object.entries(properties).filter(([key]) =>
@@ -1549,7 +1627,7 @@ window.immersive = {
   reveal(offset, start, end) {
     if (!editor) return
     const anchor = Math.min(Math.max(0, offset), editor.state.doc.length)
-    if (structuredLecture.reveal(anchor, start >= 0)) return
+    if (structuredLecture.reveal(anchor, start, end)) return
     clickDiagnostics?.reveal(anchor)
     const effects = [updateSearch.of([start, end]), EditorView.scrollIntoView(anchor, {y: "center"})]
     foldedRanges(editor.state).between(anchor, anchor, (from, to) => effects.push(unfoldEffect.of({from, to})))
@@ -1558,7 +1636,9 @@ window.immersive = {
       effects
     })
   },
-  highlight(from, to) { editor?.dispatch({effects: updateSearch.of([from, to])}) },
+  highlight(from, to) {
+    if (!structuredLecture.highlight(from, to)) editor?.dispatch({effects: updateSearch.of([from, to])})
+  },
   shortcuts(keys) { markdownShortcuts = keys },
   setProtectedH3Lines(lines, source, sourceEpoch) {
     if (classroomHierarchy && editor && sourceEpoch === epoch &&

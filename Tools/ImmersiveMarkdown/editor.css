@@ -269,73 +269,87 @@ html:not(.md-editor-indicator-off, .md-editor-indicator-wash) .cm-editor .md-cla
 
 .cm-editor .md-classroom-plain-marker { font-size: 0; line-height: 0; padding-block: 0; }
 
-/* The separate Mosaic reading surface. */
+/* Mosaic editors share the main document while the card grid owns layout. */
 main { position: relative; }
 .cm-editor.md-structure-source-hidden { visibility: hidden; pointer-events: none; }
 .md-structure-panel {
   position: absolute; inset: 0; overflow: auto; overscroll-behavior: contain;
   background: var(--paper); color: var(--ink);
   font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+  --mosaic-visible-columns: var(--mosaic-columns, 3);
 }
-.md-structure-panel[hidden], .md-structure-return[hidden] { display: none; }
+.md-structure-panel[hidden] { display: none; }
 .md-structure-guide {
-  display: flex; gap: 7px; flex-wrap: wrap; align-items: center;
-  position: sticky; top: 0; z-index: 2;
-  padding: 10px clamp(12px, 3vw, 40px);
-  background: color-mix(in srgb, var(--paper) 92%, transparent);
-  backdrop-filter: blur(14px);
+  position: sticky; top: 0; z-index: 4;
+  padding: 8px clamp(12px, 3vw, 38px);
+  height: 42px;
+  box-sizing: border-box;
+  background: var(--paper);
 }
-.md-structure-guide select, .md-structure-guide button, .md-structure-return {
-  border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
-  background: color-mix(in srgb, var(--paper) 90%, var(--ink));
-  color: var(--ink); border-radius: 16px; font: inherit;
-  font-size: 13px; padding: 6px 11px;
+.md-structure-guide select {
+  max-width: min(100%, 320px);
+  border: 1px solid var(--line); border-radius: 8px;
+  background: var(--paper); color: var(--ink); font: inherit;
 }
-.md-structure-guide select { max-width: min(100%, 320px); margin-inline-end: auto; }
-.md-structure-guide button:disabled { opacity: 0.4; }
-.md-structure-return { position: absolute; z-index: 3; inset: auto 16px 16px auto; }
 .md-structure-page {
-  max-width: var(--lecture-width, 1120px); margin-inline: auto;
-  padding: 12px clamp(12px, var(--lecture-padding, 3vw), 64px) 44px;
+  max-width: var(--lecture-width, 1120px);
+  margin-inline: auto;
+  padding: 0 clamp(12px, var(--lecture-padding, 3vw), 64px) 42px;
 }
-.md-structure-hero {
-  border-radius: 24px; color: #fff;
-  padding: clamp(22px, 4vw, 52px); margin-block-end: 24px;
-  background: radial-gradient(ellipse at 100% -40%, #728fd2, transparent 65%),
-    linear-gradient(125deg, #172744, #375c9d);
+.md-mosaic-grid {
+  display: grid;
+  grid-template-columns: repeat(var(--mosaic-visible-columns), minmax(0, 1fr));
+  gap: var(--mosaic-gap, 10px);
+  align-items: start;
 }
-.md-structure-panel[data-presentation=mosaic] .md-structure-hero {
-  background: radial-gradient(ellipse at 100% -25%, #607f73, transparent 70%),
-    linear-gradient(125deg, #182c30, #345850);
+.md-mosaic-card, .md-mosaic-dock[data-merge] {
+  box-sizing: border-box;
+  min-width: 0;
+  padding: var(--mosaic-padding, 14px);
+  border: 1px solid var(--mosaic-border, transparent);
+  border-radius: var(--mosaic-radius, 16px);
+  background: var(--mosaic-bg, transparent);
+  box-shadow: var(--mosaic-shadow, none);
+  margin-inline-start: min(var(--mosaic-card-indent, 0px), 45%);
 }
-.md-structure-hero p { margin: 0 0 9px; color: #e3ebf7; font-size: 14px; }
-.md-structure-hero h1 { margin: 0; font-size: clamp(26px, 4vw, 48px); line-height: 1.15; overflow-wrap: anywhere; }
-.md-structure-group { margin-block-end: 22px; }
-.md-structure-group h2 { font-size: 18px; margin: 0 0 9px; color: var(--h4-color, var(--ink)); }
-.md-structure-grid { display: grid; grid-template-columns: repeat(12,minmax(0,1fr)); gap: 10px; align-items: start; }
-.md-structure-card {
-  min-width: 0; grid-column: span 6; padding: 13px 16px; border-radius: 16px;
-  background: color-mix(in srgb, var(--paper) 91%, var(--ink));
-  overflow-wrap: anywhere;
+.md-mosaic-card[data-role=single] { margin-block-end: var(--mosaic-gap, 10px); }
+.md-mosaic-dock {
+  position: sticky; top: 42px; z-index: 3;
+  background: var(--paper);
 }
-.md-structure-card.md-structure-wide { grid-column: 1 / -1; }
-.md-structure-card.md-structure-small { grid-column: span 3; }
-.md-structure-panel[data-presentation=mosaic] .md-structure-card:nth-child(3n + 1) {
-  background: color-mix(in srgb, var(--paper) 86%, #648f83);
+.md-mosaic-dock[data-merge] {
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+  border-block-end: 0;
+  padding-block-end: 0;
+  background: linear-gradient(var(--mosaic-bg, transparent), var(--mosaic-bg, transparent)), var(--paper);
+  clip-path: inset(-60px -60px 0 -60px);
 }
-.md-structure-card h3 { font-size: 14px; margin: 0 0 7px; color: var(--h5-color, var(--ink)); }
-.md-structure-content { font-size: clamp(17px, 2vw, 23px); line-height: 1.45; font-weight: 620; }
-.md-structure-extra { font-size: 15px; line-height: 1.6; margin-top: 8px; }
-.md-structure-content, .md-structure-extra { overflow-x: auto; }
-.md-structure-extra > :first-child { margin-top: 0; }
-.md-structure-extra > :last-child { margin-bottom: 0; }
-.md-structure-extra img { max-width: 100%; height: auto; }
-.md-structure-extra pre { white-space: pre-wrap; }
-.md-structure-extra table { border-collapse: collapse; max-width: 100%; }
-.md-structure-extra :is(td, th) { padding: 5px 8px; border: 1px solid color-mix(in srgb, currentColor 24%, transparent); }
-@media (max-width: 700px) {
-  .md-structure-card.md-structure-small { grid-column: span 6; }
+.md-mosaic-dock[data-merge=multi] {
+  width: calc((100% - (var(--mosaic-visible-columns) - 1) * var(--mosaic-gap, 10px)) / var(--mosaic-visible-columns));
 }
-@media (max-width: 440px) {
-  .md-structure-card:not(.md-structure-small) { grid-column: 1 / -1; }
+.md-mosaic-card[data-docked] {
+  border-start-start-radius: 0;
+  border-start-end-radius: 0;
+  border-block-start: 0;
+  padding-block-start: 0;
+}
+.md-mosaic-leaf { min-width: 0; }
+.md-mosaic-leaf .cm-editor, .md-mosaic-leaf .cm-scroller { height: auto; overflow: visible; }
+.md-mosaic-leaf .cm-editor .cm-content { padding-block: 0; }
+.md-lecture-editor.md-lecture-bounded .md-mosaic-leaf .cm-editor .cm-content {
+  padding-inline: 0;
+  max-width: none;
+}
+.md-mosaic-leaf .cm-editor .cm-line { --md-indent: 0px !important; }
+.md-mosaic-leaf .cm-editor .cm-gutters { background: transparent; border-color: transparent; }
+.md-mosaic-leaf .cm-editor .md-classroom-list-marker {
+  --list-indent: 0ch !important;
+  --list-hang: var(--list-marker-width, 3ch) !important;
+}
+@media (max-width: 850px) {
+  .md-structure-panel { --mosaic-visible-columns: min(2, var(--mosaic-columns, 3)); }
+}
+@media (max-width: 540px) {
+  .md-structure-panel { --mosaic-visible-columns: 1; }
 }

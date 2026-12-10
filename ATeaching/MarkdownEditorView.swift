@@ -500,6 +500,62 @@ struct MarkdownLectureLayout: Codable, Hashable {
 
     var presentation: Presentation?
 
+    struct Mosaic: Codable, Hashable {
+        enum Role: String, Codable, CaseIterable, Identifiable {
+            case sticky, single, bare, multi, follow
+            var id: Self { self }
+            var label: String {
+                switch self {
+                case .sticky: "磁吸标题"
+                case .single: "独框"
+                case .bare: "无框"
+                case .multi: "多框"
+                case .follow: "跟随上一框体"
+                }
+            }
+        }
+
+        enum ShadowDirection: String, Codable, CaseIterable, Identifiable {
+            case down, up, left, right
+            var id: Self { self }
+            var label: String {
+                switch self {
+                case .down: "下"
+                case .up: "上"
+                case .left: "左"
+                case .right: "右"
+                }
+            }
+            var offsets: (x: Double, y: Double) {
+                switch self {
+                case .down: (0, 1)
+                case .up: (0, -1)
+                case .left: (-1, 0)
+                case .right: (1, 0)
+                }
+            }
+        }
+
+        var roles: [Int: Role] = [:]
+        var columns = 3
+        var gap: Double = 10
+        var backgroundEnabled = true
+        var background: MarkdownColorRecord?
+        var borderEnabled = false
+        var border: MarkdownColorRecord?
+        var cornerRadius: Double = 16
+        var padding: Double = 14
+        var shadowSize: Double = 0
+        var shadowDirection = ShadowDirection.down
+
+        func role(_ level: Int) -> Role {
+            roles[level] ?? (level == 2 ? .sticky : level == 3 ? .single :
+                (5...11).contains(level) ? .multi : level == 12 ? .follow : .bare)
+        }
+    }
+
+    var mosaic: Mosaic?
+
     var limitsWidth = false
     var width: Double = 880
     var sidePadding: Double = 20
@@ -681,6 +737,22 @@ extension MarkdownDocumentStyle {
         if lecture.limitsWidth {
             properties["--lecture-width"] = "\(min(1400, max(420, lecture.width)))px"
             properties["--lecture-padding"] = "\(min(64, max(0, lecture.sidePadding)))px"
+        }
+        if lecture.presentation == .mosaic {
+            let mosaic = lecture.mosaic ?? MarkdownLectureLayout.Mosaic()
+            let shadow = min(40, max(0, mosaic.shadowSize))
+            let direction = mosaic.shadowDirection.offsets
+            properties["--mosaic-roles"] = (1...12).map { mosaic.role($0).rawValue }.joined(separator: " ")
+            properties["--mosaic-columns"] = "\(min(4, max(1, mosaic.columns)))"
+            properties["--mosaic-gap"] = "\(min(48, max(0, mosaic.gap)))px"
+            properties["--mosaic-bg"] = mosaic.backgroundEnabled
+                ? color(mosaic.background, fallback: "color-mix(in srgb,var(--paper) 92%,var(--ink))") : "transparent"
+            properties["--mosaic-border"] = mosaic.borderEnabled
+                ? color(mosaic.border, fallback: "var(--line)") : "transparent"
+            properties["--mosaic-radius"] = "\(min(48, max(0, mosaic.cornerRadius)))px"
+            properties["--mosaic-padding"] = "\(min(64, max(0, mosaic.padding)))px"
+            properties["--mosaic-shadow"] = shadow > 0
+                ? "\(direction.x * shadow / 3)px \(direction.y * shadow / 3)px \(shadow)px #0003" : "none"
         }
         if lecture.styledNumbers {
             properties["--lecture-number-size"] = "\(min(1.2, max(0.55, lecture.numberScale)))em"
@@ -3677,6 +3749,9 @@ struct MarkdownStyleSettingsView: View {
                     lectureNumber("左右留白", layout.sidePadding, range: 0...64)
                 }
             }
+            if documentStyle.lectureLayout.presentation == .mosaic {
+                mosaicSettings
+            }
         }
         .padding(14)
         .markdownStyleSurface(radius: 18)
@@ -3685,6 +3760,50 @@ struct MarkdownStyleSettingsView: View {
     private func lectureNumber(_ title: String, _ value: Binding<Double>, range: ClosedRange<Double>) -> some View {
         MarkdownStyleNumberField(title: title, unit: "px", value: value, range: range, presets: [])
             .frame(maxWidth: .infinity)
+    }
+
+    private var mosaicSettings: some View {
+        let mosaic = Binding(
+            get: { documentStyle.lectureLayout.mosaic ?? MarkdownLectureLayout.Mosaic() },
+            set: { documentStyle.lectureLayout.mosaic = $0 }
+        )
+        let value = mosaic.wrappedValue
+        return DisclosureGroup("错落卡片细节") {
+            VStack(alignment: .leading, spacing: 10) {
+                Picker("每行最多框数", selection: mosaic.columns) {
+                    ForEach(1...4, id: \.self) { Text("\($0)").tag($0) }
+                }
+                HStack {
+                    lectureNumber("框间距", mosaic.gap, range: 0...48)
+                    lectureNumber("圆角", mosaic.cornerRadius, range: 0...48)
+                    lectureNumber("框内留白", mosaic.padding, range: 0...64)
+                }
+                Toggle("框体背景", isOn: mosaic.backgroundEnabled)
+                if value.backgroundEnabled {
+                    ColorPicker("背景色", selection: lectureColor(mosaic.background, fallback: 0xE8EDF1), supportsOpacity: false)
+                }
+                Toggle("框体边框", isOn: mosaic.borderEnabled)
+                if value.borderEnabled {
+                    ColorPicker("边框色", selection: lectureColor(mosaic.border, fallback: 0x9DAFBE), supportsOpacity: false)
+                }
+                HStack {
+                    lectureNumber("阴影大小", mosaic.shadowSize, range: 0...40)
+                    Picker("阴影方向", selection: mosaic.shadowDirection) {
+                        ForEach(MarkdownLectureLayout.Mosaic.ShadowDirection.allCases) { Text($0.label).tag($0) }
+                    }
+                }
+                Divider()
+                ForEach(1...12, id: \.self) { level in
+                    Picker(MarkdownStyleRole.layoutRoles[level - 1].rawValue, selection: Binding(
+                        get: { mosaic.wrappedValue.role(level) },
+                        set: { mosaic.wrappedValue.roles[level] = $0 }
+                    )) {
+                        ForEach(MarkdownLectureLayout.Mosaic.Role.allCases) { Text($0.label).tag($0) }
+                    }
+                }
+            }
+            .padding(.top, 8)
+        }
     }
 
     private var lectureHighlightSection: some View {

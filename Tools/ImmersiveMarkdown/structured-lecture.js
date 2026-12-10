@@ -1,249 +1,384 @@
-import {GFM, parser} from "@lezer/markdown"
-import marked from "../../ATeaching/MarkdownAssets/marked.min.js"
+import {EditorSelection, Transaction} from "@codemirror/state"
+import {syntaxTree} from "@codemirror/language"
 
-const lectureParser = parser.configure(GFM)
 const headingDepth = /^(?:ATX|Setext)Heading([1-6])$/
-function element(tag, text, className) {
+const layouts = new WeakMap()
+const defaultRoles = ["follow", "bare", "sticky", "single", "bare",
+  "multi", "multi", "multi", "multi", "multi", "multi", "multi", "follow"]
+
+function documentLayout(state) {
+  const tree = syntaxTree(state)
+  if (layouts.has(tree)) return layouts.get(tree)
+  const {doc} = state
+  const entries = new Map()
+  tree.iterate({enter(node) {
+    const level = Number(headingDepth.exec(node.name)?.[1] ?? 0)
+    if (level && node.node.parent?.name === "Document") {
+      const line = doc.lineAt(node.from)
+      entries.set(line.from, {level, title: line.text.replace(/^\s*#{1,6}\s*/, "")})
+      if (level === 2 && line.to < doc.length) {
+        const next = doc.lineAt(Math.max(node.from, node.to - 1)).to + 1
+        if (next < doc.length) entries.set(next, {level: 0})
+      }
+      return false
+    }
+    if (node.name === "ListItem" || node.name === "Blockquote") {
+      let depth = 1
+      for (let parent = node.node.parent; parent; parent = parent.parent) {
+        if (parent.name === "ListItem") depth++
+      }
+      const level = node.name === "Blockquote" ? 12 : Math.min(11, 6 + depth)
+      const from = doc.lineAt(node.from).from
+      if (!entries.get(from)?.level) entries.set(from, {level})
+    }
+  }})
+  const sections = [{from: 0, title: "文档开头", leading: [], rows: []}]
+  let sticky, section = sections[0]
+  const starts = [...new Set([0, ...entries.keys()])].sort((a, b) => a - b)
+  for (let index = 0; index < starts.length; index++) {
+    const from = starts[index]
+    const entry = entries.get(from) ?? {level: 0}
+    const to = index + 1 < starts.length ? starts[index + 1] - 1 : doc.length
+    const row = {...entry, from, to}
+    if (entry.level === 1) sticky = undefined
+    if (entry.level && entry.level <= 3) {
+      if (section.rows.length) {
+        section = {from, title: entry.title, leading: sticky ? [sticky] : [], rows: []}
+        sections.push(section)
+      } else {
+        section.title = entry.title
+      }
+    }
+    if (entry.level === 2) {
+      sticky = row
+      section.leading = []
+    }
+    section.rows.push(row)
+  }
+  layouts.set(tree, sections)
+  return sections
+}
+
+// The stack only extends through adjacent levels. Plain text is already part
+// of the preceding row's source range, so it follows the same card.
+function arrange(rows, roles) {
+  const blocks = []
+  const stack = []
+  let previous = 0
+  for (const row of rows) {
+    const role = roles[row.level] ?? "follow"
+    if (role === "follow") {
+      ;(stack.at(-1)?.blocks ?? blocks).push({row})
+      continue
+    }
+    if (role === "bare" || role === "sticky") {
+      stack.length = 0
+      blocks.push({row, sticky: role === "sticky"})
+    } else {
+      while (stack.length && (row.level < stack.at(-1).level ||
+        (row.level === stack.at(-1).level && previous !== row.level) ||
+        row.level > stack.at(-1).last + 1)) stack.pop()
+      let card = stack.at(-1)
+      if (!card || (card.role !== role && previous !== row.level)) {
+        const child = {role, level: row.level, last: row.level, blocks: []}
+        ;(card?.blocks ?? blocks).push(child)
+        stack.push(child)
+        card = child
+      }
+      for (const enclosing of stack) enclosing.last = row.level
+      card.blocks.push({row})
+    }
+    previous = row.level
+  }
+  return joinAdjacentEditors(blocks)
+}
+
+function joinAdjacentEditors(blocks) {
+  const joined = []
+  for (const block of blocks) {
+    const last = joined.at(-1)
+    if (!block.row) {
+      block.blocks = joinAdjacentEditors(block.blocks)
+    } else if (!block.sticky && last?.row && !last.sticky && last.row.to + 1 === block.row.from) {
+      last.row = {...last.row, to: block.row.to}
+      continue
+    }
+    joined.push(block)
+  }
+  return joined
+}
+
+function editableRanges(blocks) {
+  return blocks.flatMap(block => block.row ? [block.row] : editableRanges(block.blocks))
+}
+
+function element(tag, className, text) {
   const node = document.createElement(tag)
+  node.className = className
   if (text) node.textContent = text
-  if (className) node.className = className
   return node
 }
 
-function makeTopics(doc) {
-  const source = doc.toString()
-  const tree = lectureParser.parse(source)
-  const topics = []
-  let section = "", topic, group, card, keyword = "", pending = 0
+export function createStructuredLecture({createEditor, edit, moved, highlight}) {
+  let root, panel, page, picker, mode, frame, active, origin, settings = ""
+  let roles = defaultRoles
+  let leaves = [], signature, topicIndex = 0, blocked = false
 
-  function addTopic(title, from) {
-    topic = {title, section, from, groups: []}
-    topics.push(topic)
-    group = card = undefined
-    keyword = ""
-  }
-  function addGroup(title = "") {
-    group = {title, cards: []}
-    topic.groups.push(group)
-    card = undefined
-  }
-  function addCard(title, body = "") {
-    if (!group) addGroup()
-    card = {title, body, extra: ""}
-    group.cards.push(card)
-  }
-  function appendProse(to) {
-    const body = source.slice(pending, to)
-      .replace(/^\s*<!--[ \t]*(?:ateaching-h3:[^\r\n]*|ateaching:plain)[ \t]*-->[ \t]*$/gm, "").trim()
-    if (!body) return
-    if (!topic) addTopic(section || "正文", pending)
-    if (!card) addCard(keyword)
-    card.extra += (card.extra ? "\n\n" : "") + body
+  const visible = () => panel && !panel.hidden
+  const atOffset = offset => leaves.find(leaf => offset >= leaf.from && offset <= leaf.to)
+  function focusLeaf(leaf, offset, focus) {
+    if (!leaf) return
+    const position = Math.max(0, Math.min(leaf.to - leaf.from, offset - leaf.from))
+    leaf.view.dispatch({selection: {anchor: position}})
+    leaf.view.dom.scrollIntoView({block: "nearest"})
+    if (focus) leaf.view.focus()
   }
 
-  for (let node = tree.topNode.firstChild; node; node = node.nextSibling) {
-    const level = Number(headingDepth.exec(node.name)?.[1])
-    if (!level) continue
-    const title = source.slice(node.from, doc.lineAt(node.from).to)
-      .replace(/^ {0,3}#{1,6}(?:[ \t]+|$)/, "").replace(/[ \t]+#+[ \t]*$/, "").trim()
-    appendProse(node.from)
-    if (level <= 5 && keyword && !card) addCard(keyword)
-    pending = node.to
-    if (level <= 2) {
-      section = title
-      topic = group = card = undefined
-      keyword = ""
-    } else if (level === 3) {
-      addTopic(title || "未命名词条", node.from)
-    } else {
-      if (!topic) addTopic(section || "正文", node.from)
-      if (level === 4) {
-        addGroup(title)
-        keyword = ""
-      } else if (level === 5) {
-        keyword = title
-        card = undefined
+  function destroyLeaves() {
+    for (const {view} of leaves) view.destroy()
+    leaves = []
+    active = undefined
+  }
+
+  function transfer(leaf, transactions) {
+    for (const tr of transactions) {
+      if (!tr.docChanged && !tr.selection) { leaf.view.update([tr]); continue }
+      origin = leaf
+      const offset = leaf.from
+      const changes = []
+      tr.changes.iterChanges((from, to, _a, _b, insert) => changes.push({from: offset + from, to: offset + to, insert}))
+      const selection = EditorSelection.create(tr.newSelection.ranges.map(range =>
+        EditorSelection.range(offset + range.anchor, offset + range.head)), tr.newSelection.mainIndex)
+      try {
+        root.dispatch({changes, selection, userEvent: tr.annotation(Transaction.userEvent)})
+      } finally {
+        origin = undefined
+      }
+      const actual = root.state.doc.sliceString(leaf.from, leaf.to)
+      if (actual === tr.newDoc.toString()) {
+        leaf.view.update([tr])
+      } else if (actual !== leaf.view.state.doc.toString()) {
+        syncLeaf(leaf, actual)
+      }
+    }
+  }
+
+  function syncLeaf(leaf, content) {
+    const state = leaf.view.state
+    if (state.doc.toString() === content) return
+    const head = Math.max(0, Math.min(content.length, root.state.selection.main.head - leaf.from))
+    leaf.view.update([state.update({
+      changes: {from: 0, to: state.doc.length, insert: content},
+      selection: {anchor: head}, annotations: Transaction.addToHistory.of(false)
+    })])
+  }
+
+  function mountLeaf(row, parent) {
+    const leaf = {from: row.from, to: row.to, level: row.level}
+    const container = element("div", "md-mosaic-leaf")
+    container.dataset.level = row.level
+    parent.append(container)
+    leaf.view = createEditor(container, root.state.doc.sliceString(row.from, row.to), {
+      level: row.level,
+      from: () => leaf.from,
+      dispatch: transactions => transfer(leaf, transactions),
+      focus: () => { active = leaf; moved(leaf.from) }
+    })
+    leaves.push(leaf)
+  }
+
+  function appendBlocks(blocks, parent) {
+    let grid
+    for (const [index, block] of blocks.entries()) {
+      if (block.row) {
+        grid = undefined
+        if (block.sticky) {
+          const dock = element("div", "md-mosaic-dock")
+          const next = blocks[index + 1]
+          if (next?.role) {
+            dock.dataset.merge = next.role
+            dock.dataset.level = next.level
+            dock.style.setProperty("--mosaic-card-indent", "var(--layout-" + next.level + "-indent, 0px)")
+          }
+          parent.append(dock)
+          mountLeaf(block.row, dock)
+        } else mountLeaf(block.row, parent)
+        continue
+      }
+      const card = element("section", "md-mosaic-card")
+      card.dataset.level = block.level
+      card.dataset.role = block.role
+      if (blocks[index - 1]?.sticky) card.dataset.docked = ""
+      card.style.setProperty("--mosaic-card-indent", "var(--layout-" + block.level + "-indent, 0px)")
+      if (block.role === "multi") {
+        if (!grid) {
+          grid = element("div", "md-mosaic-grid")
+          parent.append(grid)
+        }
+        grid.append(card)
       } else {
-        addCard(keyword, title)
+        grid = undefined
+        parent.append(card)
       }
+      appendBlocks(block.blocks, card)
     }
   }
-  appendProse(source.length)
-  if (keyword && !card) addCard(keyword)
-  return topics
-}
 
-export function createStructuredLecture({katex, edit, moved, openLink}) {
-  let panel, returnButton, editor, mode, doc, topics, index = 0
-  let reading = false
-  const content = window.markdownContent
-
-  function rich(target, source, inline = false) {
-    if (!source) return
-    window.marked = marked
-    const html = content.parse(source, inline, true)
-    target.append(content.fragment(html, {
-      imageURL: value => {
-        let path = value
-        try { path = decodeURIComponent(value) } catch { /* Preserve an unescaped percent sign. */ }
-        return "ateaching-md-image://relative/?path=" + encodeURIComponent(path)
+  function show(offset, {focus = false, reset = false, keepTopic = false} = {}) {
+    if (!mode || blocked) return
+    const sections = documentLayout(root.state)
+    const editingDock = keepTopic && sections[topicIndex]?.leading.some(row => offset >= row.from && offset <= row.to)
+    if (!editingDock) topicIndex = Math.max(0, sections.findLastIndex(section => section.from <= offset))
+    const topic = sections[topicIndex]
+    const leading = topic.leading.filter(row => roles[row.level] === "sticky")
+    const blocks = arrange([...leading, ...topic.rows], roles)
+    const rows = editableRanges(blocks)
+    const shape = JSON.stringify(blocks, (key, value) => ["title", "from", "to", "last"].includes(key) ? undefined : value)
+    const key = topicIndex + ":" + shape
+    if (key === signature && rows.length === leaves.length) {
+      for (const [index, row] of rows.entries()) {
+        const leaf = leaves[index]
+        leaf.from = row.from
+        leaf.to = row.to
+        if (!leaf.view.composing) syncLeaf(leaf, root.state.doc.sliceString(leaf.from, leaf.to))
       }
+    } else {
+      if (active?.view.composing && !reset) { schedule(); return }
+      const restoreFocus = focus || Boolean(active?.view.hasFocus)
+      destroyLeaves()
+      page.replaceChildren()
+      appendBlocks(blocks, page)
+      signature = key
+      if (restoreFocus) focusLeaf(atOffset(offset), offset, true)
+    }
+    picker.replaceChildren(...sections.map((section, index) => {
+      const option = element("option", "", section.title || "未命名")
+      option.value = String(index)
+      return option
     }))
-    content.renderMathText(target, katex)
-  }
-
-  function loadTopics(offset) {
-    if (editor.state.doc !== doc) {
-      doc = editor.state.doc
-      topics = makeTopics(doc)
-    }
-    index = Math.max(0, topics.findLastIndex(topic => topic.from <= offset))
+    picker.value = String(topicIndex)
+    panel.hidden = false
+    root.dom.inert = true
+    root.dom.classList.add("md-structure-source-hidden")
+    if (reset) panel.scrollTop = 0
+    if (focus) focusLeaf(atOffset(offset), offset, true)
   }
 
   function hide() {
-    if (!editor) return
+    if (!root || !panel) return
+    const wasVisible = visible()
     panel.hidden = true
-    editor.dom.inert = false
-    editor.dom.removeAttribute("aria-hidden")
-    editor.dom.classList.remove("md-structure-source-hidden")
-    reading = false
+    root.dom.inert = false
+    root.dom.classList.remove("md-structure-source-hidden")
+    if (wasVisible) {
+      destroyLeaves()
+      page.replaceChildren()
+      signature = undefined
+    }
   }
 
-  function renderCard(card) {
-    const box = element("article", "", "md-structure-card")
-    const compact = !card.extra && card.body.length <= 32
-    const source = card.body + "\n" + card.extra
-    const long = source.length > 115 ||
-      /(^|\n)[ \t]*(?:[#>]|\|.*\||~~~|```)|!\[|<img\b/.test(source)
-    if (long) box.classList.add("md-structure-wide")
-    else if (compact && mode === "mosaic") box.classList.add("md-structure-small")
-    if (card.title) rich(box.appendChild(element("h3","")), card.title, true)
-    if (card.body) rich(box.appendChild(element("div", "", "md-structure-content")), card.body, true)
-    if (card.extra) rich(box.appendChild(element("div", "", "md-structure-extra")), card.extra)
-    return box
+  function schedule() {
+    if (!frame) frame = requestAnimationFrame(() => {
+      frame = undefined
+      if (!visible()) return
+      const section = documentLayout(root.state)[topicIndex]
+      const offset = active ? root.state.selection.main.head : section?.from ?? 0
+      show(offset, {keepTopic: true})
+    })
   }
 
-  function show(offset, focus = false) {
-    if (!mode || !editor) return false
-    loadTopics(offset)
-    if (!topics.length) { hide(); return false }
-    const topic = topics[index]
-    const guide = element("nav", "", "md-structure-guide")
-    guide.setAttribute("aria-label", "词条导航")
-    const select = element("select", "")
-    select.setAttribute("aria-label", "选择词条")
-    for (const [i, entry] of topics.entries()) {
-      const option = element("option", entry.title)
-      option.value = i
-      select.append(option)
-    }
-    select.value = index
-    select.onchange = () => show(topics[Number(select.value)].from, true)
-    const button = (label, action) => {
-      const node = element("button", label)
-      node.type = "button"
-      node.onclick = action
-      return node
-    }
-    const previous = button("上一词条", () => show(topics[index - 1].from, true))
-    previous.disabled = index === 0
-    const next = button("下一词条", () => show(topics[index + 1].from, true))
-    next.disabled = index === topics.length - 1
-    guide.append(select, previous, next, button("编辑词条", () => {
-      hide()
-      returnButton.hidden = false
-      edit(topic.from, true)
-    }))
-    const page = element("article", "", "md-structure-page")
-    const hero = element("header", "", "md-structure-hero")
-    if (topic.section && topic.section !== topic.title) hero.append(element("p", topic.section))
-    const heading = element("h1", "")
-    heading.tabIndex = -1
-    rich(heading, topic.title, true)
-    hero.append(heading)
-    page.append(hero)
-    for (const group of topic.groups) {
-      const section = element("section", "", "md-structure-group")
-      if (group.title) rich(section.appendChild(element("h2", "")), group.title, true)
-      const grid = element("div", "", "md-structure-grid")
-      for (const card of group.cards) grid.append(renderCard(card))
-      section.append(grid)
-      page.append(section)
-    }
-    panel.dataset.presentation = mode
-    panel.replaceChildren(guide, page)
-    editor.contentDOM.blur()
-    editor.dom.inert = true
-    editor.dom.setAttribute("aria-hidden", "true")
-    editor.dom.classList.add("md-structure-source-hidden")
-    returnButton.hidden = true
-    panel.hidden = false
-    panel.scrollTop = 0
-    reading = true
-    moved(topic.from)
-    if (focus) heading.focus({preventScroll: true})
+  // Run structural commands on the complete document, including the previous
+  // row across a card boundary and the single shared undo history.
+  function run(view, command) {
+    const leaf = leaves.find(item => item.view === view)
+    if (!leaf) return false
+    const before = root.state.selection.main.head
+    origin = leaf
+    let handled
+    try { handled = command(root) } finally { origin = undefined }
+    if (!handled) return false
+    const offset = root.state.selection.main.head
+    if (offset !== before) requestAnimationFrame(() => focusLeaf(atOffset(offset), offset, true))
     return true
   }
 
   return {
     mount(view) {
-      panel?.remove()
-      returnButton?.remove()
-      editor = view
-      mode = doc = undefined
-      reading = false
-      panel = element("div", "", "md-structure-panel")
-      panel.hidden = true
-      panel.addEventListener("click", event => {
-        const link = event.target.closest("a")
-        if (!link) return
-        event.preventDefault()
-        if (/^(?:https?:\/\/|mailto:|tel:)/i.test(link.getAttribute("href") || "")) openLink(link.href)
-      })
-      returnButton = element("button", "返回讲义", "md-structure-return")
-      returnButton.hidden = true
-      returnButton.onclick = () => show(editor.state.selection.main.head, true)
-      editor.dom.after(panel, returnButton)
-    },
-    setMode(next, offset, blocked) {
-      // The editable Structure preset is rendered in the editor itself.
-      next = next === "mosaic" ? next : undefined
-      if (mode === next) return
-      mode = next
-      if (!mode) {
-        const wasReading = reading
-        hide()
-        if (wasReading) edit(offset, false)
-        if (returnButton) {
-          returnButton.hidden = true
-          delete returnButton.dataset.restore
-        }
-      } else if (blocked) {
-        returnButton.dataset.restore = "true"
-      } else {
-        show(offset)
-      }
-    },
-    reveal(offset, search) {
-      if (!reading) return false
-      if (!search) return show(offset, true)
       hide()
-      returnButton.hidden = false
-      return false
+      panel?.remove()
+      root = view
+      mode = undefined
+      signature = undefined
+      panel = element("div", "md-structure-panel")
+      panel.hidden = true
+      const guide = element("nav", "md-structure-guide")
+      picker = element("select", "")
+      picker.setAttribute("aria-label", "选择词条")
+      picker.onchange = () => {
+        const topic = documentLayout(root.state)[Number(picker.value)]
+        show(topic.from, {reset: true})
+        moved(topic.from)
+      }
+      guide.append(picker)
+      page = element("article", "md-structure-page")
+      panel.append(guide, page)
+      root.dom.after(panel)
     },
-    ink(blocked) {
-      if (!mode || !editor) return
-      if (blocked && reading) {
-        const offset = topics[index].from
+    configure(properties) {
+      const next = properties["--mosaic-roles"] ?? ""
+      if (next === settings) return
+      settings = next
+      roles = next ? ["follow", ...next.split(" ")] : defaultRoles
+      signature = undefined
+      schedule()
+    },
+    setMode(next, offset, inkBlocked) {
+      const enabled = next === "mosaic"
+      if (mode === enabled && blocked === inkBlocked) return
+      mode = enabled
+      blocked = inkBlocked
+      if (mode && !blocked) show(offset, {reset: true})
+      else {
+        const wasVisible = visible()
         hide()
-        edit(offset, false)
-        returnButton.hidden = true
-        returnButton.dataset.restore = "true"
-      } else if (!blocked && returnButton.dataset.restore) {
-        delete returnButton.dataset.restore
-        show(editor.state.selection.main.head)
+        if (wasVisible) edit(offset, false)
       }
     },
-    get isReading() { return reading }
+    update(update) {
+      if (!visible() || !update.docChanged && syntaxTree(update.startState) === syntaxTree(update.state)) return
+      if (update.docChanged) for (const leaf of leaves) {
+        leaf.from = update.changes.mapPos(leaf.from, origin === leaf ? -1 : 1)
+        leaf.to = Math.max(leaf.from, update.changes.mapPos(leaf.to, origin === leaf ? 1 : -1))
+      }
+      schedule()
+    },
+    reveal(offset, from, to) {
+      if (!visible()) return false
+      show(offset, {focus: true})
+      this.highlight(from, to)
+      moved(offset)
+      return true
+    },
+    highlight(from, to) {
+      if (!visible()) return false
+      for (const leaf of leaves) {
+        const start = Math.max(leaf.from, from)
+        const end = Math.min(leaf.to, to)
+        if (start < end) highlight(leaf.view, start - leaf.from, end - leaf.from)
+        else highlight(leaf.view, -1, -1)
+      }
+      return true
+    },
+    ink(next) {
+      this.setMode(mode ? "mosaic" : undefined, root.state.selection.main.head, next)
+    },
+    run,
+    get isReading() { return visible() },
+    focus() {
+      if (!visible()) return false
+      const offset = root.state.selection.main.head
+      focusLeaf(atOffset(offset), offset, true)
+      return true
+    }
   }
 }
