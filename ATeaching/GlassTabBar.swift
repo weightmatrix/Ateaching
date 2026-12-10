@@ -595,6 +595,11 @@ struct FrequentDocumentsView: View {
         }
 
         let type = (item.metaType ?? ArchiveStorage.readMetaType(fileURL: url))?.lowercased()
+        if type == "singlelist" || type == "checklist" {
+            let kind: ArchiveTableWindowDocument.Kind = type == "singlelist" ? .singleList : .checklist
+            openWindow(id: ArchiveTableWindowDocument.sceneID, value: ArchiveTableWindowDocument(url: url, kind: kind))
+            return
+        }
         if type == "nodemarkdown" || type == "nodesmarkdown" || type == "lessonplan" {
             openWindow(id: "nodemarkdown-editor", value: url.path)
             return

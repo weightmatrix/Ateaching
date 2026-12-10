@@ -1222,7 +1222,11 @@ struct ArchiveView: View {
 
         let metaType = (entry.metaType ?? ArchiveStorage.readMetaType(fileURL: entry.url) ?? "").lowercased()
         if fileExtension == "csv", metaType == "singlelist" {
+            #if os(macOS)
+            openWindow(id: ArchiveTableWindowDocument.sceneID, value: ArchiveTableWindowDocument(url: entry.url, kind: .singleList))
+            #else
             singleListNavigationTarget = SingleListNavigationTarget(id: entry.url.path)
+            #endif
             return
         }
 
@@ -1232,7 +1236,11 @@ struct ArchiveView: View {
         }
 
         if fileExtension == "csv", metaType == "checklist" {
+            #if os(macOS)
+            openWindow(id: ArchiveTableWindowDocument.sceneID, value: ArchiveTableWindowDocument(url: entry.url, kind: .checklist))
+            #else
             checklistNavigationTarget = ChecklistNavigationTarget(id: entry.url.path)
+            #endif
             return
         }
 

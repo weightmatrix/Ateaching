@@ -46,6 +46,9 @@ struct ATeachingApp: App {
                     return target == lessonRoot || target.hasPrefix(lessonRoot + "/")
                 }()
                 MarkdownEditorView(fileURL: fileURL, isLessonLab: isLessonPlan)
+                    .background(TeachingDockWindows.Accessor(
+                        kind: isLessonPlan ? .lessonPlan : .markdown, name: fileURL.lastPathComponent
+                    ))
                     .environment(\.font, .system(size: 14, weight: .regular))
                     .modifier(TeachingSkinAppearance())
             } else {
@@ -62,7 +65,9 @@ struct ATeachingApp: App {
 
         WindowGroup("教案", id: "lesson-plan-markdown-editor", for: String.self) { $filePath in
             if let filePath {
-                MarkdownEditorView(fileURL: URL(fileURLWithPath: filePath), isLessonLab: true)
+                let fileURL = URL(fileURLWithPath: filePath)
+                MarkdownEditorView(fileURL: fileURL, isLessonLab: true)
+                    .background(TeachingDockWindows.Accessor(kind: .lessonPlan, name: fileURL.lastPathComponent))
                     .environment(\.font, .system(size: 14, weight: .regular))
                     .modifier(TeachingSkinAppearance())
             } else {
@@ -79,7 +84,7 @@ struct ATeachingApp: App {
 
         WindowGroup(id: "nodemarkdown-editor", for: String.self) { $filePath in
             if let filePath {
-                NodeMarkdownEditorView(fileURL: URL(fileURLWithPath: filePath))
+                NodeMarkdownEditorView(fileURL: URL(fileURLWithPath: filePath), isDedicatedWindow: true)
                     .environment(\.font, .system(size: 14, weight: .regular))
                 .modifier(TeachingSkinAppearance())
             } else {
@@ -93,6 +98,29 @@ struct ATeachingApp: App {
         .commands {
             CommandGroup(replacing: .systemServices) { }
         }
+
+        WindowGroup(id: ArchiveTableWindowDocument.sceneID, for: ArchiveTableWindowDocument.self) { $document in
+            if let document {
+                NavigationStack {
+                    switch document.kind {
+                    case .singleList:
+                        SingleListDocumentEditorView(fileURL: document.url)
+                    case .checklist:
+                        ChecklistDocumentEditorView(fileURL: document.url)
+                    }
+                }
+                .background(TeachingDockWindows.Accessor(
+                    kind: document.kind == .singleList ? .singleList : .checklist,
+                    name: document.url.lastPathComponent
+                ))
+                .environment(\.font, .system(size: 14, weight: .regular))
+                .modifier(TeachingSkinAppearance())
+            }
+        }
+        .defaultSize(width: 980, height: 720)
+        .restorationBehavior(.disabled)
+        .defaultLaunchBehavior(.suppressed)
+        .handlesExternalEvents(matching: [])
 
         WindowGroup("上课", id: "teaching-classroom", for: String.self) { $studentID in
             if let studentID {
@@ -167,6 +195,16 @@ private enum ATeachingLaunchBootstrapper {
 }
 
 #if os(macOS)
+struct ArchiveTableWindowDocument: Codable, Hashable {
+    enum Kind: String, Codable {
+        case singleList, checklist
+    }
+
+    static let sceneID = "archive-table"
+    let url: URL
+    let kind: Kind
+}
+
 @MainActor
 private final class ATeachingMacApplicationDelegate: NSObject, NSApplicationDelegate {
     #if DEBUG
@@ -232,6 +270,10 @@ private final class ATeachingMacApplicationDelegate: NSObject, NSApplicationDele
             return
         }
         #endif
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(windowDidBecomeMain(_:)),
+            name: NSWindow.didBecomeMainNotification, object: nil
+        )
         TeachingAppearanceIcon.shared.start()
         Task { await ATeachingLaunchBootstrapper.bootstrapIfNeeded() }
     }
@@ -291,10 +333,21 @@ private final class ATeachingMacApplicationDelegate: NSObject, NSApplicationDele
         }
     }
 
+    @objc private func windowDidBecomeMain(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow else { return }
+        TeachingDockWindows.registerOtherWindowIfNeeded(window)
+    }
+
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
         let menu = NSMenu()
+        let windows = TeachingDockWindows.items(
+            for: sender, target: self, action: #selector(showWindowFromDockMenu(_:))
+        )
+        windows.forEach { menu.addItem($0) }
+        if !windows.isEmpty { menu.addItem(.separator()) }
+
         let item = NSMenuItem(
-            title: AppDisplayTitle.defaultMainWindowTitle,
+            title: "主页",
             action: #selector(showMainWindowFromDockMenu(_:)),
             keyEquivalent: ""
         )
@@ -320,6 +373,13 @@ private final class ATeachingMacApplicationDelegate: NSObject, NSApplicationDele
             menu.addItem(frequentItem)
         }
         return menu
+    }
+
+    @objc private func showWindowFromDockMenu(_ sender: NSMenuItem) {
+        guard let window = sender.representedObject as? NSWindow else { return }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
     }
 
     @objc private func showMainWindowFromDockMenu(_ sender: Any?) {
@@ -354,6 +414,7 @@ private enum ATeachingMacMainWindowPresenter {
         )
         window.identifier = NSUserInterfaceItemIdentifier(ATeachingWindowID.main)
         window.title = AppDisplayTitle.defaultMainWindowTitle
+        window.isExcludedFromWindowsMenu = true
         window.isReleasedWhenClosed = false
         window.isRestorable = false
         window.center()

@@ -82,7 +82,7 @@ struct ExternalMarkdownTabWindowView: View {
             editorArea
         }
         .navigationTitle(windowTitle)
-        .background(ExternalMarkdownWindowTitleAccessor(title: windowTitle))
+        .background(ExternalMarkdownWindowTitleAccessor(title: windowTitle, fileName: store.selectedTab?.displayName ?? windowTitle))
         .frame(minWidth: 760, minHeight: 520)
     }
 
@@ -198,6 +198,7 @@ struct ExternalMarkdownTabWindowView: View {
 /// SwiftUI 的 WindowGroup 标题是静态的，这里把当前选中的 Markdown 文件名同步到真实 NSWindow 标题。
 private struct ExternalMarkdownWindowTitleAccessor: NSViewRepresentable {
     let title: String
+    let fileName: String
 
     func makeNSView(context: Context) -> NSView {
         let view = NSView(frame: .zero)
@@ -216,6 +217,7 @@ private struct ExternalMarkdownWindowTitleAccessor: NSViewRepresentable {
     private func configure(window: NSWindow?) {
         guard let window else { return }
         window.title = title
+        TeachingDockWindows.register(window, kind: .markdown, name: fileName)
     }
 }
 
@@ -255,6 +257,7 @@ enum ExternalMarkdownWindowPresenter {
         window.tabbingMode = .disallowed
         window.title = standardizedURL.deletingPathExtension().lastPathComponent
         window.representedURL = standardizedURL
+        TeachingDockWindows.register(window, kind: .markdown, name: standardizedURL.lastPathComponent)
         configureDocumentChrome(window)
         window.isReleasedWhenClosed = false
         window.center()

@@ -63,6 +63,7 @@ struct NodeMarkdownEditorView: View {
     }
     let fileURL: URL
     var isReadOnlyRendered = false
+    var isDedicatedWindow = false
     @Environment(\.colorScheme) private var systemColorScheme
     @Environment(\.dismiss) private var dismiss
 
@@ -195,6 +196,14 @@ struct NodeMarkdownEditorView: View {
         .navigationTitle(nodeWindowTitle)
         #if os(macOS)
         .background(WindowTitleSetter(title: nodeWindowTitle).frame(width: 0, height: 0))
+        .background {
+            if isDedicatedWindow {
+                TeachingDockWindows.Accessor(
+                    kind: isClassSessionEditor ? .classroom : (isLessonPlanEditor ? .lessonPlan : .nodeMarkdown),
+                    name: fileURL.lastPathComponent
+                )
+            }
+        }
         #endif
         .toolbar {
             #if os(iOS)

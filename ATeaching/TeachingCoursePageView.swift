@@ -1291,6 +1291,13 @@ struct TeachingCoursePageWindowHostView: View {
                 ProgressView("正在加载学生…")
             }
         }
+        #if os(macOS)
+        .background {
+            if let student {
+                TeachingDockWindows.Accessor(kind: startsTeaching ? .classroom : .course, name: student.name)
+            }
+        }
+        #endif
         .task(id: studentID) {
             await loadStudent()
         }
