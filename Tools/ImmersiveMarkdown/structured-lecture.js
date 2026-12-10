@@ -148,6 +148,7 @@ function element(tag, className, text) {
 export function createStructuredLecture({createEditor, edit, moved, highlight}) {
   let root, panel, page, picker, mode, frame, active, origin, settings = ""
   let edgeNav, edgeDirection = 0, edgeDistance = 0, lastEdgeWheel = 0
+  let animatedTitle, flyingChip
   let roles = defaultRoles
   let leaves = [], signature, topicIndex = 0, blocked = false
 
@@ -155,6 +156,87 @@ export function createStructuredLecture({createEditor, edit, moved, highlight}) 
   function clearEdge() {
     edgeDistance = edgeDirection = lastEdgeWheel = 0
     if (edgeNav) edgeNav.hidden = true
+    animatedTitle?.classList.remove("md-mosaic-title-in-map")
+    animatedTitle = undefined
+    flyingChip?.remove()
+    flyingChip = undefined
+  }
+
+  function jump(section) {
+    show(section.from, {reset: true, focus: true})
+    moved(section.from)
+  }
+
+  function showTopicMap(sections, direction) {
+    edgeNav.dataset.edge = direction < 0 ? "top" : "bottom"
+    edgeNav.setAttribute("aria-label", direction < 0 ? "上方词条" : "下方词条")
+    edgeNav.replaceChildren()
+    let h1, h2, chapter, group, track, current
+    for (const [index, section] of sections.entries()) {
+      if (section.level === 1) {
+        h1 = section
+        chapter = h2 = group = track = undefined
+      } else if (section.level === 2) {
+        h2 = section
+        group = track = undefined
+      } else if (section.level === 3 && (direction < 0 ? index <= topicIndex : index >= topicIndex)) {
+        if (!chapter) {
+          chapter = element("section", "md-mosaic-map-chapter")
+          if (h1) chapter.append(element("h2", "", h1.title))
+          edgeNav.append(chapter)
+        }
+        if (!track) {
+          group = element("section", "md-mosaic-map-section")
+          if (h2) group.append(element("h3", "", h2.title))
+          track = element("div", "md-mosaic-map-track")
+          group.append(track)
+          chapter.append(group)
+        }
+        const chip = element("button", "", section.title || "未命名")
+        chip.type = "button"
+        chip.onclick = () => jump(section)
+        if (index === topicIndex) {
+          chip.setAttribute("aria-current", "true")
+          current = chip
+        }
+        track.append(chip)
+      }
+    }
+    edgeNav.hidden = false
+    edgeNav.scrollTop = direction < 0 ? edgeNav.scrollHeight : 0
+    if (!current || matchMedia("(prefers-reduced-motion: reduce)").matches) return
+    const line = atOffset(sections[topicIndex].from)?.view.dom.querySelector(".md-h3")
+    if (!line) return
+    const source = line.getBoundingClientRect(), target = current.getBoundingClientRect()
+    const title = document.createRange()
+    title.selectNodeContents(line)
+    const glyphs = title.getBoundingClientRect()
+    const panelBounds = panel.getBoundingClientRect()
+    const sourceY = Math.max(panelBounds.top, Math.min(panelBounds.bottom - target.height, source.top))
+    animatedTitle = line
+    line.classList.add("md-mosaic-title-in-map")
+    const flight = current.cloneNode(true)
+    flight.className = "md-mosaic-map-flight"
+    flight.inert = true
+    flight.setAttribute("aria-hidden", "true")
+    flight.style.cssText = "left:" + target.left + "px;top:" + target.top + "px;width:" + target.width +
+      "px;height:" + target.height + "px"
+    edgeNav.after(flight)
+    flyingChip = flight
+    current.style.visibility = "hidden"
+    const animation = flight.animate([
+      {transform: "translate(" + ((glyphs.width ? glyphs.left : source.left) - target.left) + "px," + (sourceY - target.top) +
+        "px) scale(" + Math.max(1.16, glyphs.width / target.width) + "," +
+        Math.max(1.16, source.height / target.height) + ")", opacity: 0.75},
+      {transform: "none", opacity: 1}
+    ], {duration: 280, easing: "cubic-bezier(.2,.75,.3,1)"})
+    const finish = () => {
+      flight.remove()
+      if (flyingChip === flight) flyingChip = undefined
+      current.style.visibility = ""
+    }
+    animation.onfinish = finish
+    setTimeout(finish, 400)
   }
 
   function edgeWheel(event) {
@@ -165,9 +247,9 @@ export function createStructuredLecture({createEditor, edit, moved, highlight}) 
     if (!atEdge) { clearEdge(); return }
     if (!edgeNav.hidden && edgeDirection === direction) return
     const sections = documentLayout(root.state)
-    const candidates = (direction < 0 ? sections.slice(0, topicIndex).reverse() : sections.slice(topicIndex + 1))
-      .filter(section => section.level >= 1 && section.level <= 3)
-    if (!candidates.length) { clearEdge(); return }
+    const candidate = sections.some((section, index) =>
+      section.level === 3 && (direction < 0 ? index < topicIndex : index > topicIndex))
+    if (!candidate) { clearEdge(); return }
     if (edgeDirection !== direction || event.timeStamp - lastEdgeWheel > 650) clearEdge()
     if (event.cancelable) event.preventDefault()
     edgeDirection = direction
@@ -175,20 +257,7 @@ export function createStructuredLecture({createEditor, edit, moved, highlight}) 
     const factor = event.deltaMode === 1 ? 18 : event.deltaMode === 2 ? panel.clientHeight : 1
     edgeDistance += Math.min(55, Math.abs(event.deltaY) * factor)
     if (edgeDistance < 105) return
-    edgeNav.dataset.edge = direction < 0 ? "top" : "bottom"
-    edgeNav.setAttribute("aria-label", direction < 0 ? "上方标题" : "下方标题")
-    edgeNav.replaceChildren(...candidates.map(section => {
-      const button = element("button", "", section.title || "未命名")
-      button.type = "button"
-      button.dataset.level = section.level
-      button.onclick = () => {
-        show(section.from, {reset: true, focus: true})
-        moved(section.from)
-      }
-      return button
-    }))
-    edgeNav.scrollTop = 0
-    edgeNav.hidden = false
+    showTopicMap(sections, direction)
   }
 
   const atOffset = offset => leaves.find(leaf => offset >= leaf.from && offset <= leaf.to)
@@ -460,6 +529,14 @@ export function createStructuredLecture({createEditor, edit, moved, highlight}) 
       this.setMode(mode ? "mosaic" : undefined, root.state.selection.main.head, next)
     },
     run,
+    navigate(direction) {
+      if (!visible() || active?.view.composing) return false
+      const sections = documentLayout(root.state)
+      for (let index = topicIndex + direction; index >= 0 && index < sections.length; index += direction) {
+        if (sections[index].level === 3) { jump(sections[index]); break }
+      }
+      return true
+    },
     get isReading() { return visible() },
     focus() {
       if (!visible()) return false

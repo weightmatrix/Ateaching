@@ -1254,6 +1254,16 @@ const structuredLecture = createStructuredLecture({
   }
 })
 
+document.addEventListener("keydown", event => {
+  if (markdownShortcuts.topicArrows === "off" || !event.shiftKey || event.isComposing ||
+      event.metaKey || event.altKey || event.ctrlKey) return
+  const direction = event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0
+  if (direction && structuredLecture.navigate(direction)) {
+    event.preventDefault()
+    event.stopPropagation()
+  }
+}, true)
+
 function createMosaicEditor(parent, doc, bridge) {
   const onRoot = command => view => {
     if (!view.composing) return structuredLecture.run(view, command)
