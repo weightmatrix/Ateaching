@@ -1066,7 +1066,7 @@ const preview = ViewPlugin.fromClass(class {
             const start = region.from >= line.from
             lineClass(line.from, "md-lecture-question", "--lecture-row-inset:var(--lecture-inset-" + level +
               ",0px);--lecture-row-spacing:var(--lecture-spacing-" + level + ",0px);--lecture-row-accent:var(--lecture-accent-" +
-              level + ",currentColor)")
+              level + ",#738AA2)")
             if (start) lineClass(line.from, "md-lecture-question-start")
             if (tint) lineClass(line.from, "md-lecture-question-tint")
           }

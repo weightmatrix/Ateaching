@@ -807,7 +807,9 @@ extension MarkdownDocumentStyle {
                 properties["--lecture-spacing-\(index)"] = "\(min(80, max(0, level.spacing)))px"
             }
             if level.rule || level.region != .off {
-                properties["--lecture-accent-\(index)"] = color(level.accent, fallback: "currentColor")
+                properties["--lecture-accent-\(index)"] = color(
+                    level.accent, fallback: level.region == .off ? "currentColor" : "#738AA2"
+                )
             }
             if let mode = level.numberMode, mode != .document {
                 properties["--lecture-num-\(index)"] = mode == .followRow
