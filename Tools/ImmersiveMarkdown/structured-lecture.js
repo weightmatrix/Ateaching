@@ -1,5 +1,5 @@
 import {EditorSelection, Transaction} from "@codemirror/state"
-import {syntaxTree} from "@codemirror/language"
+import {ensureSyntaxTree, syntaxTree} from "@codemirror/language"
 
 const headingDepth = /^(?:ATX|Setext)Heading([1-6])$/
 const layouts = new WeakMap()
@@ -7,7 +7,7 @@ const defaultRoles = ["follow", "bare", "sticky", "single", "bare",
   "multi", "multi", "multi", "multi", "multi", "multi", "multi", "follow"]
 
 function documentLayout(state) {
-  const tree = syntaxTree(state)
+  const tree = ensureSyntaxTree(state, state.doc.length, 80) ?? syntaxTree(state)
   if (layouts.has(tree)) return layouts.get(tree)
   const {doc} = state
   const entries = new Map()
@@ -368,6 +368,7 @@ export function createStructuredLecture({createEditor, edit, moved, highlight}) 
     const editingDock = keepTopic && sections[topicIndex]?.leading.some(row => offset >= row.from && offset <= row.to)
     if (!editingDock) topicIndex = Math.max(0, sections.findLastIndex(section => section.from <= offset))
     let topic = sections[topicIndex]
+    if (!topic) return
     const next = sections[topicIndex + 1]
     if (roles[topic.level] === "stickyDown" && next?.leading.some(row => row.from === topic.from) &&
         topic.rows.slice(1).every(row => !root.state.doc.sliceString(row.from, row.to).trim())) {
@@ -489,7 +490,7 @@ export function createStructuredLecture({createEditor, edit, moved, highlight}) 
     },
     setMode(next, offset, inkBlocked) {
       const enabled = next === "mosaic"
-      if (mode === enabled && blocked === inkBlocked) return
+      if (mode === enabled && blocked === inkBlocked && (!enabled || blocked || visible())) return
       mode = enabled
       blocked = inkBlocked
       if (mode && !blocked) show(offset, {reset: true})
@@ -498,6 +499,10 @@ export function createStructuredLecture({createEditor, edit, moved, highlight}) 
         hide()
         if (wasVisible) edit(offset, false)
       }
+    },
+    refresh(effect) {
+      if (!visible()) return
+      for (const leaf of leaves) leaf.view.dispatch({effects: effect})
     },
     update(update) {
       if (!visible() || !update.docChanged && syntaxTree(update.startState) === syntaxTree(update.state)) return

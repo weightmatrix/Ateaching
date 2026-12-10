@@ -1727,8 +1727,8 @@ window.immersive = {
     document.documentElement.classList.toggle("md-lecture-number-style", Boolean(properties["--lecture-number-size"]))
     lecturePresentation = properties["--lecture-presentation"]
     const effects = anchor ? [anchor] : []
-    if (highlightsChanged || prefixesChanged || classroomHierarchy && anchor)
-      effects.push(refreshPreviewDecorations.of(null))
+    const refresh = highlightsChanged || prefixesChanged || classroomHierarchy && anchor
+    if (refresh) effects.push(refreshPreviewDecorations.of(null))
     if (effects.length) editor?.dispatch({effects})
     if (editor) {
       const offset = lastScrollLine == null
@@ -1736,6 +1736,7 @@ window.immersive = {
       structuredLecture.setMode(
         classroomHierarchy ? lecturePresentation : undefined, offset, lessonInk.blocksEditing()
       )
+      if (refresh) structuredLecture.refresh(refreshPreviewDecorations.of(null))
     }
     editor?.requestMeasure()
   },
