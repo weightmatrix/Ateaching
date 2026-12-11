@@ -1157,9 +1157,14 @@ struct MarkdownLessonStylePresets: Codable, Hashable {
         if presets.indices.contains(index) { selected = index }
     }
 
-    mutating func duplicateActive() {
-        var copy = active
-        copy.name = nil
+    func title(at index: Int) -> String {
+        presets[index].name ?? "第\(index + 1)套"
+    }
+
+    mutating func duplicate(_ index: Int, name: String? = nil) {
+        guard presets.indices.contains(index) else { return }
+        var copy = presets[index]
+        copy.name = name
         copy.isInkBlueTemplate = nil
         copy.isSlateTemplate = nil
         copy.structuredTemplate = nil
@@ -1512,7 +1517,22 @@ final class MarkdownEditorSettingsCenter: ObservableObject {
 
     func addLessonPreset() {
         var next = lessonPresets
-        next.duplicateActive()
+        next.duplicate(next.selected)
+        updateLessonPresets(next)
+    }
+
+    func copyLessonPreset(_ index: Int) {
+        var next = lessonPresets
+        guard next.presets.indices.contains(index) else { return }
+        let base = next.title(at: index) + "副本"
+        let names = Set(next.presets.indices.map { next.title(at: $0) })
+        var name = base
+        var suffix = 2
+        while names.contains(name) {
+            name = "\(base) \(suffix)"
+            suffix += 1
+        }
+        next.duplicate(index, name: name)
         updateLessonPresets(next)
     }
 
@@ -3913,18 +3933,31 @@ struct MarkdownStyleSettingsView: View {
                 set: { settings.selectLessonPreset($0) }
             )) {
                 ForEach(settings.lessonPresets.presets.indices, id: \.self) { index in
-                    Text(settings.lessonPresets.presets[index].name ?? "第\(index + 1)套").tag(index)
+                    Text(settings.lessonPresets.title(at: index)).tag(index)
                 }
             }
             Spacer()
             Button {
                 presetToRename = settings.lessonPresets.selected
-                presetName = settings.lessonPresets.active.name ?? "第\(presetToRename + 1)套"
+                presetName = settings.lessonPresets.title(at: presetToRename)
                 isRenamingPreset = true
             } label: {
                 Label("改名", systemImage: "pencil").labelStyle(.iconOnly)
             }
             .markdownGlassButton()
+            Menu {
+                ForEach(settings.lessonPresets.presets.indices, id: \.self) { index in
+                    Button(settings.lessonPresets.title(at: index)) {
+                        settings.copyLessonPreset(index)
+                    }
+                }
+            } label: {
+                Label("复制套装", systemImage: "plus.square.on.square").labelStyle(.iconOnly)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .markdownGlassButton()
+            .help("选择要复制的套装")
             Button {
                 settings.addLessonPreset()
             } label: {
