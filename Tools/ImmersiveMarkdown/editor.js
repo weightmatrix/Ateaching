@@ -554,7 +554,7 @@ function listPrefixOrdinal(state, list, item) {
 }
 
 function refreshClassroomFocus(_event, view) {
-  if (!classroomHierarchy || view.dom.ownerDocument.hasFocus()) return
+  if (!classroomHierarchy) return
   queueMicrotask(() => {
     if (view.dom.isConnected) view.dispatch({effects: refreshPreviewDecorations.of(null)})
   })
@@ -568,7 +568,6 @@ const preview = ViewPlugin.fromClass(class {
   update(update) {
     if (update.docChanged) {
       this.editingCursors = this.editingCursors.map(position => update.changes.mapPos(position))
-      if (this.activeLine != null) this.activeLine = update.changes.mapPos(this.activeLine, -1)
     }
     if (update.docChanged || update.selectionSet || update.viewportChanged || update.focusChanged ||
         update.startState.readOnly !== update.state.readOnly ||
@@ -590,24 +589,26 @@ const preview = ViewPlugin.fromClass(class {
       const prefix = classroomHierarchy && from != null ? classroomListPrefix(state.doc.lineAt(from).text) : null
       return 6 + (prefix?.depth ?? Math.min(5, depth + listDepthOffset))
     }
-    const composing = classroomHierarchy && (view.composing || view.dom.classList.contains("md-ime-composing"))
-    // A WKWebView can keep keyboard focus in its editable DOM without document-level focus.
+    // WebKit can keep keyboard focus in its editable DOM without document-level focus.
     const hasEditingFocus = !state.readOnly &&
       (view.hasFocus || classroomHierarchy && view.root.activeElement === view.contentDOM)
-    if (!hasEditingFocus && !composing) {
+    const {main, ranges} = state.selection
+    if (!hasEditingFocus) {
       this.editingCursors = []
-    } else if (!composing && state.selection.ranges.every(range => range.empty ||
-               classroomHierarchy && range.to <= state.doc.lineAt(range.from).to)) {
-      this.editingCursors = state.selection.ranges.map(range => range.head)
+    } else if (classroomHierarchy) {
+      // A retained IME styling class must not keep source visible on a previous row.
+      this.editingCursors = ranges.filter(range => range.to <= state.doc.lineAt(range.from).to)
+        .map(range => range.head)
+    } else if (ranges.every(range => range.empty)) {
+      // Preserve source markers while extending an ordinary Markdown selection.
+      this.editingCursors = ranges.map(range => range.head)
     }
-    if (!composing || this.activeLine == null) {
-      this.activeLine = (hasEditingFocus || composing) && (state.selection.main.empty || composing)
-        ? state.doc.lineAt(state.selection.main.head).from : null
-    }
-    // Keep existing source markers in place while extending a selection, so selecting
-    // more text doesn't reveal every marker and reflow its visual lines.
+    this.activeLine = classroomHierarchy && hasEditingFocus &&
+      (main.empty || view.composing || view.dom.classList.contains("md-ime-composing"))
+      ? state.doc.lineAt(main.head).from : null
     const activeLines = this.editingCursors.map(position => state.doc.lineAt(position))
-    const editing = (from, to) => activeLines.some(line => from <= line.to && to >= line.from)
+    const editing = (from, to) => activeLines.some(line =>
+      from <= line.to && (classroomHierarchy && from < to ? to > line.from : to >= line.from))
     const result = []
     const seen = new Set()
     const tableAlignments = new Map()
