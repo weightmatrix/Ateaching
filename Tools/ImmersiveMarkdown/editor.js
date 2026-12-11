@@ -19,7 +19,7 @@ import {createLessonInk} from "./lesson-ink.js"
 const {fragment, mathAt, renderMathText, levelPrefixLabel, levelPrefixUsesOrdinal, nextNumberedPrefix} = window.markdownContent
 
 let removeScrollThumb
-import {classroomBackspace, classroomEnter, classroomLeft, classroomListPrefix, classroomPlainMarker, continueOrdinal, hierarchyTab, normalizeClassroomParagraphs, protectClassroomHierarchy, useComment, usePlainBody} from "./hierarchy.js"
+import {classroomBackspace, classroomEnter, classroomLeft, classroomListPrefix, classroomMarker, classroomPlainMarker, continueOrdinal, hierarchyTab, normalizeClassroomParagraphs, protectClassroomHierarchy, useComment, usePlainBody} from "./hierarchy.js"
 import {configureQuickInput, quickInput, finishQuickInputComposition} from "./quick-input.js"
 
 const formula = {
@@ -398,6 +398,19 @@ class LevelPrefixWidget extends TextWidget {
   ignoreEvent() { return true }
 }
 
+class ClassroomHeadingPrefixWidget extends LevelPrefixWidget {
+  constructor(label) { super(label, "md-level-prefix md-heading-prefix md-classroom-heading-prefix") }
+
+  toDOM() {
+    const span = super.toDOM()
+    const label = document.createElement("span")
+    label.className = "md-heading-prefix-text"
+    label.textContent = this.text
+    span.replaceChildren(label)
+    return span
+  }
+}
+
 function listMarker(state, node) {
   const mark = state.sliceDoc(node.from, node.to)
   const list = node.parent?.parent
@@ -732,7 +745,8 @@ const preview = ViewPlugin.fromClass(class {
         const sample = document.createElement("div")
         sample.className = "cm-line " + lineStyle
         sample.style.cssText = "position:absolute;visibility:hidden;white-space:pre;pointer-events:none"
-        const widget = new LevelPrefixWidget(label, "md-level-prefix md-heading-prefix").toDOM()
+        const widget = (classroomHierarchy && lineStyle.startsWith("md-heading")
+          ? new ClassroomHeadingPrefixWidget(label) : new LevelPrefixWidget(label, "md-level-prefix md-heading-prefix")).toDOM()
         sample.append(widget)
         view.scrollDOM.append(sample)
         const width = widget.getBoundingClientRect().width + parseFloat(getComputedStyle(widget).marginInlineEnd)
@@ -830,7 +844,8 @@ const preview = ViewPlugin.fromClass(class {
             const label = headingLabel(level, from)
             if (label) {
               result.push(Decoration.widget({
-                widget: new LevelPrefixWidget(label, "md-level-prefix md-heading-prefix"),
+                widget: classroomHierarchy ? new ClassroomHeadingPrefixWidget(label)
+                  : new LevelPrefixWidget(label, "md-level-prefix md-heading-prefix"),
                 side: -1
               }).range(from))
             }
@@ -1480,7 +1495,7 @@ function createMosaicEditor(parent, doc, bridge) {
         formatNumber: localRow => String(editor.state.doc.lineAt(bridge.from()).number + localRow - 1)
       })),
       markdown({extensions: [GFM, formula, teachingInline, {remove: ["IndentedCode"]}]}),
-      EditorView.lineWrapping, nativeSearch, preview, followLink, quickInput, typingScroll,
+      EditorView.lineWrapping, nativeSearch, preview, followLink, quickInput, typingScroll, classroomCopy,
       EditorView.contentAttributes.of({"aria-label": "错落卡片编辑", spellcheck: "false"}),
       EditorView.domEventObservers({
         focus(_event, view) {
@@ -1520,6 +1535,27 @@ function createMosaicEditor(parent, doc, bridge) {
   return view
 }
 
+function classroomSingleLineCopy(state) {
+  if (!classroomHierarchy || state.selection.ranges.length !== 1) return null
+  const range = state.selection.main
+  const line = state.doc.lineAt(range.from)
+  if (range.to > line.to + 1) return null
+  const prefix = classroomMarker(state, line)
+  const start = Math.max(range.empty ? line.from : range.from, line.from + (prefix?.length ?? 0))
+  const end = range.empty ? line.to : Math.min(range.to, line.to)
+  return state.sliceDoc(Math.min(start, end), end)
+}
+
+const classroomCopy = Prec.highest(EditorView.domEventHandlers({
+  copy(event, view) {
+    const text = classroomSingleLineCopy(view.state)
+    if (text == null || !event.clipboardData) return false
+    event.clipboardData.setData("text/plain", text)
+    event.preventDefault()
+    return true
+  }
+}))
+
 let lecturePresentation
 let clickDiagnostics
 window.immersive = {
@@ -1540,7 +1576,7 @@ window.immersive = {
     const {doc, selection} = editor.state
     const text = selection.ranges.map(range => doc.sliceString(range.from, range.to)).join("\n")
     const line = doc.lineAt(selection.main.head).number
-    send({kind: "menu", x, y, text, line, ...target})
+    send({kind: "menu", x, y, text, copyText: classroomSingleLineCopy(editor.state) ?? text, line, ...target})
   },
   replaceLinesFromHost(startLine, endLine, text, sourceEpoch) {
     if (!editor || epoch !== sourceEpoch) return
@@ -1686,7 +1722,7 @@ window.immersive = {
             return false
           }
         }),
-        nativeSearch, preview, followLink, quickInput, protectImageLinks, stableMouseSelection, typingScroll,
+        nativeSearch, preview, followLink, quickInput, protectImageLinks, stableMouseSelection, typingScroll, classroomCopy,
         EditorView.domEventObservers({
           scroll: scheduleScroll,
           compositionend(_event, view) {

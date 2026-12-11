@@ -20,7 +20,18 @@ body { background: var(--paper); color: var(--ink); }
 }
 .md-lecture-editor.md-lecture-number-style .cm-editor .md-heading-prefix {
   margin-inline-end: var(--lecture-number-spacing);
+}
+.md-lecture-editor.md-lecture-number-style .cm-editor :is(.md-heading-prefix:not(.md-classroom-heading-prefix), .md-heading-prefix-text) {
   font-size: var(--lecture-number-size);
+}
+.md-lecture-editor .cm-editor .md-classroom-heading-prefix {
+  display: inline-flex;
+  align-items: center;
+  block-size: 1lh;
+  vertical-align: top;
+}
+.md-lecture-editor .cm-editor .md-classroom-heading-prefix .md-heading-prefix-text {
+  line-height: normal;
 }
 .md-lecture-editor .cm-editor .md-heading .md-heading-prefix:not(.md-link) {
   color: var(--lecture-row-number, inherit);
@@ -200,15 +211,17 @@ html:not(.md-editor-indicator-off, .md-editor-indicator-wash) .cm-editor .md-cla
   padding-inline-start: calc(12px + var(--md-indent, 0px) + var(--lecture-row-inset, 0px) + var(--list-hang));
   text-indent: 0;
 }
-.md-lecture-editor .cm-editor .md-classroom-list-marker::before {
+.md-lecture-editor .cm-editor .md-classroom-list-marker::after {
   content: attr(data-classroom-marker);
+  display: flex;
+  align-items: center;
   position: absolute;
   inset-inline-start: calc(12px + var(--md-indent, 0px) + var(--lecture-row-inset, 0px) + var(--list-indent));
   inset-block-start: 0;
   padding-block-start: inherit;
-  inset-block-end: 0;
+  block-size: 1lh;
+  box-sizing: content-box;
   width: var(--list-marker-width);
-  height: auto;
   background: none;
   color: var(--lecture-row-number, var(--list-marker-color, #d9474b));
   white-space: pre;
@@ -216,7 +229,7 @@ html:not(.md-editor-indicator-off, .md-editor-indicator-wash) .cm-editor .md-cla
   user-select: none;
   font-weight: 700;
 }
-.md-lecture-editor .cm-editor .md-classroom-list-marker.md-classroom-list-number::before {
+.md-lecture-editor .cm-editor .md-classroom-list-marker.md-classroom-list-number::after {
   font-variant-numeric: tabular-nums;
   font-weight: 600;
 }

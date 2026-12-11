@@ -753,6 +753,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
             guard let webView, let window = webView.window,
                   let x = data["x"] as? Double, let y = data["y"] as? Double,
                   let selectedText = data["text"] as? String else { return }
+            let copyText = data["copyText"] as? String ?? selectedText
             let lineNumber = data["line"] as? Int ?? 1
             let menu = NSMenu()
             menu.autoenablesItems = false
@@ -760,7 +761,8 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
             var targets: [ImmersiveMenuAction] = []
             func addItem(_ title: String, action: String, enabled: Bool) {
                 let menuAction = ImmersiveMenuAction { [weak self] in
-                    self?.performMenuAction(action, selectedText: selectedText, lineNumber: lineNumber, menuEpoch: menuEpoch, target: target)
+                    self?.performMenuAction(action, selectedText: action == "copy" ? copyText : selectedText,
+                                            lineNumber: lineNumber, menuEpoch: menuEpoch, target: target)
                 }
                 let item = NSMenuItem(title: title, action: #selector(ImmersiveMenuAction.invoke), keyEquivalent: "")
                 item.target = menuAction
@@ -768,7 +770,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 menu.addItem(item)
                 targets.append(menuAction)
             }
-            addItem("复制", action: "copy", enabled: !selectedText.isEmpty)
+            addItem("复制", action: "copy", enabled: !copyText.isEmpty)
             addItem("剪切", action: "cut", enabled: !selectedText.isEmpty)
             addItem("粘贴", action: "paste", enabled: true)
             let canInsertImage = target.map { insertion in

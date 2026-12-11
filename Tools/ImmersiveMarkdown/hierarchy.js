@@ -151,7 +151,7 @@ function classroomLiteral(state, position) {
   return false
 }
 
-function classroomMarker(state, line, includeQuotes = true) {
+export function classroomMarker(state, line, includeQuotes = true) {
   const marker = /^([ \t]*)(?:#{1,6}(?:[ \t]+|$)|(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)|(?:>[ \t]*)+)/.exec(line.text)
   if (!marker || !includeQuotes && marker[0].trimStart().startsWith(">")) return null
   return classroomLiteral(state, line.from + marker[1].length) ? null : marker[0]
