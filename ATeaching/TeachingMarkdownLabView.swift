@@ -2374,8 +2374,10 @@ nonisolated enum TeachingMarkdownLabStorage {
         source: String,
         notebookURL: URL,
         style: MarkdownDocumentStyle,
-        student: TeachingStudentItem
+        student: TeachingStudentItem,
+        record: (String) -> Void
     ) throws -> (pdfURL: URL, splitCount: Int) {
+        record("阶段：读取学生绑定目录")
         let profile = try TeachingStudentSettingsStore.loadStudentProfile(studentID: student.id)
         guard let syncPath = profile?.syncBaseFolderPath?.trimmingCharacters(in: .whitespacesAndNewlines),
               !syncPath.isEmpty else {
@@ -2383,6 +2385,9 @@ nonisolated enum TeachingMarkdownLabStorage {
                 NSLocalizedDescriptionKey: "请先在该学生的设置中选择同步文件夹，再重新下课。"
             ])
         }
+        record("绑定目录：\(syncPath)")
+        record("规范路径：\(TeachingSecurityScopedAccess.canonicalPath(syncPath))")
+        record("阶段：渲染随堂笔记")
         let baseURL = notebookURL.deletingLastPathComponent()
         let pdf = try MarkdownExportRenderer.renderLessonPDF(source: source, style: style, baseURL: baseURL)
         guard pdf.starts(with: Data("%PDF-".utf8)) else { throw CocoaError(.fileWriteUnknown) }
@@ -2395,14 +2400,19 @@ nonisolated enum TeachingMarkdownLabStorage {
             guard sectionPDF.starts(with: Data("%PDF-".utf8)) else { throw CocoaError(.fileWriteUnknown) }
             return TeachingNotebookExportFile(fileName: "\(prefix).PDF", data: sectionPDF)
         }
+        record("阶段：访问学生同步目录")
         return try TeachingCourseWorkflowService.withNotebookExportDestination(
             syncPath: syncPath, studentName: student.name
         ) { target in
+            record("实际导出目录：\(target.folder.path)")
+            record("阶段：写入整份 PDF")
             try TeachingCoursePDFExporter.writeNotebookPDFData(
                 sourceFileURL: notebookURL, destinationURL: target.pdf, pdfData: pdf
             )
+            record("阶段：写入 HTML")
             let html = NodeMarkdownHTMLExporter.renderData(sourceFileURL: target.pdf, embeddedPDFData: pdf)
             try html.write(to: target.html, options: .atomic)
+            record("阶段：写入按天 PDF")
             try TeachingCourseWorkflowService.replaceNotebookSplitExport(at: target.split, files: files)
             return (target.pdf, files.count)
         }
@@ -3043,6 +3053,7 @@ struct TeachingMarkdownCourseView: View {
     @State private var lessonSelection: CourseLessonSelection?
     @State private var pendingUpdate: CourseUpdatePresentation?
     @State private var previewFileURL: URL?
+    @State private var reflectionDate: Date?
     @State private var reflectionCSVURL: URL?
     @State private var studentInfoCSVURL: URL?
     @State private var reflectionShowStudentInfo = false
@@ -3055,7 +3066,6 @@ struct TeachingMarkdownCourseView: View {
     @State private var isPreparingClass = false
     @State private var classroomPreparationAttempt = 0
     @State private var isFinishing = false
-    @State private var didFinishClass = false
     @State private var exportedPDF: URL?
     @State private var isShowingStudentSettings = false
     @State private var didApplyInitialMode = false
@@ -3111,7 +3121,6 @@ struct TeachingMarkdownCourseView: View {
 
     private var pageTitle: String {
         if notebookURL != nil { return "随堂笔记" }
-        if didFinishClass, startsTeachingOnAppear { return "下课完成" }
         return isShowingStudentSettings ? "设置学生" : "上课准备"
     }
 
@@ -3186,13 +3195,9 @@ struct TeachingMarkdownCourseView: View {
                 .id(notebook)
             } else if startsTeachingOnAppear {
                 VStack(spacing: 12) {
-                    if let exportedPDF {
-                        ShareLink(item: exportedPDF) {
-                            Label("分享随堂笔记 PDF", systemImage: "square.and.arrow.up")
-                        }
-                    } else if isPreparingClass || !didApplyInitialMode {
+                    if isPreparingClass || !didApplyInitialMode {
                         ProgressView("正在准备上课…")
-                    } else if !didFinishClass {
+                    } else {
                         Button("重新准备上课", systemImage: "arrow.clockwise") {
                             didApplyInitialMode = false
                             classroomPreparationAttempt += 1
@@ -3481,7 +3486,7 @@ struct TeachingMarkdownCourseView: View {
                     }
                 )
                 .id(currentURL.path)
-                .frame(minWidth: 720, minHeight: 520)
+                .singleListAdaptivePresentation()
             }
         }
         .alert("重命名文件", isPresented: Binding(
@@ -3566,18 +3571,18 @@ struct TeachingMarkdownCourseView: View {
                     createClassInfo: false
                 )
             }
-            if createClassInfo {
-                _ = try? TeachingCourseWorkflowService.classInfoFileURL(student: student, on: Date())
-                TeachingReflectionTrackingStore.start(student.id)
-            }
             try Task.checkCancellation()
             guard TeachingClassSessionCenter.shared.session == nil else {
                 updateStatus = "已有课堂或笔记打开，请先退出当前会话。"
                 return
             }
+            reflectionDate = createClassInfo ? Date() : nil
+            if let reflectionDate {
+                _ = try? TeachingCourseWorkflowService.classInfoFileURL(student: student, on: reflectionDate)
+                TeachingReflectionTrackingStore.start(student.id, at: reflectionDate)
+            }
             notebookEdit = nil
             exportedPDF = nil
-            didFinishClass = false
             if let initialDoc = try? TeachingMarkdownLabStorage.readDocument(result.notebook) {
                 sessionPackageBaseline = TeachingMarkdownLabDocument.Update.packageBaseline(for: initialDoc)
             } else {
@@ -3867,7 +3872,7 @@ struct TeachingMarkdownCourseView: View {
 
     private func openTodayClassInfo() {
         do {
-            let todayCSV = try TeachingCourseWorkflowService.classInfoFileURL(student: student, on: Date())
+            let todayCSV = try TeachingCourseWorkflowService.classInfoFileURL(student: student, on: reflectionDate ?? Date())
             let infoURL = try? TeachingCourseWorkflowService.studentInfoFileURL(student: student)
             if let infoURL, FileManager.default.fileExists(atPath: infoURL.path) {
                 studentInfoCSVURL = infoURL
@@ -3910,11 +3915,15 @@ struct TeachingMarkdownCourseView: View {
     }
 
     private func finishClass(_ notebook: URL) {
+        guard !isFinishing else { return }
         isFinishing = true
+        var diagnostic = ["随堂笔记：\(notebook.path)", "阶段：保存随堂笔记"]
         notebookEdit = MarkdownEditorView.SourceEdit(apply: {
             TeachingMarkdownLabStorage.removingBlankLines(from: $0)
         }, onError: { error in
             isFinishing = false
+            notebookEdit = nil
+            Self.writeAutosaveReport(diagnostic, error: error)
             errorMessage = error.localizedDescription
         }, afterSave: { text in
             saveDirtyLessonPackages(notebook)
@@ -3928,7 +3937,8 @@ struct TeachingMarkdownCourseView: View {
                 source: latestText,
                 notebookURL: notebook,
                 style: style,
-                student: student
+                student: student,
+                record: { diagnostic.append($0) }
             )
             if let folder = try? TeachingMarkdownLabStorage.realStudentFolder(for: student),
                let plan = currentPlanURL {
@@ -3939,15 +3949,49 @@ struct TeachingMarkdownCourseView: View {
                 )
             }
             TeachingClassSessionCenter.shared.end()
-            exportedPDF = exportResult.pdfURL
-            didFinishClass = true
             lastInsertBackup = nil
             notebookURL = nil
             isFinishing = false
             notebookEdit = nil
-            if !startsTeachingOnAppear { reloadStudentFiles() }
+            Self.writeAutosaveReport(diagnostic)
+            if startsTeachingOnAppear {
+                onClose?()
+                return
+            }
+            exportedPDF = exportResult.pdfURL
+            reloadStudentFiles()
             updateStatus = "下课已在学生同步目录的「1·教案」导出整份 PDF、HTML 及 \(exportResult.splitCount) 份按天 PDF。"
         })
+    }
+
+    private static func writeAutosaveReport(_ details: [String], error: Error? = nil) {
+        var lines = ["# 诊断·自动保存", "", ISO8601DateFormatter().string(from: Date())] + details
+        if let error {
+            lines.append("结果：失败")
+            var failures = [error as NSError]
+            while !failures.isEmpty {
+                let failure = failures.removeFirst()
+                lines.append("\(failure.domain) (\(failure.code))：\(failure.localizedDescription)")
+                if let path = failure.userInfo[NSFilePathErrorKey] as? String { lines.append("出错路径：\(path)") }
+                if let attempts = failure.userInfo["BookmarkAttempts"] as? [String] { lines += attempts }
+                if let causes = failure.userInfo[NSMultipleUnderlyingErrorsKey] as? [NSError] { failures += causes }
+                if let cause = failure.userInfo[NSUnderlyingErrorKey] as? NSError { failures.append(cause) }
+            }
+        } else {
+            lines.append("结果：完成")
+        }
+        let report = lines.joined(separator: "\n") + "\n"
+        do {
+            let url = try ArchiveStorage.ensureWorkspace().appendingPathComponent("检测.md")
+            try report.write(to: url, atomically: true, encoding: .utf8)
+        } catch {
+            let manager = FileManager.default
+            if let directory = try? manager.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                appropriateFor: nil, create: true).appendingPathComponent("ATeaching") {
+                try? manager.createDirectory(at: directory, withIntermediateDirectories: true)
+                try? report.write(to: directory.appendingPathComponent("检测.md"), atomically: true, encoding: .utf8)
+            }
+        }
     }
 
     private var canNavigateToParentDirectory: Bool {

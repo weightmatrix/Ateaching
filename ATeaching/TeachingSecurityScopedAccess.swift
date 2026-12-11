@@ -30,7 +30,7 @@ nonisolated enum TeachingSecurityScopedAccess {
     static func storeBookmark(for url: URL) throws {
         // Powerbox把访问权授予选择器返回的原始URL。解析符号链接会生成一个
         // 没有该授权的新URL，所以真实路径只用于索引，绝不能用于生成书签。
-        let pickedURL = url.standardizedFileURL
+        let pickedURL = url
         let canonical = canonicalFolderURL(pickedURL).path
         guard !canonical.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let didStart = pickedURL.startAccessingSecurityScopedResource()
@@ -112,15 +112,24 @@ nonisolated enum TeachingSecurityScopedAccess {
             guard isPermissionError(error) else { throw error }
             #if os(macOS)
             if allowInteractiveRecovery {
-                let authorizedURL = try MainActor.assumeIsolated {
-                    try requestWritableAuthorization(for: targetURL)
+                let initialError = error
+                do {
+                    let authorizedURL = try MainActor.assumeIsolated {
+                        try requestWritableAuthorization(for: targetURL)
+                    }
+                    try storeBookmark(for: authorizedURL)
+                    return try withWritableAccess(
+                        toPath: canonical,
+                        allowInteractiveRecovery: false,
+                        body
+                    )
+                } catch {
+                    let recoveryError = error as NSError
+                    var details = recoveryError.userInfo
+                    details[NSMultipleUnderlyingErrorsKey] = [recoveryError, initialError as NSError]
+                    details["BookmarkAttempts"] = authorizationFailures
+                    throw NSError(domain: recoveryError.domain, code: recoveryError.code, userInfo: details)
                 }
-                try storeBookmark(for: authorizedURL)
-                return try withWritableAccess(
-                    toPath: canonical,
-                    allowInteractiveRecovery: false,
-                    body
-                )
             }
             #endif
             guard !candidates.isEmpty || allowInteractiveRecovery else { throw error }
@@ -255,7 +264,7 @@ nonisolated enum TeachingSecurityScopedAccess {
         } catch {
             return try migrateLegacyBookmark(match: match, targetURL: targetURL, originalError: error)
         }
-        let accessURL = scopedURL.standardizedFileURL
+        let accessURL = scopedURL
         let canonicalScopedURL = canonicalFolderURL(accessURL)
         return ResolvedBookmarkAccess(
             match: match,
@@ -357,7 +366,7 @@ nonisolated enum TeachingSecurityScopedAccess {
         store[canonicalFolderURL(upgradedURL).path] = upgradedData
         saveStore(store)
 
-        let accessURL = upgradedURL.standardizedFileURL
+        let accessURL = upgradedURL
         let canonicalScopedURL = canonicalFolderURL(accessURL)
         return ResolvedBookmarkAccess(
             match: BookmarkMatch(storedPath: match.storedPath, data: upgradedData),
@@ -372,7 +381,7 @@ nonisolated enum TeachingSecurityScopedAccess {
     }
 
     private static func replaceBookmark(storedPath: String, with refreshedURL: URL) throws {
-        let bookmarkURL = refreshedURL.standardizedFileURL
+        let bookmarkURL = refreshedURL
         let canonicalURL = canonicalFolderURL(bookmarkURL)
         #if os(macOS)
         let bookmark = try bookmarkURL.bookmarkData(

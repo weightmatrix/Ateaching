@@ -27,6 +27,8 @@ struct SingleListDocumentEditorView: View {
     var onSaveCourseExport: (() -> Void)?
     @State private var courseExport: CourseReflectionImage?
     @State private var showingCourseExporter = false
+    @State private var confirmsReflectionRecycle = false
+    @State private var didRecycleFile = false
 
     @State private var currentFileURL: URL
     @State private var reflectionSiblingFiles: [URL] = []
@@ -294,7 +296,13 @@ struct SingleListDocumentEditorView: View {
         }
         .onDisappear {
             autoSaveTask?.cancel()
-            saveBeforeClose()
+            if !didRecycleFile { saveBeforeClose() }
+        }
+        .alert("将上课信息移入回收站？", isPresented: $confirmsReflectionRecycle) {
+            Button("取消", role: .cancel) {}
+            Button("移入回收站", role: .destructive) { recycleReflectionFile() }
+        } message: {
+            Text(currentFileURL.lastPathComponent)
         }
         .onAppear {
         }
@@ -346,6 +354,16 @@ struct SingleListDocumentEditorView: View {
                     }
                     .appGlassButtonStyle()
                     .disabled(reflectionSiblingFiles.count < 2)
+                }
+
+                if isReflectionFile(currentFileURL) {
+                    Button(role: .destructive) {
+                        confirmsReflectionRecycle = true
+                    } label: {
+                        Label("回收", systemImage: "trash")
+                    }
+                    .appGlassButtonStyle()
+                    .disabled(isLoading)
                 }
 
                 Spacer(minLength: 12)
@@ -451,7 +469,7 @@ struct SingleListDocumentEditorView: View {
 
     @discardableResult
     private func saveCurrentDocument() -> Bool {
-        guard !isLoading else { return false }
+        guard !isLoading, !didRecycleFile else { return false }
         do {
             saveState = .saving
             let currentTitle = currentFileURL.deletingPathExtension().lastPathComponent
@@ -474,6 +492,21 @@ struct SingleListDocumentEditorView: View {
     private func saveAfterCommittingEditor() {
         commitActiveEditorThen {
             save()
+        }
+    }
+
+    private func recycleReflectionFile() {
+        guard let onClose, isReflectionFile(currentFileURL) else { return }
+        autoSaveTask?.cancel()
+        commitActiveEditorThen {
+            guard saveCurrentDocument() else { return }
+            do {
+                try RecycleBinManager.moveToRecycleBin(itemURL: currentFileURL)
+                didRecycleFile = true
+                onClose()
+            } catch {
+                statusMessage = "移入回收站失败：\(error.localizedDescription)"
+            }
         }
     }
 

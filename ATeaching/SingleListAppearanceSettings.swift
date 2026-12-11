@@ -223,10 +223,14 @@ struct AppDisplaySettingsView: View {
 
 enum TeachingReflectionTrackingPreference {
     static let key = "teaching.reflectionTrackingEnabled"
+
+    static var isEnabled: Bool {
+        UserDefaults.standard.object(forKey: key) as? Bool ?? true
+    }
 }
 
 private struct TeachingReflectionTrackingSettingsView: View {
-    @AppStorage(TeachingReflectionTrackingPreference.key) private var isEnabled = false
+    @AppStorage(TeachingReflectionTrackingPreference.key) private var isEnabled = true
 
     var body: some View {
         AppSettingsPage(title: "课反跟踪", subtitle: "在授课卡片显示课反完成状态") {

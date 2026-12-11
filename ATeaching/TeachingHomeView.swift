@@ -38,7 +38,7 @@ struct TeachingHomeView: View {
     @State private var scheduleLocalOnlyIDs: Set<UUID> = []
     @State private var scheduleMatchError: String?
     @State private var applyingScheduleMatch = false
-    @AppStorage(TeachingReflectionTrackingPreference.key) private var isReflectionTrackingEnabled = false
+    @AppStorage(TeachingReflectionTrackingPreference.key) private var isReflectionTrackingEnabled = true
     @AppStorage(TeachingReflectionTrackingStore.tasksKey) private var reflectionTaskData = Data()
     @State private var students: [TeachingStudentItem] = []
     @State private var loadedStudentsBaseline: [TeachingStudentItem] = []
@@ -1404,8 +1404,8 @@ enum TeachingReflectionTrackingStore {
         (try? JSONDecoder().decode([UUID: TeachingReflectionTask].self, from: data)) ?? [:]
     }
 
-    static func start(_ studentID: UUID) {
-        update { $0[studentID] = TeachingReflectionTask() }
+    static func start(_ studentID: UUID, at date: Date = Date()) {
+        update { $0[studentID] = TeachingReflectionTask(startedAt: date) }
     }
 
     static func reopen(_ studentID: UUID) {
@@ -1429,7 +1429,7 @@ enum TeachingReflectionTrackingStore {
     }
 
     static func completeExport(of url: URL, requestedAt: Date) {
-        guard UserDefaults.standard.bool(forKey: TeachingReflectionTrackingPreference.key),
+        guard TeachingReflectionTrackingPreference.isEnabled,
               let students = try? TeachingStudentSettingsStore.loadStudents(),
               let student = students.first(where: { $0.name == url.deletingLastPathComponent().lastPathComponent }) else { return }
         update { tasks in
@@ -1442,7 +1442,7 @@ enum TeachingReflectionTrackingStore {
 
     private static func update(_ change: (inout [UUID: TeachingReflectionTask]) -> Void) {
         let defaults = UserDefaults.standard
-        guard defaults.bool(forKey: TeachingReflectionTrackingPreference.key) else { return }
+        guard TeachingReflectionTrackingPreference.isEnabled else { return }
         var tasks = decode(defaults.data(forKey: tasksKey) ?? Data())
         let before = tasks
         change(&tasks)

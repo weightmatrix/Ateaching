@@ -123,11 +123,7 @@ nonisolated enum TeachingCoursePDFExporter {
                 throw NSError(domain: "TeachingCoursePDFExporter", code: -1, userInfo: [NSLocalizedDescriptionKey: "PDF导出为空。"])
             }
             try FileManager.default.createDirectory(at: destinationURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let temporaryURL = temporaryExportURL(for: destinationURL)
-            try? FileManager.default.removeItem(at: temporaryURL)
-            defer { try? FileManager.default.removeItem(at: temporaryURL) }
-            try pdfData.write(to: temporaryURL, options: .atomic)
-            try replaceExportedPDFAtomically(sourceURL: temporaryURL, destinationURL: destinationURL)
+            try pdfData.write(to: destinationURL, options: .atomic)
             try? appendExportSignatureAudit(
                 sourceFileURL: sourceFileURL,
                 destinationURL: destinationURL,

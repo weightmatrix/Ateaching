@@ -44,12 +44,17 @@ enum RecycleBinManager {
         let storedName = uniqueStoredName(for: itemURL.lastPathComponent, in: context.recycleBinURL, fileManager: fileManager)
         let destinationURL = context.recycleBinURL.appendingPathComponent(storedName, isDirectory: false)
 
-        try fileManager.moveItem(at: itemURL, to: destinationURL)
-
         var records = try loadRecords(from: context.csvURL)
         records.removeAll { $0.storedName == storedName }
         records.append(Record(storedName: storedName, originalRelativePath: relativePath, deletedAt: Date()))
-        try saveRecords(records, to: context.csvURL)
+
+        try fileManager.moveItem(at: itemURL, to: destinationURL)
+        do {
+            try saveRecords(records, to: context.csvURL)
+        } catch {
+            try fileManager.moveItem(at: destinationURL, to: itemURL)
+            throw error
+        }
     }
 
     nonisolated static func loadEntries(fileManager: FileManager = .default) throws -> [RecycleBinEntry] {
