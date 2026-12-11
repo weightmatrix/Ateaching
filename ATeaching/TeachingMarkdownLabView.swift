@@ -2329,19 +2329,25 @@ nonisolated enum TeachingMarkdownLabStorage {
         }
     }
 
-    /// Write the complete classroom export beside the notebook, then mirror it to the NodeMarkdown sync folder.
+    /// Export into the selected student's sync folder using the NodeMarkdown layout.
     @MainActor
     static func exportClassroomOutputs(
         source: String,
         notebookURL: URL,
         style: MarkdownDocumentStyle,
         student: TeachingStudentItem
-    ) throws -> (pdfURL: URL, splitCount: Int, syncWarning: String?) {
+    ) throws -> (pdfURL: URL, splitCount: Int) {
+        let profile = try TeachingStudentSettingsStore.loadStudentProfile(studentID: student.id)
+        guard let syncPath = profile?.syncBaseFolderPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !syncPath.isEmpty else {
+            throw NSError(domain: "TeachingMarkdownClassroomExport", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "请先在该学生的设置中选择同步文件夹，再重新下课。"
+            ])
+        }
         let baseURL = notebookURL.deletingLastPathComponent()
-        let destination = TeachingNotebookExportDestination(folder: baseURL, studentName: student.name)
         let pdf = try MarkdownExportRenderer.renderLessonPDF(source: source, style: style, baseURL: baseURL)
         guard pdf.starts(with: Data("%PDF-".utf8)) else { throw CocoaError(.fileWriteUnknown) }
-        let sections = classroomPDFSections(source, defaultTitle: destination.baseName)
+        let sections = classroomPDFSections(source, defaultTitle: notebookURL.deletingPathExtension().lastPathComponent)
         let files = try sections.enumerated().map { index, section in
             let safeTitle = sanitizeExportFilename(section.title)
             let prefix = String(format: "%02d-%@", index + 1, safeTitle.isEmpty ? "第\(index + 1)部分" : safeTitle)
@@ -2350,30 +2356,16 @@ nonisolated enum TeachingMarkdownLabStorage {
             guard sectionPDF.starts(with: Data("%PDF-".utf8)) else { throw CocoaError(.fileWriteUnknown) }
             return TeachingNotebookExportFile(fileName: "\(prefix).PDF", data: sectionPDF)
         }
-        let html = NodeMarkdownHTMLExporter.renderData(sourceFileURL: destination.pdf, embeddedPDFData: pdf)
-
-        func write(_ target: TeachingNotebookExportDestination) throws {
+        return try TeachingCourseWorkflowService.withNotebookExportDestination(
+            syncPath: syncPath, studentName: student.name
+        ) { target in
             try TeachingCoursePDFExporter.writeNotebookPDFData(
                 sourceFileURL: notebookURL, destinationURL: target.pdf, pdfData: pdf
             )
+            let html = NodeMarkdownHTMLExporter.renderData(sourceFileURL: target.pdf, embeddedPDFData: pdf)
             try html.write(to: target.html, options: .atomic)
             try TeachingCourseWorkflowService.replaceNotebookSplitExport(at: target.split, files: files)
-        }
-
-        try write(destination)
-        do {
-            if let syncPath = try TeachingCourseWorkflowService.notebookExportSyncPath(for: student) {
-                try TeachingCourseWorkflowService.withNotebookExportDestination(
-                    syncPath: syncPath, studentName: student.name
-                ) { target in
-                    if target.folder.resolvingSymlinksInPath() != destination.folder.resolvingSymlinksInPath() {
-                        try write(target)
-                    }
-                }
-            }
-            return (destination.pdf, files.count, nil)
-        } catch {
-            return (destination.pdf, files.count, error.localizedDescription)
+            return (target.pdf, files.count)
         }
     }
 
@@ -3915,10 +3907,7 @@ struct TeachingMarkdownCourseView: View {
             isFinishing = false
             notebookEdit = nil
             if !startsTeachingOnAppear { reloadStudentFiles() }
-            updateStatus = "下课已在学生档案导出整份 PDF、HTML 及 \(exportResult.splitCount) 份按天 PDF。"
-            if let warning = exportResult.syncWarning {
-                updateStatus = (updateStatus ?? "") + " 同步文件夹写入失败：\(warning)"
-            }
+            updateStatus = "下课已在学生同步目录的「1·教案」导出整份 PDF、HTML 及 \(exportResult.splitCount) 份按天 PDF。"
         })
     }
 
