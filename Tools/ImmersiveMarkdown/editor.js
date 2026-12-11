@@ -553,6 +553,13 @@ function listPrefixOrdinal(state, list, item) {
   return items.get(item.from) || 1
 }
 
+function refreshClassroomFocus(_event, view) {
+  if (!classroomHierarchy || view.dom.ownerDocument.hasFocus()) return
+  queueMicrotask(() => {
+    if (view.dom.isConnected) view.dispatch({effects: refreshPreviewDecorations.of(null)})
+  })
+}
+
 const preview = ViewPlugin.fromClass(class {
   constructor(view) {
     this.editingCursors = []
@@ -584,13 +591,17 @@ const preview = ViewPlugin.fromClass(class {
       return 6 + (prefix?.depth ?? Math.min(5, depth + listDepthOffset))
     }
     const composing = classroomHierarchy && (view.composing || view.dom.classList.contains("md-ime-composing"))
-    if (!view.hasFocus && !composing) {
+    // A WKWebView can keep keyboard focus in its editable DOM without document-level focus.
+    const hasEditingFocus = !state.readOnly &&
+      (view.hasFocus || classroomHierarchy && view.root.activeElement === view.contentDOM)
+    if (!hasEditingFocus && !composing) {
       this.editingCursors = []
-    } else if (!composing && state.selection.ranges.every(range => range.empty)) {
+    } else if (!composing && state.selection.ranges.every(range => range.empty ||
+               classroomHierarchy && range.to <= state.doc.lineAt(range.from).to)) {
       this.editingCursors = state.selection.ranges.map(range => range.head)
     }
     if (!composing || this.activeLine == null) {
-      this.activeLine = (view.hasFocus || composing) && (state.selection.main.empty || composing)
+      this.activeLine = (hasEditingFocus || composing) && (state.selection.main.empty || composing)
         ? state.doc.lineAt(state.selection.main.head).from : null
     }
     // Keep existing source markers in place while extending a selection, so selecting
@@ -1249,6 +1260,7 @@ const preview = ViewPlugin.fromClass(class {
     return Decoration.set(result, true)
   }
 }, {
+  eventObservers: {focus: refreshClassroomFocus, blur: refreshClassroomFocus},
   decorations: plugin => plugin.decorations,
   provide: plugin => [
     EditorView.outerDecorations.of(view => view.plugin(plugin)?.tableCells ?? Decoration.none),

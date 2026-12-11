@@ -398,7 +398,8 @@ export function createStructuredLecture({createEditor, edit, moved, highlight}) 
       }
     } else {
       if (active?.view.composing && !reset) { schedule(); return }
-      const restoreFocus = focus || Boolean(active?.view.hasFocus)
+      const activeView = active?.view
+      const restoreFocus = focus || (activeView != null && activeView.root.activeElement === activeView.contentDOM)
       destroyLeaves()
       page.replaceChildren()
       appendBlocks(blocks, page)
