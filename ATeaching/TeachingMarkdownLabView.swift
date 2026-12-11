@@ -2329,45 +2329,79 @@ nonisolated enum TeachingMarkdownLabStorage {
         }
     }
 
-    /// 正式课堂沿用 NodeMarkdown 的同步目录，HTML 内嵌对应 PDF 以便脱离笔记目录打开。
+    /// Write the complete classroom export beside the notebook, then mirror it to the NodeMarkdown sync folder.
     @MainActor
     static func exportClassroomOutputs(
         source: String,
         notebookURL: URL,
         style: MarkdownDocumentStyle,
         student: TeachingStudentItem
-    ) throws -> (pdfURL: URL, splitCount: Int)? {
-        guard let syncPath = try TeachingCourseWorkflowService.notebookExportSyncPath(for: student) else { return nil }
+    ) throws -> (pdfURL: URL, splitCount: Int, syncWarning: String?) {
         let baseURL = notebookURL.deletingLastPathComponent()
+        let destination = TeachingNotebookExportDestination(folder: baseURL, studentName: student.name)
         let pdf = try MarkdownExportRenderer.renderLessonPDF(source: source, style: style, baseURL: baseURL)
         guard pdf.starts(with: Data("%PDF-".utf8)) else { throw CocoaError(.fileWriteUnknown) }
-        let sections = splitMarkdownByH1(source)
-        let files = try sections.enumerated().flatMap { index, section in
+        let sections = classroomPDFSections(source, defaultTitle: destination.baseName)
+        let files = try sections.enumerated().map { index, section in
             let safeTitle = sanitizeExportFilename(section.title)
             let prefix = String(format: "%02d-%@", index + 1, safeTitle.isEmpty ? "第\(index + 1)部分" : safeTitle)
-            let sectionPDF = try MarkdownExportRenderer.renderLessonPDF(source: section.content, style: style, baseURL: baseURL)
+            let sectionPDF = section.content == source ? pdf
+                : try MarkdownExportRenderer.renderLessonPDF(source: section.content, style: style, baseURL: baseURL)
             guard sectionPDF.starts(with: Data("%PDF-".utf8)) else { throw CocoaError(.fileWriteUnknown) }
-            let sectionTitle = baseURL.appendingPathComponent(prefix).appendingPathExtension("PDF")
-            return [
-                TeachingNotebookExportFile(fileName: "\(prefix).PDF", data: sectionPDF),
-                TeachingNotebookExportFile(
-                    fileName: "\(prefix).HTML",
-                    data: NodeMarkdownHTMLExporter.renderData(sourceFileURL: sectionTitle, embeddedPDFData: sectionPDF)
-                )
-            ]
+            return TeachingNotebookExportFile(fileName: "\(prefix).PDF", data: sectionPDF)
+        }
+        let html = NodeMarkdownHTMLExporter.renderData(sourceFileURL: destination.pdf, embeddedPDFData: pdf)
+
+        func write(_ target: TeachingNotebookExportDestination) throws {
+            try TeachingCoursePDFExporter.writeNotebookPDFData(
+                sourceFileURL: notebookURL, destinationURL: target.pdf, pdfData: pdf
+            )
+            try html.write(to: target.html, options: .atomic)
+            try TeachingCourseWorkflowService.replaceNotebookSplitExport(at: target.split, files: files)
         }
 
-        return try TeachingCourseWorkflowService.withNotebookExportDestination(
-            syncPath: syncPath, studentName: student.name
-        ) { destination in
-            try TeachingCoursePDFExporter.writeNotebookPDFData(
-                sourceFileURL: notebookURL, destinationURL: destination.pdf, pdfData: pdf
-            )
-            let html = NodeMarkdownHTMLExporter.renderData(sourceFileURL: destination.pdf, embeddedPDFData: pdf)
-            try html.write(to: destination.html, options: .atomic)
-            try TeachingCourseWorkflowService.replaceNotebookSplitExport(at: destination.split, files: files)
-            return (destination.pdf, sections.count)
+        try write(destination)
+        do {
+            if let syncPath = try TeachingCourseWorkflowService.notebookExportSyncPath(for: student) {
+                try TeachingCourseWorkflowService.withNotebookExportDestination(
+                    syncPath: syncPath, studentName: student.name
+                ) { target in
+                    if target.folder.resolvingSymlinksInPath() != destination.folder.resolvingSymlinksInPath() {
+                        try write(target)
+                    }
+                }
+            }
+            return (destination.pdf, files.count, nil)
+        } catch {
+            return (destination.pdf, files.count, error.localizedDescription)
         }
+    }
+
+    private static func classroomPDFSections(_ source: String, defaultTitle: String) -> [(title: String, content: String)] {
+        let syntax = NormalMarkdownSyntax.parse(source)
+        let topLevel = Dictionary(uniqueKeysWithValues: syntax.units.lazy.filter { $0.kind == .heading }
+            .map { ($0.range.location, $0.range) })
+        let headings = syntax.headings.compactMap { heading -> (title: String, range: NSRange)? in
+            guard heading.level == 1, let range = topLevel[heading.offset] else { return nil }
+            return (heading.title, range)
+        }
+        guard let first = headings.first else { return [(defaultTitle, source)] }
+        let text = source as NSString
+        var sections: [(title: String, content: String)] = []
+        let introduction = text.substring(to: first.range.location)
+        if !introduction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            sections.append((defaultTitle, introduction))
+        }
+        for (index, heading) in headings.enumerated() {
+            let end = index + 1 < headings.count ? headings[index + 1].range.location : text.length
+            let bodyStart = NSMaxRange(heading.range)
+            let body = text.substring(with: NSRange(location: bodyStart, length: end - bodyStart))
+            guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            let start = heading.range.location
+            let content = text.substring(with: NSRange(location: start, length: end - start))
+            sections.append((heading.title, content))
+        }
+        return sections.isEmpty ? [(defaultTitle, source)] : sections
     }
 
     /// Exports full PDF, full HTML, and per-H1 (daily) split PDF & HTML files on class finish.
@@ -3874,17 +3908,16 @@ struct TeachingMarkdownCourseView: View {
                 )
             }
             TeachingClassSessionCenter.shared.end()
-            exportedPDF = exportResult?.pdfURL
+            exportedPDF = exportResult.pdfURL
             didFinishClass = true
             lastInsertBackup = nil
             notebookURL = nil
             isFinishing = false
             notebookEdit = nil
             if !startsTeachingOnAppear { reloadStudentFiles() }
-            if let exportResult {
-                updateStatus = "下课已导出整份 PDF、HTML 及 \(exportResult.splitCount) 份按天切分。"
-            } else {
-                updateStatus = "已保存随堂笔记。尚未设置同步文件夹，本次未导出。"
+            updateStatus = "下课已在学生档案导出整份 PDF、HTML 及 \(exportResult.splitCount) 份按天 PDF。"
+            if let warning = exportResult.syncWarning {
+                updateStatus = (updateStatus ?? "") + " 同步文件夹写入失败：\(warning)"
             }
         })
     }

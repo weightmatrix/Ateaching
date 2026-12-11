@@ -257,8 +257,13 @@ nonisolated struct TeachingNotebookExportDestination {
     let baseName: String
 
     init(syncFolder: URL, studentName: String) {
-        folder = syncFolder.lastPathComponent == "1·教案"
+        let folder = syncFolder.lastPathComponent == "1·教案"
             ? syncFolder : syncFolder.appendingPathComponent("1·教案", isDirectory: true)
+        self.init(folder: folder, studentName: studentName)
+    }
+
+    init(folder: URL, studentName: String) {
+        self.folder = folder
         baseName = "随堂笔记·\(studentName)"
     }
 
