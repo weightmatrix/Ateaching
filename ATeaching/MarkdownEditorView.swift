@@ -4033,8 +4033,10 @@ struct MarkdownStyleSettingsView: View {
         .markdownStyleSurface(radius: 18)
     }
 
-    private func lectureNumber(_ title: String, _ value: Binding<Double>, range: ClosedRange<Double>) -> some View {
-        MarkdownStyleNumberField(title: title, unit: "px", value: value, range: range, presets: [])
+    private func lectureNumber(
+        _ title: String, _ value: Binding<Double>, range: ClosedRange<Double>, explanation: String? = nil
+    ) -> some View {
+        MarkdownStyleNumberField(title: title, unit: "px", value: value, range: range, presets: [], explanation: explanation)
             .frame(maxWidth: .infinity)
     }
 
@@ -4206,8 +4208,10 @@ struct MarkdownStyleSettingsView: View {
                     }
                 }
                 HStack(spacing: 10) {
-                    lectureNumber("区域留白", level.inset, range: 0...64)
-                    lectureNumber("区域间距", level.spacing, range: 0...80)
+                    lectureNumber("区域留白", level.inset, range: 0...64,
+                                  explanation: "控制区域的横向留白。数值越大，正文离区域左边缘越远，右边界也会向内收一点。")
+                    lectureNumber("区域间距", level.spacing, range: 0...80,
+                                  explanation: "控制区域开始前的上下间隔。数值越大，区域上边缘离前面的内容越远。")
                 }
             }
             if appearance.region == .tint {
@@ -4215,11 +4219,11 @@ struct MarkdownStyleSettingsView: View {
                     lectureNumber("题块内留白", Binding(
                         get: { level.wrappedValue.tintPadding ?? 10 },
                         set: { level.wrappedValue.tintPadding = $0 }
-                    ), range: 0...48)
+                    ), range: 0...48, explanation: "控制浅色题块里面的上下留白。增加后，第一行离上边缘更远，最后一行离下边缘更远。")
                     lectureNumber("题块圆角", Binding(
                         get: { level.wrappedValue.tintRadius ?? 0 },
                         set: { level.wrappedValue.tintRadius = $0 }
-                    ), range: 0...48)
+                    ), range: 0...48, explanation: "控制浅色题块四角的弧度。0 是直角，数值越大，四角越圆。")
                 }
                 Toggle("题块边框", isOn: Binding(
                     get: { level.wrappedValue.tintBorderEnabled ?? false },
@@ -4621,13 +4625,35 @@ struct MarkdownStyleNumberField: View {
     @Binding var value: Double
     let range: ClosedRange<Double>
     let presets: [Double]
+    var explanation: String? = nil
+    @State private var showsExplanation = false
     @State private var draft = ""
     @FocusState private var focused: Bool
     private let format = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(0...2))
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(title).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            HStack(spacing: 5) {
+                Text(title).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                if let explanation {
+                    Button {
+                        showsExplanation.toggle()
+                    } label: {
+                        Image(systemName: "questionmark.circle").font(.caption)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("\(title)说明")
+                    .popover(isPresented: $showsExplanation, arrowEdge: .bottom) {
+                        Text(explanation)
+                            .font(.callout)
+                            .frame(maxWidth: 220, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(12)
+                            .presentationCompactAdaptation(.popover)
+                    }
+                }
+            }
             HStack(spacing: 5) {
                 TextField(title, text: $draft)
                     .labelsHidden()
