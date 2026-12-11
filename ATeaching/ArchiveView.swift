@@ -193,6 +193,13 @@ struct ArchiveView: View {
         }
         .sheet(item: $renameTarget) { entry in
             FileRenameSheet(currentName: entry.name, message: "修改选中文件或文件夹名称。") { name in
+                if let archiveRootURL {
+                    let target = entry.url.deletingLastPathComponent().appendingPathComponent(name)
+                    guard !ArchiveStorage.isStudentArchiveItem(entry.url, archiveRoot: archiveRootURL),
+                          !ArchiveStorage.isStudentArchiveItem(target, archiveRoot: archiveRootURL) else {
+                        throw ArchiveStorage.StorageError.reservedStudentDirectory
+                    }
+                }
                 try ArchiveStorage.renameItem(at: entry.url, to: name)
                 refreshCurrentDirectory()
             }
@@ -927,6 +934,7 @@ struct ArchiveView: View {
     }
 
     private func makeSmartCollectPreview(files: [ArchiveEntry], in directoryURL: URL) throws -> [SmartCollectMovePreview] {
+        guard let archiveRootURL else { throw ArchiveStorage.StorageError.invalidName }
         let fileManager = FileManager.default
         var reservedPaths = Set<String>()
         var previewItems: [SmartCollectMovePreview] = []
@@ -935,6 +943,9 @@ struct ArchiveView: View {
         for entry in sortedFiles {
             let kind = smartCollectKind(for: entry)
             let folderURL = directoryURL.appendingPathComponent(kind.folderName, isDirectory: true)
+            guard !ArchiveStorage.isStudentArchiveItem(folderURL, archiveRoot: archiveRootURL) else {
+                throw ArchiveStorage.StorageError.reservedStudentDirectory
+            }
             let preferredURL = folderURL.appendingPathComponent(entry.name, isDirectory: false)
             let destinationURL = uniqueDestinationURL(
                 preferredURL: preferredURL,
@@ -955,6 +966,7 @@ struct ArchiveView: View {
     }
 
     private func applySmartCollectPreview(_ previewItems: [SmartCollectMovePreview]) throws -> Int {
+        guard let archiveRootURL else { throw ArchiveStorage.StorageError.invalidName }
         let fileManager = FileManager.default
         var movedCount = 0
         var reservedPaths = Set<String>()
@@ -962,6 +974,9 @@ struct ArchiveView: View {
         for item in previewItems {
             guard fileManager.fileExists(atPath: item.sourceURL.path) else { continue }
             let folderURL = item.destinationURL.deletingLastPathComponent()
+            guard !ArchiveStorage.isStudentArchiveItem(folderURL, archiveRoot: archiveRootURL) else {
+                throw ArchiveStorage.StorageError.reservedStudentDirectory
+            }
             if !fileManager.fileExists(atPath: folderURL.path) {
                 try fileManager.createDirectory(at: folderURL, withIntermediateDirectories: true)
             }
@@ -1072,7 +1087,8 @@ struct ArchiveView: View {
     }
 
     private func loadDirectory(_ directoryURL: URL) {
-        guard !isLoading else { return }
+        guard !isLoading, let archiveRootURL,
+              !ArchiveStorage.isStudentArchiveItem(directoryURL, archiveRoot: archiveRootURL) else { return }
         isLoading = true
         statusMessage = ""
 
@@ -1106,10 +1122,10 @@ struct ArchiveView: View {
     }
 
     private func applyEntriesIfVisibleListChanged(_ loadedEntries: [ArchiveEntry]) {
-        let isAtArchiveRoot = currentDirectoryURL?.standardizedFileURL == archiveRootURL?.standardizedFileURL
-        let visibleEntries = isAtArchiveRoot
-            ? loadedEntries.filter { !($0.isDirectory && $0.name == "学生") }
-            : loadedEntries
+        guard let archiveRootURL else { return }
+        let visibleEntries = loadedEntries.filter {
+            !ArchiveStorage.isStudentArchiveItem($0.url, archiveRoot: archiveRootURL)
+        }
         guard archiveVisibleSignature(entries) != archiveVisibleSignature(visibleEntries) else {
             return
         }
@@ -1122,6 +1138,8 @@ struct ArchiveView: View {
         let draggedPath = String(payload.dropFirst(prefix.count))
         let draggedURL = URL(fileURLWithPath: draggedPath).standardizedFileURL
         let targetURL = targetFolder.url.standardizedFileURL
+        guard let archiveRootURL,
+              !ArchiveStorage.isStudentArchiveItem(targetURL, archiveRoot: archiveRootURL) else { return false }
 
         let urlsToMove: [URL]
         if isMultiSelecting,
@@ -1134,6 +1152,7 @@ struct ArchiveView: View {
 
         let validURLs = urlsToMove.filter { url in
             url != targetURL && !targetURL.path.hasPrefix(url.path + "/")
+                && !ArchiveStorage.isStudentArchiveItem(url, archiveRoot: archiveRootURL)
         }
         guard !validURLs.isEmpty else { return false }
 
@@ -1265,12 +1284,12 @@ struct ArchiveView: View {
     }
 
     private func createFolder() {
-        guard let currentDirectoryURL else { return }
+        guard let currentDirectoryURL, let archiveRootURL else { return }
         let targetFolderName = newFolderName
 
         Task(priority: .userInitiated) {
             do {
-                try ArchiveStorage.createFolder(named: targetFolderName, in: currentDirectoryURL)
+                try ArchiveStorage.createFolder(named: targetFolderName, in: currentDirectoryURL, archiveRoot: archiveRootURL)
                 refreshCurrentDirectory()
             } catch {
                 statusMessage = error.localizedDescription
@@ -1336,7 +1355,9 @@ struct ArchiveView: View {
     }
 
     private func moveEntry(to targetDirectoryURL: URL) {
-        guard let moveTarget else { return }
+        guard let moveTarget, let archiveRootURL,
+              !ArchiveStorage.isStudentArchiveItem(moveTarget.url, archiveRoot: archiveRootURL),
+              !ArchiveStorage.isStudentArchiveItem(targetDirectoryURL, archiveRoot: archiveRootURL) else { return }
         Task(priority: .userInitiated) {
             do {
                 _ = try ArchiveStorage.moveItem(at: moveTarget.url, to: targetDirectoryURL)
@@ -1351,7 +1372,9 @@ struct ArchiveView: View {
 
     private func moveSelected(to targetDirectoryURL: URL) {
         let urls = selectedEntries.map(\.url)
-        guard !urls.isEmpty else { return }
+        guard !urls.isEmpty, let archiveRootURL,
+              !ArchiveStorage.isStudentArchiveItem(targetDirectoryURL, archiveRoot: archiveRootURL),
+              !urls.contains(where: { ArchiveStorage.isStudentArchiveItem($0, archiveRoot: archiveRootURL) }) else { return }
         Task(priority: .userInitiated) {
             do {
                 _ = try ArchiveStorage.moveItems(at: urls, to: targetDirectoryURL)
@@ -1386,14 +1409,15 @@ struct ArchiveView: View {
     }
 
     private func collectSelectedIntoFolder() {
-        guard let currentDirectoryURL else { return }
+        guard let currentDirectoryURL, let archiveRootURL else { return }
         let urls = selectedEntries.map(\.url)
         guard !urls.isEmpty else { return }
         let folderName = collectSelectedFolderName
         Task(priority: .userInitiated) {
             do {
-                try ArchiveStorage.createFolder(named: folderName, in: currentDirectoryURL)
-                let folderURL = currentDirectoryURL.appendingPathComponent(folderName, isDirectory: true)
+                let folderURL = try ArchiveStorage.createFolder(
+                    named: folderName, in: currentDirectoryURL, archiveRoot: archiveRootURL
+                )
                 _ = try ArchiveStorage.moveItems(at: urls, to: folderURL)
                 selectedEntryIDs.removeAll()
                 isMultiSelecting = false

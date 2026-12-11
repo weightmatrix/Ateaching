@@ -336,6 +336,7 @@ nonisolated enum ArchiveStorage {
     enum StorageError: LocalizedError {
         case iCloudUnavailable
         case invalidName
+        case reservedStudentDirectory
         case invalidTemplateFormat
 
         var errorDescription: String? {
@@ -344,6 +345,8 @@ nonisolated enum ArchiveStorage {
                 return "iCloud 不可用，请检查 iCloud Drive 和 App 的 iCloud 权限。"
             case .invalidName:
                 return "名称无效。"
+            case .reservedStudentDirectory:
+                return "该目录由学生管理功能保留。"
             case .invalidTemplateFormat:
                 return "模板格式无效。"
             }
@@ -378,6 +381,17 @@ nonisolated enum ArchiveStorage {
     nonisolated static func ensureArchiveRoot(fileManager: FileManager = .default) throws -> URL {
         let documentsRootURL = try ensureWorkspace(fileManager: fileManager)
         return documentsRootURL.appendingPathComponent(archiveFolderName, isDirectory: true)
+    }
+
+    nonisolated static func isStudentArchiveItem(_ url: URL, archiveRoot: URL) -> Bool {
+        let studentRoot = archiveRoot.appendingPathComponent("学生", isDirectory: true)
+        let path = url.standardizedFileURL.path
+        let studentPath = studentRoot.standardizedFileURL.path
+        if path == studentPath || path.hasPrefix(studentPath + "/") { return true }
+
+        let resolved = url.resolvingSymlinksInPath().path
+        let resolvedStudent = studentRoot.resolvingSymlinksInPath().path
+        return resolved == resolvedStudent || resolved.hasPrefix(resolvedStudent + "/")
     }
 
     static func loadArchiveEntries(fileManager: FileManager = .default) throws -> (URL, [ArchiveEntry]) {
@@ -416,10 +430,15 @@ nonisolated enum ArchiveStorage {
             }
     }
 
-    static func createFolder(named folderName: String, in directoryURL: URL, fileManager: FileManager = .default) throws {
+    @discardableResult
+    static func createFolder(named folderName: String, in directoryURL: URL, archiveRoot: URL) throws -> URL {
         let validatedName = try validateName(folderName)
         let folderURL = directoryURL.appendingPathComponent(validatedName, isDirectory: true)
-        try fileManager.createDirectory(at: folderURL, withIntermediateDirectories: true)
+        guard !isStudentArchiveItem(folderURL, archiveRoot: archiveRoot) else {
+            throw StorageError.reservedStudentDirectory
+        }
+        try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
+        return folderURL
     }
 
     static func createFile(

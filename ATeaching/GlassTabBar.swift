@@ -92,22 +92,18 @@ nonisolated enum FrequentDocumentUsage {
 
     static func pinnedDocumentURLs() -> [(title: String, url: URL)] {
         let pinned = pinnedPaths()
-        guard !pinned.isEmpty else { return [] }
-        let root = try? ArchiveStorage.ensureWorkspace()
+        guard !pinned.isEmpty, let root = try? ArchiveStorage.ensureWorkspace() else { return [] }
+        let archiveRoot = root.appendingPathComponent(ArchiveStorage.archiveFolderName, isDirectory: true)
         let snapshotByPath = Dictionary(
             uniqueKeysWithValues: loadSnapshot().map { ($0.relativePath, $0) }
         )
         let fm = FileManager.default
         return pinned.compactMap { relativePath in
-            let url: URL
-            if let item = snapshotByPath[relativePath], let abs = item.absolutePath {
-                url = URL(fileURLWithPath: abs)
-            } else if let root {
-                url = root.appendingPathComponent(relativePath)
-            } else {
-                return nil
-            }
-            guard fm.fileExists(atPath: url.path) else { return nil }
+            let storedURL = root.appendingPathComponent(relativePath)
+            let url = snapshotByPath[relativePath]?.absolutePath.map { URL(fileURLWithPath: $0) } ?? storedURL
+            guard !ArchiveStorage.isStudentArchiveItem(storedURL, archiveRoot: archiveRoot),
+                  !ArchiveStorage.isStudentArchiveItem(url, archiveRoot: archiveRoot),
+                  fm.fileExists(atPath: url.path) else { return nil }
             let title = url.deletingPathExtension().lastPathComponent
             return (title: title.isEmpty ? url.lastPathComponent : title, url: url)
         }
@@ -298,6 +294,8 @@ nonisolated enum FrequentDocumentUsage {
         guard components.count >= 2,
               components[0] == ArchiveStorage.archiveFolderName,
               !(components.count >= 3 && studentNames.contains(String(components[1]))) else { return nil }
+        let archiveRoot = root.appendingPathComponent(ArchiveStorage.archiveFolderName, isDirectory: true)
+        guard !ArchiveStorage.isStudentArchiveItem(url, archiveRoot: archiveRoot) else { return nil }
 
         let name = url.lastPathComponent
         let excludedPrefixes = ["随堂笔记_", "学生信息_", "上课信息_"]

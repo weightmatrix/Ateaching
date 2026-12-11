@@ -25,7 +25,8 @@ struct ArchiveFolderPickerView: View {
         self.excludedURLs = excludedURLs
         self.onCancel = onCancel
         self.onChoose = onChoose
-        _currentURL = State(initialValue: initialURL)
+        let startsInStudentArchive = ArchiveStorage.isStudentArchiveItem(initialURL, archiveRoot: rootURL)
+        _currentURL = State(initialValue: startsInStudentArchive ? rootURL : initialURL)
     }
 
     var body: some View {
@@ -89,7 +90,8 @@ struct ArchiveFolderPickerView: View {
                     Button("移动到这里") {
                         onChoose(currentURL)
                     }
-                    .disabled(excludedURLs.contains(currentURL.standardizedFileURL))
+                    .disabled(excludedURLs.contains(currentURL.standardizedFileURL)
+                              || ArchiveStorage.isStudentArchiveItem(currentURL, archiveRoot: rootURL))
                 }
             }
         }
@@ -122,7 +124,8 @@ struct ArchiveFolderPickerView: View {
         do {
             folders = try ArchiveStorage.loadEntries(in: currentURL)
                 .filter { entry in
-                    guard entry.isDirectory else { return false }
+                    guard entry.isDirectory,
+                          !ArchiveStorage.isStudentArchiveItem(entry.url, archiveRoot: rootURL) else { return false }
                     return !excludedURLs.contains { excluded in
                         entry.url.standardizedFileURL.path == excluded.path
                             || entry.url.standardizedFileURL.path.hasPrefix(excluded.path + "/")
