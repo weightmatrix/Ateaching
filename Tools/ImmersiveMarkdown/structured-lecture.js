@@ -1,5 +1,6 @@
 import {EditorSelection, Transaction} from "@codemirror/state"
 import {ensureSyntaxTree, syntaxTree} from "@codemirror/language"
+import {classroomListPrefix} from "./hierarchy.js"
 
 const headingDepth = /^(?:ATX|Setext)Heading([1-6])$/
 const layouts = new WeakMap()
@@ -27,8 +28,10 @@ function documentLayout(state) {
       for (let parent = node.node.parent; parent; parent = parent.parent) {
         if (parent.name === "ListItem") depth++
       }
-      const level = node.name === "Blockquote" ? 12 : Math.min(11, 6 + depth)
-      const from = doc.lineAt(node.from).from
+      const line = doc.lineAt(node.from)
+      const prefix = classroomListPrefix(line.text)
+      const level = node.name === "Blockquote" ? 12 : 6 + (prefix?.depth ?? Math.min(5, depth))
+      const from = line.from
       if (!entries.get(from)?.level) entries.set(from, {level})
     }
   }})

@@ -5,6 +5,7 @@ body { background: var(--paper); color: var(--ink); }
 .cm-editor .cm-content { padding: 12px 0 clamp(3rem, 4lh, 25vh); color: var(--body-color, var(--ink)); caret-color: var(--ink); }
 .cm-editor .cm-line { padding-inline: 12px; }
 .cm-editor .md-level-layout {
+  --md-indent: var(--md-configured-indent, 0px);
   padding-inline-start: calc(12px + var(--md-indent, 0px));
   padding-block-start: var(--md-before, 0px);
   padding-block-end: var(--md-after, 0px);
@@ -204,7 +205,7 @@ html:not(.md-editor-indicator-off, .md-editor-indicator-wash) .cm-editor .md-cla
   position: absolute;
   inset-inline-start: calc(12px + var(--md-indent, 0px) + var(--lecture-row-inset, 0px) + var(--list-indent));
   inset-block-start: 0;
-  padding-block-start: calc(var(--md-before, 0px) + var(--md-marker-region-gap, 0px) + var(--lecture-row-rule-before, 0px));
+  padding-block-start: inherit;
   inset-block-end: 0;
   width: var(--list-marker-width);
   height: auto;
@@ -215,7 +216,6 @@ html:not(.md-editor-indicator-off, .md-editor-indicator-wash) .cm-editor .md-cla
   user-select: none;
   font-weight: 700;
 }
-.md-classroom-list-marker.md-lecture-question-start { --md-marker-region-gap: var(--lecture-row-spacing, 0px); }
 .md-lecture-editor .cm-editor .md-classroom-list-marker.md-classroom-list-number::before {
   font-variant-numeric: tabular-nums;
   font-weight: 600;
@@ -427,7 +427,9 @@ main { position: relative; }
   padding-inline: 0;
   max-width: none;
 }
-.md-mosaic-leaf .cm-editor .cm-line { --md-indent: 0px !important; }
+.md-mosaic-leaf .cm-editor .md-level-layout {
+  --md-indent: max(0px, calc(var(--md-configured-indent, 0px) - var(--mosaic-card-indent, 0px)));
+}
 .md-mosaic-leaf .cm-editor .cm-gutters { background: transparent; border-color: transparent; }
 .md-mosaic-leaf .cm-editor .md-classroom-list-marker {
   --list-indent: 0ch !important;

@@ -19,7 +19,7 @@ import {createLessonInk} from "./lesson-ink.js"
 const {fragment, mathAt, renderMathText, levelPrefixLabel, levelPrefixUsesOrdinal, nextNumberedPrefix} = window.markdownContent
 
 let removeScrollThumb
-import {classroomBackspace, classroomEnter, classroomLeft, classroomPlainMarker, continueOrdinal, hierarchyTab, normalizeClassroomParagraphs, protectClassroomHierarchy, useComment, usePlainBody} from "./hierarchy.js"
+import {classroomBackspace, classroomEnter, classroomLeft, classroomListPrefix, classroomPlainMarker, continueOrdinal, hierarchyTab, normalizeClassroomParagraphs, protectClassroomHierarchy, useComment, usePlainBody} from "./hierarchy.js"
 import {configureQuickInput, quickInput, finishQuickInputComposition} from "./quick-input.js"
 
 const formula = {
@@ -482,7 +482,7 @@ function lectureRegionEnd(sections, index, endLevel) {
   return section.to
 }
 
-function lectureSections(tree) {
+function lectureSections(tree, doc) {
   let sections = lectureSectionsCache.get(tree)
   if (sections) return sections
   sections = []
@@ -503,7 +503,8 @@ function lectureSections(tree) {
       for (let parent = node.node.parent; parent; parent = parent.parent) {
         if (parent.name === "BulletList" || parent.name === "OrderedList") depth++
       }
-      sections.push({from: node.from, to: node.to, level: 6 + Math.min(5, depth)})
+      const prefix = classroomListPrefix(doc.lineAt(node.from).text)
+      sections.push({from: node.from, to: node.to, level: 6 + (prefix?.depth ?? Math.min(5, depth))})
     } else if (node.name === "Blockquote") {
       sections.push({from: node.from, to: node.to, level: 12})
     }
@@ -575,7 +576,13 @@ const preview = ViewPlugin.fromClass(class {
     const {state} = view
     const mosaic = state.facet(mosaicSource)
     const listDepthOffset = mosaic?.level >= 7 && mosaic.level <= 11 ? mosaic.level - 7 : 0
-    const bodyLevel = depth => 6 + Math.min(5, depth + listDepthOffset)
+    const regionIndent = level => mosaic
+      ? "max(0px,calc(var(--layout-" + level + "-indent,0px) - var(--mosaic-card-indent,0px)))"
+      : "var(--layout-" + level + "-indent,0px)"
+    const bodyLevel = (depth, from) => {
+      const prefix = classroomHierarchy && from != null ? classroomListPrefix(state.doc.lineAt(from).text) : null
+      return 6 + (prefix?.depth ?? Math.min(5, depth + listDepthOffset))
+    }
     const composing = classroomHierarchy && (view.composing || view.dom.classList.contains("md-ime-composing"))
     if (!view.hasFocus && !composing) {
       this.editingCursors = []
@@ -660,29 +667,43 @@ const preview = ViewPlugin.fromClass(class {
       const start = Math.max(first, state.doc.lineAt(visible.from).number)
       const end = Math.min(last, state.doc.lineAt(visible.to).number)
       for (let number = start; number <= end; number++) {
-        const {from: position, to: lineEnd} = state.doc.line(number)
+        const {from: position, to: lineEnd, text} = state.doc.line(number)
         if (laidOut.has(position)) continue
         laidOut.add(position)
-        const key = "--layout-" + level + "-"
+        const listPrefix = classroomHierarchy && level >= 7 && level <= 11 ? classroomListPrefix(text) : null
+        const rowLevel = listPrefix ? 6 + listPrefix.depth : level
+        const key = "--layout-" + rowLevel + "-"
         const inset = "var(" + key + "indent,0px)"
-        const style = "--md-indent:" + (extraIndent ? "calc(" + inset + " + " + extraIndent + ")" : inset) +
+        const style = "--md-configured-indent:" + (extraIndent ? "calc(" + inset + " + " + extraIndent + ")" : inset) +
           ";--md-height:var(" + key + "height,1.62)" +
-          (classroomHierarchy ? ";--lecture-row-number:var(--lecture-num-" + level + ")" : "") +
+          (classroomHierarchy ? ";--lecture-row-number:var(--lecture-num-" + rowLevel + ")" : "") +
           ";--md-band:var(" + key + "band,none);--md-weight:var(" + key + "weight," + (level <= 6 ? "650" : "400") + ")" +
           ";--md-decoration:var(" + key + "decoration,none);--md-level-highlight:var(" + key + "highlight,transparent)" +
           (number === first ? ";--md-before:var(" + key + "before,0px)" : "") +
           (number === last ? ";--md-after:var(" + key + "after,0px)" : "")
-        const bodyLevel = level - 6
-        const className = level === 13 ? "md-level-layout md-plain-body"
+        const bodyLevel = rowLevel - 6
+        const className = rowLevel === 13 ? "md-level-layout md-plain-body"
           : bodyLevel >= 2 && bodyLevel <= 5 ? "md-level-layout md-body-" + bodyLevel : "md-level-layout"
         result.push(Decoration.line({class: className, attributes: {style}}).range(position))
-        if (highlightedLevels.has(level)) {
-          const text = state.sliceDoc(position, lineEnd)
+        if (highlightedLevels.has(rowLevel)) {
           const prefix = /^[ \t]*(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/.exec(text)?.[0].length ?? 0
           const textStart = Math.max(position + prefix, from)
           if (textStart < lineEnd) result.push(Decoration.mark({class: "md-level-inline"}).range(textStart, lineEnd))
         }
       }
+    }
+    const drawClassroomListMarker = (line, end, label, ordered) => {
+      const width = label ? Math.max(3, label.length + 1) * 0.65 : 0
+      const attributes = {
+        "data-classroom-marker": label,
+        style: "--list-hang:" + width + "em;--list-marker-width:" + width + "em;--list-indent:0ch"
+      }
+      lineClass(line.from, "md-list")
+      result.push(Decoration.line({
+        class: "md-list-hanging md-classroom-list-marker" + (ordered ? " md-classroom-list-number" : ""),
+        attributes
+      }).range(line.from))
+      concealHierarchy(line.from, end)
     }
     const headingLabel = (level, from) => {
       const template = levelPrefixes[level - 1]
@@ -748,7 +769,7 @@ const preview = ViewPlugin.fromClass(class {
             return [12, width ? width + "px" : ""]
           }
           if (depth > 0) {
-            const level = bodyLevel(depth)
+            const level = bodyLevel(depth, start)
             let item = cursor
             while (item && item.name !== "ListItem") item = item.parent
             const itemLine = item ? state.doc.lineAt(item.from) : line
@@ -818,9 +839,25 @@ const preview = ViewPlugin.fromClass(class {
               layoutAfterPreviousContent(from, to, visible)
             }
             const level = depth > 0
-              ? bodyLevel(depth)
+              ? bodyLevel(depth, from)
               : (imageOnly ? previousLineIndentLevel(from) : 13)
             layoutBlock(from, to, level, visible)
+            if (classroomHierarchy && name === "Paragraph" && depth > 0 && !imageOnly) {
+              const first = state.doc.lineAt(Math.max(from, visible.from)).number
+              const last = state.doc.lineAt(Math.min(to, visible.to)).number
+              for (let number = first; number <= last; number++) {
+                const line = state.doc.line(number)
+                const prefix = classroomListPrefix(line.text)
+                if (!prefix || line.from + prefix.from < from || line.from + prefix.to > to) continue
+                // CommonMark may treat a two-space-shifted numbered item as continuation text.
+                const ordered = /^\d/.test(prefix.mark)
+                const template = levelPrefixes[5 + prefix.depth]
+                const label = template
+                  ? levelPrefixLabel(template, ordered ? parseInt(prefix.mark, 10) : 1)
+                  : ordered ? prefix.mark : "•"
+                drawClassroomListMarker(line, line.from + prefix.to, label, ordered)
+              }
+            }
           }
           if (imageOnly) lineClass(from, "md-image-only")
         }
@@ -892,7 +929,7 @@ const preview = ViewPlugin.fromClass(class {
               if (parent.name === "ListItem") depth++
               if (parent.name === "Blockquote") quoted = true
             }
-            if (!quoted) layoutBlock(from, to, depth > 0 ? bodyLevel(depth) : 13, visible)
+            if (!quoted) layoutBlock(from, to, depth > 0 ? bodyLevel(depth, from) : 13, visible)
           }
           if (task) {
             if (classroomHierarchy) concealHierarchy(from, end)
@@ -906,30 +943,27 @@ const preview = ViewPlugin.fromClass(class {
               for (let parent = list; parent; parent = parent.parent) {
                 if (parent.name === "BulletList" || parent.name === "OrderedList") listDepth++
               }
-              template = levelPrefixes[bodyLevel(Math.max(1, listDepth)) - 1]
+              template = levelPrefixes[bodyLevel(Math.max(1, listDepth), from) - 1]
             }
             const ordinal = template && levelPrefixUsesOrdinal(template) && list ? listPrefixOrdinal(state, list, item) : 1
             const label = template ? levelPrefixLabel(template, ordinal) : listMarker(state, node.node)
             const markerClass = ordered ? "md-list-marker md-list-number" : "md-list-marker md-list-bullet"
             const prefix = state.sliceDoc(line.from, from)
             const standaloneMarker = /^[ \t]*$/.test(prefix)
+            if (classroomHierarchy && standaloneMarker) {
+              drawClassroomListMarker(line, end, label, ordered)
+              return false
+            }
             if (standaloneMarker) {
               let indent = 0
-              if (!classroomHierarchy) {
-                for (const char of prefix) indent += char === "\t" ? 4 - indent % 4 : 1
-              }
+              for (const char of prefix) indent += char === "\t" ? 4 - indent % 4 : 1
               const width = label ? Math.max(3, ordered || template ? label.length + 1 : 3) * 0.65 : 0
               const attributes = {
                 style: "--list-hang:calc(" + indent + "ch + " + width + "em);--list-marker-width:" + width + "em;--list-indent:" + indent + "ch"
               }
-              if (classroomHierarchy) attributes["data-classroom-marker"] = label
-              result.push(Decoration.line({
-                class: classroomHierarchy ? "md-list-hanging md-classroom-list-marker" +
-                  (ordered ? " md-classroom-list-number" : "") : "md-list-hanging",
-                attributes
-              }).range(line.from))
-              if (indent && !classroomHierarchy) result.push(Decoration.mark({class: "md-list-indent"}).range(line.from, from))
-              if (active && !classroomHierarchy) {
+              result.push(Decoration.line({class: "md-list-hanging", attributes}).range(line.from))
+              if (indent) result.push(Decoration.mark({class: "md-list-indent"}).range(line.from, from))
+              if (active) {
                 result.push(Decoration.mark({class: "md-list-marker md-list-source",
                   attributes: {"data-list-space": state.sliceDoc(to, end)}
                 }).range(from, end))
@@ -937,9 +971,7 @@ const preview = ViewPlugin.fromClass(class {
                 result.push(Decoration.mark({class: ordered ? "md-list-source-symbol md-list-number" : "md-list-source-symbol md-list-bullet"}).range(from, to))
               }
             }
-            if (classroomHierarchy && standaloneMarker) {
-              concealHierarchy(line.from, end)
-            } else if (classroomHierarchy) {
+            if (classroomHierarchy) {
               concealHierarchy(from, end, new LevelPrefixWidget(label, markerClass + " md-level-prefix"))
             } else if (!active) {
               const widget = template
@@ -1106,9 +1138,9 @@ const preview = ViewPlugin.fromClass(class {
       }
     })
     if (classroomHierarchy && lectureDecorationLevels.size) {
-      const sections = lectureSections(syntaxTree(state))
+      const sections = lectureSections(syntaxTree(state), state.doc)
         .map(section => listDepthOffset && section.level >= 7 && section.level <= 11
-          ? {...section, level: bodyLevel(section.level - 6)} : section)
+          ? {...section, level: bodyLevel(section.level - 6, section.from)} : section)
       const layoutSections = []
       const enclosing = []
       for (const [index, section] of sections.entries()) {
@@ -1166,7 +1198,7 @@ const preview = ViewPlugin.fromClass(class {
               const start = from >= line.from
               const end = to <= line.to + 1
               const tint = lectureDecorationLevels.get(level).region === "tint"
-              const left = "max(" + inner + ",var(--layout-" + level + "-indent,0px))"
+              const left = "max(" + inner + "," + regionIndent(level) + ")"
               const layer = {level, start, end, left, right, tint}
               const inset = "var(--lecture-inset-" + level + ",0px)"
               inner = "calc(" + left + " + " + inset + ")"
@@ -1177,7 +1209,7 @@ const preview = ViewPlugin.fromClass(class {
               return layer
             })
             lineClass(line.from, "md-lecture-question", "--lecture-row-inset:max(0px,calc(" + inner +
-              " - var(--md-indent,0px)));--lecture-row-spacing:" + (gaps.length ? "max(" + gaps.join(",") + ")" : "0px") +
+              " - min(var(--md-indent,0px)," + regionIndent(region.level) + ")));--lecture-row-spacing:" + (gaps.length ? "max(" + gaps.join(",") + ")" : "0px") +
               ";--lecture-row-tint-pad-start:" + (tintPadStarts.length ? "calc(" + tintPadStarts.join(" + ") + ")" : "0px") +
               ";--lecture-row-tint-pad-end:" + (tintPadEnds.length ? "calc(" + tintPadEnds.join(" + ") + ")" : "0px"))
             if (gaps.length || tintPadStarts.length) lineClass(line.from, "md-lecture-question-start")
@@ -1755,7 +1787,8 @@ window.immersive = {
     const nextGeometry = JSON.stringify(Object.entries(properties).filter(([key]) =>
       key.startsWith("--layout-") || key.startsWith("--lecture-") || key.startsWith("--md-image-") ||
       key.endsWith("-size") || key.endsWith("-font")))
-    const anchor = editor && !openingViewport && geometry !== nextGeometry ? editor.scrollSnapshot() : null
+    const geometryChanged = geometry !== nextGeometry
+    const anchor = editor && !openingViewport && geometryChanged ? editor.scrollSnapshot() : null
     geometry = nextGeometry
     const css = document.documentElement.style
     for (let i = css.length - 1; i >= 0; i--) {
@@ -1786,7 +1819,7 @@ window.immersive = {
     document.documentElement.classList.toggle("md-lecture-number-style", Boolean(properties["--lecture-number-size"]))
     lecturePresentation = properties["--lecture-presentation"]
     const effects = anchor ? [anchor] : []
-    const refresh = highlightsChanged || prefixesChanged || classroomHierarchy && anchor
+    const refresh = highlightsChanged || prefixesChanged || classroomHierarchy && geometryChanged
     if (refresh) effects.push(refreshPreviewDecorations.of(null))
     if (effects.length) editor?.dispatch({effects})
     if (editor) {

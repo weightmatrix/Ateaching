@@ -29,6 +29,16 @@ function changeHierarchy(text, shift, classroom) {
   return {old: indent.length, prefix: shift ? "###### " : indent + "- "}
 }
 
+// Classroom hierarchy commands encode one body level per two spaces.
+export function classroomListPrefix(text) {
+  const match = /^([ \t]*)([-+*]|\d{1,9}[.)])(?:[ \t]+|$)/.exec(text)
+  if (!match) return null
+  let columns = 0
+  for (const char of match[1]) columns += char === "\t" ? 4 - columns % 4 : 1
+  return {depth: Math.min(5, 1 + Math.floor(columns / 2)), mark: match[2],
+    from: match[1].length, to: match[0].length}
+}
+
 export function hierarchyTab(shift, options = {}) {
   return view => {
     if (view.composing || view.state.readOnly) return false
