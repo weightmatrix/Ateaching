@@ -1635,7 +1635,60 @@ enum MarkdownFontResolver {
 }
 
 @MainActor
+private final class MarkdownNativeViewport: NSObject {
+    private let key: String
+    private var restorePending = true
+    private var latest: CGFloat?
+    private var saveWork: DispatchWorkItem?
+
+    init(fileURL: URL) {
+        key = "markdown.native.viewport." + fileURL.standardizedFileURL.path
+        super.init()
+        #if os(macOS)
+        let saveNotification = NSApplication.willTerminateNotification
+        #else
+        let saveNotification = UIApplication.didEnterBackgroundNotification
+        #endif
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(saveOnExit(_:)), name: saveNotification, object: nil
+        )
+    }
+
+    @objc private func saveOnExit(_ notification: Notification) {
+        if saveWork != nil { flush() }
+    }
+
+    func takeInitialOffset() -> CGFloat? {
+        guard restorePending else { return nil }
+        restorePending = false
+        return (UserDefaults.standard.object(forKey: key) as? Double).map { CGFloat($0) }
+    }
+
+    func track(_ offset: CGFloat) {
+        guard !restorePending, offset.isFinite, offset != latest else { return }
+        latest = offset
+        saveWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.flush() }
+        saveWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: work)
+    }
+
+    func flush() {
+        saveWork?.cancel()
+        saveWork = nil
+        guard let latest else { return }
+        UserDefaults.standard.set(Double(latest), forKey: key)
+    }
+}
+
+@MainActor
 final class MarkdownTextKit2CommitBridge: ObservableObject {
+    let documentURL: URL
+
+    init(fileURL: URL) {
+        documentURL = fileURL
+    }
+
     @Published private(set) var revision = 0
     @Published private(set) var sourceRevision = 0
     func notePublishedSource() { sourceRevision &+= 1 }
@@ -1898,7 +1951,7 @@ struct MarkdownEditorView: View {
         self.lessonUpdateContext = lessonUpdateContext
         self.lessonUpdateRefresh = lessonUpdateRefresh
         self.onSaveLessonPackages = onSaveLessonPackages
-        _textKit2CommitBridge = StateObject(wrappedValue: Self.makeCommitBridge(requestedAt: openRequestedAt))
+        _textKit2CommitBridge = StateObject(wrappedValue: Self.makeCommitBridge(fileURL: fileURL, requestedAt: openRequestedAt))
         let mode: MarkdownRenderMode = isLessonLab && !deletesLessonPackageOnHeadingRemoval
             ? .immersive : Self.restoredRenderMode(isCourse: courseAppearance != nil)
         _renderMode = State(initialValue: mode)
@@ -2174,8 +2227,8 @@ struct MarkdownEditorView: View {
         #endif
     }
 
-    private static func makeCommitBridge(requestedAt: TimeInterval?) -> MarkdownTextKit2CommitBridge {
-        let bridge = MarkdownTextKit2CommitBridge()
+    private static func makeCommitBridge(fileURL: URL, requestedAt: TimeInterval?) -> MarkdownTextKit2CommitBridge {
+        let bridge = MarkdownTextKit2CommitBridge(fileURL: fileURL)
         #if os(macOS)
         if MarkdownInteractionTrace.enabled {
             bridge.interactionTrace = MarkdownInteractionTrace(requestedAt: requestedAt ?? MarkdownInteractionTrace.now)
@@ -6246,7 +6299,8 @@ struct MarkdownIOSStyledTextEditor: UIViewRepresentable {
     @Environment(\.teachingMarkdownImagePolicy) private var imageInsertionPolicy
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(text: $text, targetUTF16Offset: $targetUTF16Offset, documentStyle: documentStyle)
+        Coordinator(text: $text, targetUTF16Offset: $targetUTF16Offset,
+                    documentStyle: documentStyle, fileURL: commitBridge.documentURL)
     }
 
     func makeUIView(context: Context) -> UITextView {
@@ -6261,7 +6315,7 @@ struct MarkdownIOSStyledTextEditor: UIViewRepresentable {
         textView.isScrollEnabled = true
         textView.alwaysBounceVertical = true
         textView.keyboardDismissMode = .interactive
-        textView.textContainerInset = UIEdgeInsets(top: 12, left: 10, bottom: 12, right: 10)
+        textView.textContainerInset = UIEdgeInsets(top: 12, left: 10, bottom: 72, right: 10)
         textView.textContainer.lineFragmentPadding = 0
         textView.adjustsFontForContentSizeCategory = false
         textView.text = text
@@ -6316,6 +6370,16 @@ struct MarkdownIOSStyledTextEditor: UIViewRepresentable {
             context.coordinator.restoreContentOffset(preservedOffset, in: textView)
         }
 
+        if !text.isEmpty, !textView.bounds.isEmpty {
+            let savedOffset = context.coordinator.viewport.takeInitialOffset()
+            if targetUTF16Offset == nil, let savedOffset {
+                textView.layoutIfNeeded()
+                context.coordinator.restoreContentOffset(
+                    CGPoint(x: textView.contentOffset.x, y: savedOffset), in: textView
+                )
+            }
+        }
+
         if let offset = targetUTF16Offset, context.coordinator.lastConsumedTargetOffset != offset {
             let location = max(0, min(offset, (textView.text as NSString).length))
             let range = NSRange(location: location, length: 0)
@@ -6330,6 +6394,7 @@ struct MarkdownIOSStyledTextEditor: UIViewRepresentable {
 
     static func dismantleUIView(_ uiView: UITextView, coordinator: Coordinator) {
         coordinator.flushBinding()
+        coordinator.viewport.flush()
         coordinator.commitBridge?.commitHandler = nil
     }
 
@@ -6342,6 +6407,8 @@ struct MarkdownIOSStyledTextEditor: UIViewRepresentable {
         var lastConsumedTargetOffset: Int?
         var isApplyingProgrammaticChange = false
         var pendingEditRange: NSRange?
+        fileprivate let viewport: MarkdownNativeViewport
+        private var keepsTypingMargin = false
         weak var textView: UITextView?
         var commitBridge: MarkdownTextKit2CommitBridge?
         var pendingBinding: DispatchWorkItem?
@@ -6380,7 +6447,10 @@ struct MarkdownIOSStyledTextEditor: UIViewRepresentable {
             storage.endEditing()
             isApplyingProgrammaticChange = false
         }
-        func scrollViewDidScroll(_ scrollView: UIScrollView) { applyVisibleStyle() }
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            if textView?.textStorage.length ?? 0 > 0 { viewport.track(scrollView.contentOffset.y) }
+            applyVisibleStyle()
+        }
         func flushBinding() {
             pendingBinding?.cancel()
             pendingBinding = nil
@@ -6397,8 +6467,10 @@ struct MarkdownIOSStyledTextEditor: UIViewRepresentable {
         init(
             text: Binding<String>,
             targetUTF16Offset: Binding<Int?>,
-            documentStyle: MarkdownDocumentStyle
+            documentStyle: MarkdownDocumentStyle,
+            fileURL: URL
         ) {
+            self.viewport = MarkdownNativeViewport(fileURL: fileURL)
             _text = text
             _targetUTF16Offset = targetUTF16Offset
             self.documentStyle = documentStyle
@@ -6411,6 +6483,7 @@ struct MarkdownIOSStyledTextEditor: UIViewRepresentable {
                 return false
             }
             pendingEditRange = NSRange(location: range.location, length: (text as NSString).length)
+            keepsTypingMargin = !text.isEmpty
             guard text == "\n" else { return true }
             return !applyAutoContinueRule(in: textView, replacementRange: range)
         }
@@ -6434,6 +6507,18 @@ struct MarkdownIOSStyledTextEditor: UIViewRepresentable {
                 isApplyingProgrammaticChange = false
             }
             pendingEditRange = nil
+            if keepsTypingMargin, let selection = textView.selectedTextRange, selection.isEmpty {
+                let caret = textView.caretRect(for: selection.end)
+                let visibleBottom = textView.bounds.maxY - textView.adjustedContentInset.bottom
+                let lineHeight = textView.font?.lineHeight ?? 19
+                let margin = min(lineHeight * 2.5, textView.bounds.height * 0.2)
+                let delta = caret.maxY + margin - visibleBottom
+                if delta > 1 {
+                    let target = CGPoint(x: textView.contentOffset.x, y: textView.contentOffset.y + delta)
+                    textView.setContentOffset(clampedContentOffset(target, in: textView), animated: false)
+                }
+            }
+            keepsTypingMargin = false
             // Assigning the binding does not re-style the text view on its echo.
             lastAppliedStyle = documentStyle
             commitBridge?.markDirty()
@@ -7548,6 +7633,7 @@ struct MarkdownTextKit2PlainTextEditor: NSViewRepresentable {
 
     static func dismantleNSView(_ nsView: NSScrollView, coordinator: Coordinator) {
         coordinator.disconnectViewportBridge()
+        coordinator.viewport.flush()
         coordinator.parent.commitBridge.commitPendingText()
         coordinator.parent.commitBridge.commitHandler = nil
         NotificationCenter.default.removeObserver(coordinator)
@@ -7667,7 +7753,10 @@ struct MarkdownTextKit2PlainTextEditor: NSViewRepresentable {
         private var pendingDeletionKind: EditorDeletionKind = .none
         private var pendingEditIsLocalCharacter = false
 
+        fileprivate let viewport: MarkdownNativeViewport
+
         init(_ parent: MarkdownTextKit2PlainTextEditor) {
+            self.viewport = MarkdownNativeViewport(fileURL: parent.commitBridge.documentURL)
             self.parent = parent
             self.documentStyle = parent.documentStyle
         }
@@ -7678,6 +7767,20 @@ struct MarkdownTextKit2PlainTextEditor: NSViewRepresentable {
 
         func applyRequestedViewport(afterPreparation: Bool = false) {
             guard let textView, !textView.isPreparingDocumentStyle else { return }
+            if let scrollView, scrollView.contentView.bounds.height > 0,
+               (textView.textStorage?.length ?? 0) > 0 {
+                let saved = viewport.takeInitialOffset()
+                let usesModeHandoff = parent.scrollSyncBridge.map {
+                    $0.modeEpoch > 0 && $0.source != .textKit2 && $0.sourceLine != nil
+                } ?? false
+                if parent.targetUTF16Offset == nil, !usesModeHandoff, let saved {
+                    let clip = scrollView.contentView
+                    var bounds = clip.bounds
+                    bounds.origin.y = saved
+                    clip.setBoundsOrigin(clip.constrainBoundsRect(bounds).origin)
+                    scrollView.reflectScrolledClipView(clip)
+                }
+            }
             if let offset = parent.targetUTF16Offset {
                 if lastConsumedTargetOffset != offset {
                     let location = min(max(offset, 0), textView.textStorage?.length ?? 0)
@@ -8016,6 +8119,9 @@ struct MarkdownTextKit2PlainTextEditor: NSViewRepresentable {
                 scheduleInitialViewportRestore()
             }
             let currentOrigin = clipView.bounds.origin
+            if textView?.isPreparingDocumentStyle == false, (textView?.textStorage?.length ?? 0) > 0 {
+                viewport.track(currentOrigin.y)
+            }
             let previousOrigin = lastClipViewBoundsOrigin
             if let lastClipViewBoundsOrigin,
                abs(lastClipViewBoundsOrigin.x - currentOrigin.x) < 0.5,
@@ -8200,6 +8306,15 @@ private final class MarkdownImageDecodeCache {
 
 private final class MarkdownViewportClipView: MarkdownDragClipView {
     var blocksLayoutScrolling = false
+
+    override var documentRect: NSRect {
+        var rect = super.documentRect
+        guard documentView != nil else { return rect }
+        let tail: CGFloat = 72
+        rect.size.height += tail
+        if !isFlipped { rect.origin.y -= tail }
+        return rect
+    }
 
     override func scroll(to newOrigin: NSPoint) {
         guard !blocksLayoutScrolling else { return }
@@ -11329,25 +11444,27 @@ final class MarkdownTextKit2PlainTextView: NSTextView {
         let clipView = scrollView.contentView
         let visibleRect = convert(clipView.bounds, from: clipView)
         guard !visibleRect.isEmpty else { return }
-        guard !visibleRect.contains(caretRect) else { return }
+        let margin = min(caretRect.height * 2.5, visibleRect.height * 0.2)
+        let bottomGap = isFlipped ? visibleRect.maxY - caretRect.maxY : caretRect.minY - visibleRect.minY
+        if visibleRect.contains(caretRect), bottomGap >= margin { return }
         var targetOrigin = clipView.bounds.origin
 
         if isFlipped {
-            if caretRect.maxY > visibleRect.maxY {
-                targetOrigin.y += caretRect.maxY - visibleRect.maxY
-            } else if caretRect.minY < visibleRect.minY {
-                targetOrigin.y -= visibleRect.minY - caretRect.minY
-            }
-        } else {
             if caretRect.minY < visibleRect.minY {
                 targetOrigin.y -= visibleRect.minY - caretRect.minY
-            } else if caretRect.maxY > visibleRect.maxY {
+            } else if bottomGap < margin {
+                targetOrigin.y += margin - bottomGap
+            }
+        } else {
+            if caretRect.maxY > visibleRect.maxY {
                 targetOrigin.y += caretRect.maxY - visibleRect.maxY
+            } else if bottomGap < margin {
+                targetOrigin.y -= margin - bottomGap
             }
         }
 
-        let maxY = max(0, bounds.height - clipView.bounds.height)
-        targetOrigin.y = max(0, min(targetOrigin.y, maxY))
+        let proposed = NSRect(origin: targetOrigin, size: clipView.bounds.size)
+        targetOrigin = clipView.constrainBoundsRect(proposed).origin
         guard abs(targetOrigin.y - clipView.bounds.origin.y) > 0.5 else { return }
         clipView.setBoundsOrigin(targetOrigin)
         scrollView.reflectScrolledClipView(clipView)

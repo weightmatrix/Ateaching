@@ -2,7 +2,7 @@ html, body, main, .cm-editor { height: 100%; margin: 0; }
 html, body, main { overflow: hidden; }
 body { background: var(--paper); color: var(--ink); }
 .cm-editor .cm-scroller { font-family: var(--body-font, monospace); font-size: var(--body-size, 15px); line-height: var(--layout-13-height, 1.62); }
-.cm-editor .cm-content { padding: 12px 0 3rem; color: var(--body-color, var(--ink)); caret-color: var(--ink); }
+.cm-editor .cm-content { padding: 12px 0 clamp(3rem, 4lh, 25vh); color: var(--body-color, var(--ink)); caret-color: var(--ink); }
 .cm-editor .cm-line { padding-inline: 12px; }
 .cm-editor .md-level-layout {
   padding-inline-start: calc(12px + var(--md-indent, 0px));
@@ -371,7 +371,7 @@ main { position: relative; }
 .md-structure-page {
   max-width: var(--lecture-width, 1120px);
   margin-inline: auto;
-  padding: 0 clamp(12px, var(--lecture-padding, 3vw), 64px) 42px;
+  padding: 0 clamp(12px, var(--lecture-padding, 3vw), 64px) clamp(3rem, 4lh, 25vh);
 }
 .md-mosaic-grid {
   display: grid;

@@ -68,6 +68,7 @@ struct ImmersiveMarkdownEditor: View {
                 onRequestMotherDeleteLine: onRequestMotherDeleteLine,
                 onScroll: onScroll, onFailure: { failed = true }
             )
+            .id(documentURL.standardizedFileURL)
         }
     }
 }
@@ -202,14 +203,49 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
         #endif
         private var lastTarget: Int?
         private var timeout: Task<Void, Never>?
-        private var viewportLine: Int
+        private struct Viewport: Equatable {
+            let line: Int
+            let inset: Int
+        }
+
+        private let viewportKey: String
+        private var viewport: Viewport
+        private var lastSavedViewport: Viewport?
+        private var viewportSaveTask: Task<Void, Never>?
         private var pageStarted: ContinuousClock.Instant?
         private var openedSource = false
         private var openReportTimeout: Task<Void, Never>?
 
         init(_ parent: ImmersiveMarkdownSurface) {
             self.parent = parent
-            viewportLine = parent.initialLine
+            viewportKey = "markdown.immersive.viewport." + parent.documentURL.standardizedFileURL.path
+            let saved = UserDefaults.standard.dictionary(forKey: viewportKey)
+            let savedLine = saved?["line"] as? Int ?? 0
+            let savedInset = saved?["inset"] as? Int ?? 0
+            let line = max(0, parent.initialLine == 0 ? savedLine : parent.initialLine)
+            viewport = Viewport(line: line, inset: line == savedLine ? savedInset : 0)
+            if saved != nil { lastSavedViewport = Viewport(line: savedLine, inset: savedInset) }
+            super.init()
+            #if os(macOS)
+            let saveNotification = NSApplication.willTerminateNotification
+            #else
+            let saveNotification = UIApplication.didEnterBackgroundNotification
+            #endif
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(saveViewportOnExit(_:)), name: saveNotification, object: nil
+            )
+        }
+
+        @objc private func saveViewportOnExit(_ notification: Notification) {
+            if viewportSaveTask != nil { saveViewport() }
+        }
+
+        private func saveViewport() {
+            viewportSaveTask?.cancel()
+            viewportSaveTask = nil
+            guard viewport != lastSavedViewport else { return }
+            UserDefaults.standard.set(["line": viewport.line, "inset": viewport.inset], forKey: viewportKey)
+            lastSavedViewport = viewport
         }
 
         func makeWebView() -> WKWebView {
@@ -253,6 +289,8 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
             recordOpen(openedSource ? "关闭教案编辑器" : "关闭尚未打开的教案编辑器", since: pageStarted)
             timeout?.cancel()
             openReportTimeout?.cancel()
+            if viewportSaveTask != nil { saveViewport() }
+            NotificationCenter.default.removeObserver(self)
             if !openedSource, let id = parent.lessonPlanOpenID {
                 LessonPlanOpenDiagnostics.exportAutomatically(id)
             }
@@ -283,12 +321,12 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 #endif
                 recordOpen("提交教案给 WebKit",
                            detail: "教案模式，轮次 \(epoch)，受保护 H3 \(parent.protectedH3Lines.count)，编号 \(parent.style.showsLevelPrefixes ? "开启" : "关闭")")
-                send("window.immersive.open(text, epoch, line, diagramURL, nativeMenu, requiresH3ForImages, lessonMode, protectedRows)", [
+                send("window.immersive.open(text, epoch, line, diagramURL, nativeMenu, requiresH3ForImages, lessonMode, protectedRows, inset)", [
                     "nativeMenu": nativeMenu,
                     "lessonMode": parent.isLessonLab,
                     "protectedRows": Array(parent.protectedH3Lines),
                     "requiresH3ForImages": parent.imageInsertionPolicy != nil,
-                    "text": parent.source.text, "epoch": epoch, "line": viewportLine,
+                    "text": parent.source.text, "epoch": epoch, "line": viewport.line, "inset": viewport.inset,
                     "diagramURL": markdownWebAssetURL(fileName: "mermaid.min.js")?.absoluteString ?? ""
                 ], opening: true)
                 lastProtectedH3Lines = parent.protectedH3Lines
@@ -482,7 +520,16 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 )
             }
             if kind == "scroll", let line = data["line"] as? Int {
-                viewportLine = line
+                let next = Viewport(line: max(0, line), inset: data["inset"] as? Int ?? 0)
+                if next != viewport {
+                    viewport = next
+                    viewportSaveTask?.cancel()
+                    viewportSaveTask = Task { @MainActor [weak self] in
+                        try? await Task.sleep(for: .milliseconds(180))
+                        guard !Task.isCancelled else { return }
+                        self?.saveViewport()
+                    }
+                }
                 parent.onScroll(line)
             }
             if kind == "link", let text = data["url"] as? String, let url = URL(string: text),

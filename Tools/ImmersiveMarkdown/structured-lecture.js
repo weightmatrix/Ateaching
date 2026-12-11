@@ -261,11 +261,17 @@ export function createStructuredLecture({createEditor, edit, moved, highlight}) 
   }
 
   const atOffset = offset => leaves.find(leaf => offset >= leaf.from && offset <= leaf.to)
-  function focusLeaf(leaf, offset, focus) {
+  function focusLeaf(leaf, offset, focus, typing = false) {
     if (!leaf) return
     const position = Math.max(0, Math.min(leaf.to - leaf.from, offset - leaf.from))
-    leaf.view.dispatch({selection: {anchor: position}})
-    leaf.view.dom.scrollIntoView({block: "nearest"})
+    if (typing) {
+      leaf.view.update([leaf.view.state.update({
+        selection: {anchor: position}, userEvent: "input.classroom.enter.reveal", scrollIntoView: true
+      })])
+    } else {
+      leaf.view.dispatch({selection: {anchor: position}})
+      leaf.view.dom.scrollIntoView({block: "nearest"})
+    }
     if (focus) leaf.view.focus()
   }
 
@@ -435,7 +441,7 @@ export function createStructuredLecture({createEditor, edit, moved, highlight}) 
 
   // Run structural commands on the complete document, including the previous
   // row across a card boundary and the single shared undo history.
-  function run(view, command) {
+  function run(view, command, typing = false) {
     const leaf = leaves.find(item => item.view === view)
     if (!leaf) return false
     const before = root.state.selection.main.head
@@ -444,7 +450,7 @@ export function createStructuredLecture({createEditor, edit, moved, highlight}) 
     try { handled = command(root) } finally { origin = undefined }
     if (!handled) return false
     const offset = root.state.selection.main.head
-    if (offset !== before) requestAnimationFrame(() => focusLeaf(atOffset(offset), offset, true))
+    if (offset !== before) requestAnimationFrame(() => focusLeaf(atOffset(offset), offset, true, typing))
     return true
   }
 
@@ -462,6 +468,7 @@ export function createStructuredLecture({createEditor, edit, moved, highlight}) 
       panel.addEventListener("scroll", () => {
         if (edgeDirection < 0 && panel.scrollTop > 1 ||
             edgeDirection > 0 && panel.scrollTop + panel.clientHeight < panel.scrollHeight - 1) clearEdge()
+        moved()
       }, {passive: true})
       panel.addEventListener("keydown", event => { if (event.key === "Escape") clearEdge() })
       const guide = element("nav", "md-structure-guide")
@@ -479,6 +486,31 @@ export function createStructuredLecture({createEditor, edit, moved, highlight}) 
       edgeNav.hidden = true
       edgeNav.addEventListener("keydown", event => { if (event.key === "Escape") { clearEdge(); picker.focus() } })
       root.dom.after(panel, edgeNav)
+    },
+    viewport() {
+      if (!visible() || !leaves.length) return null
+      const top = panel.getBoundingClientRect().top
+      let nearest
+      for (const leaf of leaves) {
+        const rect = leaf.view.dom.getBoundingClientRect()
+        if (rect.bottom <= top) continue
+        if (!nearest || rect.top < nearest.rect.top) nearest = {leaf, rect}
+      }
+      const leaf = nearest?.leaf ?? leaves[leaves.length - 1]
+      const contentTop = leaf.view.documentTop
+      const block = leaf.view.lineBlockAtHeight(Math.max(0, top - contentTop))
+      const caret = leaf.view.coordsAtPos(block.from, 1)
+      return {offset: leaf.from + block.from, inset: top - (caret?.top ?? contentTop + block.top)}
+    },
+    restoreViewport(offset, inset) {
+      if (!visible()) return
+      const leaf = atOffset(offset)
+      if (!leaf) return
+      const localOffset = offset - leaf.from
+      const block = leaf.view.lineBlockAt(localOffset)
+      const caret = leaf.view.coordsAtPos(localOffset, 1)
+      const top = caret?.top ?? leaf.view.documentTop + block.top
+      panel.scrollTop += top - panel.getBoundingClientRect().top + inset
     },
     configure(properties) {
       const next = properties["--mosaic-roles"] ?? ""

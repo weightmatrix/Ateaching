@@ -12,6 +12,7 @@ import "../../ATeaching/MarkdownAssets/markdown-content.js"
 import "../../ATeaching/MarkdownAssets/markdown-shared.css"
 import "./editor.css"
 import {installScrollThumb} from "./scroll-thumb.js"
+import {typingScroll} from "./typing-scroll.js"
 import {createStructuredLecture} from "./structured-lecture.js"
 import {createLessonInk} from "./lesson-ink.js"
 
@@ -1270,6 +1271,8 @@ function lessonInkInputExtensions(blocked) {
 let editor
 let epoch = 0
 let lastScrollLine
+let lastScrollInset
+let openingViewport
 let menuSelection
 let insertionToken = 0
 
@@ -1289,12 +1292,23 @@ function scheduleScroll() {
   })
 }
 function sendScroll() {
-  if (!editor || structuredLecture.isReading) return
-  const top = editor.lineBlockAtHeight(Math.max(0, editor.scrollDOM.scrollTop - editor.documentPadding.top))
-  const line = editor.state.doc.lineAt(top.from).number - 1
-  if (line === lastScrollLine) return
+  if (!editor || openingViewport || !editor.state.doc.length) return
+  let position = structuredLecture.viewport()
+  if (!position) {
+    const scroller = editor.scrollDOM
+    const top = editor.lineBlockAtHeight(Math.max(0, scroller.scrollTop - editor.documentPadding.top))
+    const caret = editor.coordsAtPos(top.from, 1)
+    position = {
+      offset: top.from,
+      inset: caret ? scroller.getBoundingClientRect().top - caret.top : 0
+    }
+  }
+  const line = editor.state.doc.lineAt(position.offset).number - 1
+  const inset = Math.round(position.inset)
+  if (line === lastScrollLine && inset === lastScrollInset) return
   lastScrollLine = line
-  send({kind: "scroll", epoch, line})
+  lastScrollInset = inset
+  send({kind: "scroll", epoch, line, inset})
 }
 
 // Capture only offsets and viewport geometry. Avoid layout reads during hit testing.
@@ -1382,11 +1396,7 @@ function editAt(offset, focus) {
 const structuredLecture = createStructuredLecture({
   edit: editAt, createEditor: createMosaicEditor,
   highlight(view, from, to) { view.dispatch({effects: updateSearch.of([from, to])}) },
-  moved(offset) {
-    const line = editor.state.doc.lineAt(offset).number - 1
-    lastScrollLine = line
-    send({kind: "scroll", epoch, line})
-  }
+  moved: scheduleScroll
 })
 
 document.addEventListener("keydown", event => {
@@ -1400,8 +1410,8 @@ document.addEventListener("keydown", event => {
 }, true)
 
 function createMosaicEditor(parent, doc, bridge) {
-  const onRoot = command => view => {
-    if (!view.composing) return structuredLecture.run(view, command)
+  const onRoot = (command, typing = false) => view => {
+    if (!view.composing) return structuredLecture.run(view, command, typing)
     return false
   }
   const view = new EditorView({
@@ -1410,7 +1420,7 @@ function createMosaicEditor(parent, doc, bridge) {
     extensions: [
       mosaicSource.of(bridge),
       Prec.highest(keymap.of([
-        {key: "Enter", run: onRoot(view => classroomEnter(view, isProtectedH3))},
+        {key: "Enter", run: onRoot(view => classroomEnter(view, isProtectedH3), true)},
         {key: "ArrowLeft", run: onRoot(classroomLeft)},
         {key: "Backspace", run: onRoot(deleteClassroomLine)},
         {key: "Mod-z", run: onRoot(undo), shift: onRoot(redo)},
@@ -1425,7 +1435,7 @@ function createMosaicEditor(parent, doc, bridge) {
         formatNumber: localRow => String(editor.state.doc.lineAt(bridge.from()).number + localRow - 1)
       })),
       markdown({extensions: [GFM, formula, teachingInline, {remove: ["IndentedCode"]}]}),
-      EditorView.lineWrapping, nativeSearch, preview, followLink, quickInput,
+      EditorView.lineWrapping, nativeSearch, preview, followLink, quickInput, typingScroll,
       EditorView.contentAttributes.of({"aria-label": "错落卡片编辑", spellcheck: "false"}),
       EditorView.domEventObservers({
         focus(_event, view) {
@@ -1542,7 +1552,7 @@ window.immersive = {
     if (mainOnly) menuSelection.selection = EditorSelection.create([menuSelection.selection.main])
     window.immersive.insertFromHost(text, sourceEpoch, true, image)
   },
-  open(text, nextEpoch, line, bundledDiagramURL, nativeMenu = false, requiresH3ForImages = false, lessonMode = false, protectedRows = []) {
+  open(text, nextEpoch, line, bundledDiagramURL, nativeMenu = false, requiresH3ForImages = false, lessonMode = false, protectedRows = [], inset = 0) {
     const wasOpen = Boolean(editor)
     classroomHierarchy = lessonMode
     document.documentElement.classList.toggle("md-lecture-editor", lessonMode)
@@ -1557,7 +1567,9 @@ window.immersive = {
       })
     }
     lastScrollLine = undefined
+    lastScrollInset = undefined
     menuSelection = undefined
+    openingViewport = {line, inset}
     removeScrollThumb?.()
     lessonInk.detach()
     editor?.destroy()
@@ -1629,7 +1641,7 @@ window.immersive = {
             return false
           }
         }),
-        nativeSearch, preview, followLink, quickInput, protectImageLinks, stableMouseSelection,
+        nativeSearch, preview, followLink, quickInput, protectImageLinks, stableMouseSelection, typingScroll,
         EditorView.domEventObservers({
           scroll: scheduleScroll,
           compositionend(_event, view) {
@@ -1718,13 +1730,20 @@ window.immersive = {
       }
     }
     editor.dom.addEventListener("paste", classroomClipboardPaste, true)
-    if (line > 0) {
-      const anchor = editor.state.doc.line(Math.min(line + 1, editor.state.doc.lines)).from
-      editor.dispatch({effects: EditorView.scrollIntoView(anchor, {y: "start"})})
-    }
     const start = editor.state.doc.line(Math.min(Math.max(1, line + 1), editor.state.doc.lines)).from
+    if (line > 0 || inset > 0) {
+      editor.dispatch({effects: EditorView.scrollIntoView(start, {y: "start", yMargin: -inset})})
+    }
     structuredLecture.setMode(classroomHierarchy ? lecturePresentation : undefined, start, lessonInk.blocksEditing())
-    sendScroll()
+    const openedEditor = editor
+    requestAnimationFrame(() => {
+      if (editor !== openedEditor) return
+      if (structuredLecture.isReading && (line > 0 || inset !== 0)) {
+        structuredLecture.restoreViewport(start, inset)
+      }
+      openingViewport = undefined
+      scheduleScroll()
+    })
   },
   style(properties, dark, lineNumbers = true, prefixes = []) {
     document.documentElement.classList.toggle("hide-line-numbers", !lineNumbers)
@@ -1736,7 +1755,7 @@ window.immersive = {
     const nextGeometry = JSON.stringify(Object.entries(properties).filter(([key]) =>
       key.startsWith("--layout-") || key.startsWith("--lecture-") || key.startsWith("--md-image-") ||
       key.endsWith("-size") || key.endsWith("-font")))
-    const anchor = editor && geometry !== nextGeometry ? editor.scrollSnapshot() : null
+    const anchor = editor && !openingViewport && geometry !== nextGeometry ? editor.scrollSnapshot() : null
     geometry = nextGeometry
     const css = document.documentElement.style
     for (let i = css.length - 1; i >= 0; i--) {
@@ -1771,8 +1790,9 @@ window.immersive = {
     if (refresh) effects.push(refreshPreviewDecorations.of(null))
     if (effects.length) editor?.dispatch({effects})
     if (editor) {
-      const offset = lastScrollLine == null
-        ? editor.state.selection.main.head : editor.state.doc.line(Math.min(lastScrollLine + 1, editor.state.doc.lines)).from
+      const line = openingViewport?.line ?? lastScrollLine
+      const offset = line == null
+        ? editor.state.selection.main.head : editor.state.doc.line(Math.min(line + 1, editor.state.doc.lines)).from
       structuredLecture.setMode(
         classroomHierarchy ? lecturePresentation : undefined, offset, lessonInk.blocksEditing()
       )
