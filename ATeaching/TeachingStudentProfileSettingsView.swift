@@ -148,7 +148,7 @@ struct TeachingStudentProfileSettingsView: View {
         Button("保存") { Task { await save() } }
             .appGlassButtonStyle(.prominent)
         Button("恢复默认") { Task { await resetOverride() } }.appGlassButtonStyle()
-        Button("重跑建档") { Task { await save(provision: true) } }.appGlassButtonStyle()
+        Button("重跑建档") { Task { await save() } }.appGlassButtonStyle()
     }
 
     private var activeColorHex: String? {
@@ -259,7 +259,7 @@ struct TeachingStudentProfileSettingsView: View {
         }
     }
 
-    private func save(provision: Bool = false) async {
+    private func save() async {
         guard !saving else { return }
         saving = true
         defer { saving = false }
@@ -281,6 +281,15 @@ struct TeachingStudentProfileSettingsView: View {
                     return draft
                 } ?? settings
             }
+            var draft = settings
+            let defaults = try TeachingStudentSettingsStore.loadStudentSystemSettings()
+            try TeachingStudentProvisioningService.provisionArchiveSkeleton(
+                for: current, defaultSettings: defaults, profileOverride: draft.normalized()
+            )
+            draft.syncBaseFolderPath = try TeachingStudentSyncFolderFactory.ensureStudentSyncFolder(
+                studentName: current.name, linkedPath: draft.syncBaseFolderPath,
+                defaultBasePath: defaults.syncBaseFolderPath
+            )
             if let remote, let roster {
                 guard let connection = TeachingScheduleSession.load() else {
                     throw TeachingScheduleStudentSync.failure("排课账号已变更，请重新打开学生设置。")
@@ -312,17 +321,6 @@ struct TeachingStudentProfileSettingsView: View {
                     }
                 }
             }
-            var draft = settings
-            if provision {
-                let defaults = try TeachingStudentSettingsStore.loadStudentSystemSettings()
-                draft.syncBaseFolderPath = try TeachingStudentSyncFolderFactory.ensureStudentSyncFolder(
-                    studentName: current.name, linkedPath: draft.syncBaseFolderPath,
-                    defaultBasePath: defaults.syncBaseFolderPath
-                )
-                try TeachingStudentProvisioningService.provisionArchiveSkeleton(
-                    for: current, defaultSettings: defaults, profileOverride: draft.normalized()
-                )
-            }
             try await TeachingScheduleStudentSync.saveProfile(draft, for: current, icon: icon, color: chosenColor)
             settings = draft
             if let chosenColor {
@@ -332,24 +330,9 @@ struct TeachingStudentProfileSettingsView: View {
                     self.chosenColor = nil
                 }
             }
-            if !provision, let path = draft.syncBaseFolderPath, !path.isEmpty {
-                let currentName = current.name
-                do {
-                    try await Task.detached(priority: .utility) {
-                        try TeachingStudentSyncFolderService.ensureStructure(syncRootPath: path, studentName: currentName)
-                    }.value
-                } catch {
-                    statusMessage = "学生设置已保存，文件夹待补齐：\(error.localizedDescription)"
-                    return
-                }
-            }
-            if provision {
-                statusMessage = draft.syncBaseFolderPath == nil
-                    ? "档案已补齐。请在学生默认设置中选择同步总目录，再点重跑建档以创建同步文件夹。"
-                    : "已补齐档案和同步文件夹，并保存绑定。"
-            } else {
-                statusMessage = "已保存。"
-            }
+            statusMessage = draft.syncBaseFolderPath == nil
+                ? "档案已补齐，学生设置已保存。可在学生默认设置中选择同步总目录。"
+                : "已补齐档案和同步文件夹，并保存绑定。"
         } catch {
             let failure = error as NSError
             TeachingDebugLogStore.append("edit domain=\(failure.domain) code=\(failure.code)",

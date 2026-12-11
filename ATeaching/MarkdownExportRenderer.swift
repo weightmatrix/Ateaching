@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import CoreGraphics
 
 #if os(macOS) || os(iOS)
 import WebKit
@@ -57,15 +58,83 @@ enum MarkdownExportRenderer {
     }
 
     @MainActor
-    static func renderLessonPDF(source: String, style: MarkdownDocumentStyle, baseURL: URL) throws -> Data {
-        try renderPDFData(source: source, style: style, preferredScheme: .light, baseURL: baseURL)
+    static func renderLessonPDF(source: String, style: MarkdownDocumentStyle, baseURL: URL) async throws -> Data {
+        let configuration = WKWebViewConfiguration()
+        configuration.setURLSchemeHandler(
+            MarkdownLocalImageLoader(directory: baseURL), forURLScheme: "ateaching-md-image"
+        )
+        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 960, height: 1400), configuration: configuration)
+        let loader = MarkdownExportWebViewLoader()
+        webView.navigationDelegate = loader
+        let html = renderedHTML(source: source, style: style, preferredScheme: .light, usesLocalImages: true)
+        webView.loadHTMLString(html, baseURL: Bundle.main.resourceURL)
+        try await loader.waitUntilFinished(timeout: 60)
+        _ = try await webView.evaluateJavaScript("""
+            (() => {
+                const images = Array.from(document.images);
+                images.forEach(image => image.loading = 'eager');
+                Promise.allSettled([document.fonts.ready, ...images.map(image => image.decode())])
+                    .then(() => { window.markdownExportAssetsReady = true; });
+                return true;
+            })();
+            """)
+        let deadline = Date().addingTimeInterval(20)
+        while Date() < deadline {
+            let ready = try await webView.evaluateJavaScript(
+                "window.markdownExportAssetsReady === true && window.markdownRenderer.pendingDiagramCount() === 0"
+            ) as? Bool
+            if ready == true { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let contentSize = try await webView.evaluateJavaScript(pdfContentSizeScript)
+        let pdf = pdfConfiguration(for: webView, contentSize: contentSize)
+        let hasGradientHighlight = try await webView.evaluateJavaScript("""
+            Array.from(document.querySelectorAll('#md-root :is(mark, .md-highlight, .md-level-inline)'))
+                .some(element => getComputedStyle(element).backgroundImage.includes('gradient('))
+            """) as? Bool
+        if hasGradientHighlight == true {
+            return try await renderCompositedPDF(from: webView, bounds: webView.bounds)
+        }
+        return try await webView.pdf(configuration: pdf)
+    }
+
+    /// WebKit's vector PDF can paint the transparent stops of CSS gradients black.
+    /// Capture the existing Web layout in strips to preserve its composited colors.
+    @MainActor
+    private static func renderCompositedPDF(from webView: WKWebView, bounds: CGRect) async throws -> Data {
+        let output = NSMutableData()
+        var mediaBox = bounds
+        guard let consumer = CGDataConsumer(data: output as CFMutableData),
+              let context = CGContext(consumer: consumer, mediaBox: &mediaBox, nil) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        context.beginPDFPage(nil)
+        for top in stride(from: CGFloat(0), to: bounds.height, by: 1024) {
+            try Task.checkCancellation()
+            let height = min(1024, bounds.height - top)
+            let configuration = WKSnapshotConfiguration()
+            configuration.rect = CGRect(x: 0, y: top, width: bounds.width, height: height)
+            configuration.snapshotWidth = NSNumber(value: Double(bounds.width * 2))
+            let snapshot = try await webView.takeSnapshot(configuration: configuration)
+            #if os(macOS)
+            let image = snapshot.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            #else
+            let image = snapshot.cgImage
+            #endif
+            guard let image else { throw CocoaError(.fileWriteUnknown) }
+            context.draw(image, in: CGRect(x: 0, y: bounds.height - top - height, width: bounds.width, height: height))
+        }
+        context.endPDFPage()
+        context.closePDF()
+        return output as Data
     }
 
     static func renderedHTML(
         source: String,
         style: MarkdownDocumentStyle,
         preferredScheme: ColorScheme?,
-        scale: Double = 0.6
+        scale: Double = 0.6,
+        usesLocalImages: Bool = false
     ) -> String {
         let blocks = markdownWebRenderBlocks(source: source, previousBlocks: [], includesPrefixes: style.showsLevelPrefixes)
         let patchScript = markdownWebBuildPatchScript(previousBlocks: [], nextBlocks: blocks)
@@ -78,7 +147,9 @@ enum MarkdownExportRenderer {
         </script>
         """
         let html = injectExportStyle(
-            into: markdownWebBootstrapHTML(style: style, preferredScheme: preferredScheme),
+            into: markdownWebBootstrapHTML(
+                style: style, preferredScheme: preferredScheme, usesLocalImages: usesLocalImages
+            ),
             style: style,
             scale: scale
         )
@@ -91,6 +162,7 @@ enum MarkdownExportRenderer {
     private static func injectExportStyle(into html: String, style: MarkdownDocumentStyle, scale: Double) -> String {
         let css = """
         <style id="markdown-export-layout-style">
+        html { background-color: var(--paper); }
         body {
             margin: 0 !important;
             padding: 24px !important;
@@ -158,24 +230,33 @@ enum MarkdownExportRenderer {
             baseURL: baseURL,
             scale: scale
         )
-        let contentSize = webView.markdownEvaluateJavaScriptSync(
-            """
-            (function() {
-                const root = document.getElementById('md-root') || document.body;
-                return {
-                    width: Math.max(document.documentElement.scrollWidth, root.scrollWidth, 960),
-                    height: Math.max(document.documentElement.scrollHeight, root.scrollHeight, 1)
-                };
-            })();
-            """,
-            timeout: 5
-        ) as? [String: Any]
-        let width = CGFloat((contentSize?["width"] as? NSNumber)?.doubleValue ?? 960)
-        let height = CGFloat((contentSize?["height"] as? NSNumber)?.doubleValue ?? 1400)
-        webView.frame = CGRect(x: 0, y: 0, width: max(1, width), height: max(1, height))
-        let pdfConfiguration = WKPDFConfiguration()
-        pdfConfiguration.rect = CGRect(x: 0, y: 0, width: max(1, width), height: max(1, height))
-        return try webView.markdownCreatePDFSync(configuration: pdfConfiguration, timeout: 60)
+        let contentSize = webView.markdownEvaluateJavaScriptSync(pdfContentSizeScript, timeout: 5)
+        return try webView.markdownCreatePDFSync(
+            configuration: pdfConfiguration(for: webView, contentSize: contentSize), timeout: 60
+        )
+    }
+
+    private static let pdfContentSizeScript = """
+        (() => {
+            const root = document.getElementById('md-root') || document.body;
+            return {
+                width: Math.max(document.documentElement.scrollWidth, root.scrollWidth, 960),
+                height: Math.max(document.documentElement.scrollHeight, root.scrollHeight, 1)
+            };
+        })();
+        """
+
+    @MainActor
+    private static func pdfConfiguration(for webView: WKWebView, contentSize: Any?) -> WKPDFConfiguration {
+        let size = contentSize as? [String: NSNumber]
+        let width = CGFloat(size?["width"]?.doubleValue ?? 960)
+        let height = CGFloat(size?["height"]?.doubleValue ?? 1400)
+        let rect = CGRect(x: 0, y: 0, width: max(1, width), height: max(1, height))
+        webView.frame = rect
+        let configuration = WKPDFConfiguration()
+        configuration.rect = rect
+        configuration.allowTransparentBackground = false
+        return configuration
     }
 
     @MainActor
@@ -230,11 +311,23 @@ private final class MarkdownExportWebViewLoader: NSObject, WKNavigationDelegate 
     private var finished = false
     private var capturedError: Error?
 
+    func waitUntilFinished(timeout: TimeInterval) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !finished && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try checkLoadResult()
+    }
+
     func waitSynchronouslyUntilFinished(timeout: TimeInterval) throws {
         let deadline = Date().addingTimeInterval(timeout)
         while !finished && Date() < deadline {
             RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01))
         }
+        try checkLoadResult()
+    }
+
+    private func checkLoadResult() throws {
         if !finished {
             throw NSError(
                 domain: "MarkdownExportRenderer",

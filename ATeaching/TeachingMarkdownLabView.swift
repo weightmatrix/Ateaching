@@ -731,20 +731,28 @@ struct TeachingMarkdownLabView: View {
             var style = MarkdownEditorSettingsCenter.shared.lessonDocumentStyle
             style.showsLessonHeadingBands = true
             style.showsLevelPrefixes = false
-            let exportResult = try TeachingMarkdownLabStorage.exportLessonOutputs(
-                source: latestText,
-                notebookURL: notebook,
-                style: style
-            )
-            if let student {
-                try? TeachingMarkdownLabStorage.syncStudentCompletionChecklist(for: student)
+            Task {
+                do {
+                    let exportResult = try await TeachingMarkdownLabStorage.exportLessonOutputs(
+                        source: latestText,
+                        notebookURL: notebook,
+                        style: style
+                    )
+                    if let student {
+                        try? TeachingMarkdownLabStorage.syncStudentCompletionChecklist(for: student)
+                    }
+                    exportedPDF = exportResult.pdfURL
+                    lastInsertBackup = nil
+                    classroom.notebook = nil
+                    isFinishing = false
+                    notebookEdit = nil
+                    updateStatus = "下课已导出整份 PDF、HTML 及 \(exportResult.splitCount) 份按天切分。"
+                } catch {
+                    isFinishing = false
+                    notebookEdit = nil
+                    errorMessage = error.localizedDescription
+                }
             }
-            exportedPDF = exportResult.pdfURL
-            lastInsertBackup = nil
-            classroom.notebook = nil
-            isFinishing = false
-            notebookEdit = nil
-            updateStatus = "下课已导出整份 PDF、HTML 及 \(exportResult.splitCount) 份按天切分。"
         })
     }
 
@@ -2376,7 +2384,7 @@ nonisolated enum TeachingMarkdownLabStorage {
         style: MarkdownDocumentStyle,
         student: TeachingStudentItem,
         record: (String) -> Void
-    ) throws -> (pdfURL: URL, splitCount: Int) {
+    ) async throws -> (pdfURL: URL, splitCount: Int) {
         record("阶段：读取学生绑定目录")
         let profile = try TeachingStudentSettingsStore.loadStudentProfile(studentID: student.id)
         guard let syncPath = profile?.syncBaseFolderPath?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -2389,16 +2397,17 @@ nonisolated enum TeachingMarkdownLabStorage {
         record("规范路径：\(TeachingSecurityScopedAccess.canonicalPath(syncPath))")
         record("阶段：渲染随堂笔记")
         let baseURL = notebookURL.deletingLastPathComponent()
-        let pdf = try MarkdownExportRenderer.renderLessonPDF(source: source, style: style, baseURL: baseURL)
+        let pdf = try await MarkdownExportRenderer.renderLessonPDF(source: source, style: style, baseURL: baseURL)
         guard pdf.starts(with: Data("%PDF-".utf8)) else { throw CocoaError(.fileWriteUnknown) }
         let sections = classroomPDFSections(source, defaultTitle: notebookURL.deletingPathExtension().lastPathComponent)
-        let files = try sections.enumerated().map { index, section in
+        var files: [TeachingNotebookExportFile] = []
+        for (index, section) in sections.enumerated() {
             let safeTitle = sanitizeExportFilename(section.title)
             let prefix = String(format: "%02d-%@", index + 1, safeTitle.isEmpty ? "第\(index + 1)部分" : safeTitle)
             let sectionPDF = section.content == source ? pdf
-                : try MarkdownExportRenderer.renderLessonPDF(source: section.content, style: style, baseURL: baseURL)
+                : try await MarkdownExportRenderer.renderLessonPDF(source: section.content, style: style, baseURL: baseURL)
             guard sectionPDF.starts(with: Data("%PDF-".utf8)) else { throw CocoaError(.fileWriteUnknown) }
-            return TeachingNotebookExportFile(fileName: "\(prefix).PDF", data: sectionPDF)
+            files.append(TeachingNotebookExportFile(fileName: "\(prefix).PDF", data: sectionPDF))
         }
         record("阶段：访问学生同步目录")
         return try TeachingCourseWorkflowService.withNotebookExportDestination(
@@ -2451,9 +2460,9 @@ nonisolated enum TeachingMarkdownLabStorage {
         source: String,
         notebookURL: URL,
         style: MarkdownDocumentStyle
-    ) throws -> (pdfURL: URL, htmlURL: URL, splitCount: Int) {
+    ) async throws -> (pdfURL: URL, htmlURL: URL, splitCount: Int) {
         let baseURL = notebookURL.deletingLastPathComponent()
-        let pdfData = try MarkdownExportRenderer.renderLessonPDF(source: source, style: style, baseURL: baseURL)
+        let pdfData = try await MarkdownExportRenderer.renderLessonPDF(source: source, style: style, baseURL: baseURL)
         guard pdfData.starts(with: Data("%PDF-".utf8)) else { throw CocoaError(.fileWriteUnknown) }
         let pdfURL = notebookURL.deletingPathExtension().appendingPathExtension("pdf")
         try pdfData.write(to: pdfURL, options: .atomic)
@@ -2473,7 +2482,7 @@ nonisolated enum TeachingMarkdownLabStorage {
         for (index, section) in sections.enumerated() {
             let safeTitle = sanitizeExportFilename(section.title)
             let prefix = String(format: "%02d-%@", index + 1, safeTitle.isEmpty ? "第\(index + 1)部分" : safeTitle)
-            let sectionPDF = try MarkdownExportRenderer.renderLessonPDF(source: section.content, style: style, baseURL: baseURL)
+            let sectionPDF = try await MarkdownExportRenderer.renderLessonPDF(source: section.content, style: style, baseURL: baseURL)
             if sectionPDF.starts(with: Data("%PDF-".utf8)) {
                 try sectionPDF.write(to: splitFolder.appendingPathComponent("\(prefix).pdf"), options: .atomic)
             }
@@ -3933,34 +3942,43 @@ struct TeachingMarkdownCourseView: View {
             let latestText = (try? String(contentsOf: notebook, encoding: .utf8)) ?? text
             var style = MarkdownEditorSettingsCenter.shared.lessonDocumentStyle
             style.showsLessonHeadingBands = true
-            let exportResult = try TeachingMarkdownLabStorage.exportClassroomOutputs(
-                source: latestText,
-                notebookURL: notebook,
-                style: style,
-                student: student,
-                record: { diagnostic.append($0) }
-            )
-            if let folder = try? TeachingMarkdownLabStorage.realStudentFolder(for: student),
-               let plan = currentPlanURL {
-                try? TeachingMarkdownLabStorage.syncStudentCompletionChecklist(
-                    in: folder,
-                    studentName: student.name,
-                    planURL: plan
-                )
+            Task {
+                do {
+                    let exportResult = try await TeachingMarkdownLabStorage.exportClassroomOutputs(
+                        source: latestText,
+                        notebookURL: notebook,
+                        style: style,
+                        student: student,
+                        record: { diagnostic.append($0) }
+                    )
+                    if let folder = try? TeachingMarkdownLabStorage.realStudentFolder(for: student),
+                       let plan = currentPlanURL {
+                        try? TeachingMarkdownLabStorage.syncStudentCompletionChecklist(
+                            in: folder,
+                            studentName: student.name,
+                            planURL: plan
+                        )
+                    }
+                    TeachingClassSessionCenter.shared.end()
+                    lastInsertBackup = nil
+                    notebookURL = nil
+                    isFinishing = false
+                    notebookEdit = nil
+                    Self.writeAutosaveReport(diagnostic)
+                    if startsTeachingOnAppear {
+                        onClose?()
+                        return
+                    }
+                    exportedPDF = exportResult.pdfURL
+                    reloadStudentFiles()
+                    updateStatus = "下课已在学生同步目录的「1·教案」导出整份 PDF、HTML 及 \(exportResult.splitCount) 份按天 PDF。"
+                } catch {
+                    isFinishing = false
+                    notebookEdit = nil
+                    Self.writeAutosaveReport(diagnostic, error: error)
+                    errorMessage = error.localizedDescription
+                }
             }
-            TeachingClassSessionCenter.shared.end()
-            lastInsertBackup = nil
-            notebookURL = nil
-            isFinishing = false
-            notebookEdit = nil
-            Self.writeAutosaveReport(diagnostic)
-            if startsTeachingOnAppear {
-                onClose?()
-                return
-            }
-            exportedPDF = exportResult.pdfURL
-            reloadStudentFiles()
-            updateStatus = "下课已在学生同步目录的「1·教案」导出整份 PDF、HTML 及 \(exportResult.splitCount) 份按天 PDF。"
         })
     }
 
