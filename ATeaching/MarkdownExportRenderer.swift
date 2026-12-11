@@ -66,7 +66,10 @@ enum MarkdownExportRenderer {
         let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 960, height: 1400), configuration: configuration)
         let loader = MarkdownExportWebViewLoader()
         webView.navigationDelegate = loader
-        let html = renderedHTML(source: source, style: style, preferredScheme: .light, usesLocalImages: true)
+        let html = renderedHTML(
+            source: source, style: style, preferredScheme: style.courseColorScheme?.colorScheme ?? .light,
+            usesLocalImages: true
+        )
         webView.loadHTMLString(html, baseURL: Bundle.main.resourceURL)
         try await loader.waitUntilFinished(timeout: 60)
         _ = try await webView.evaluateJavaScript("""
@@ -171,7 +174,8 @@ enum MarkdownExportRenderer {
             print-color-adjust: exact !important;
         }
         #md-root {
-            padding: 0 !important;
+            padding-block: 0 !important;
+            padding-inline: var(--lecture-padding, 0px) !important;
             font-size: \(style.body.fontSize * scale)px !important;
             -webkit-print-color-adjust: exact !important;
             print-color-adjust: exact !important;

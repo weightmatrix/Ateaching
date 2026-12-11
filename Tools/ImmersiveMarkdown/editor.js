@@ -476,7 +476,7 @@ class LectureRegionWidget extends WidgetType {
         (start ? " md-lecture-region-start" : "") + (end ? " md-lecture-region-end" : "")
       layer.style.cssText = "inset-inline:" + left + " " + right +
         ";--region-accent:var(--lecture-accent-" + level + ",#738AA2)" +
-        ";--region-fill:var(--lecture-tint-color-" + level + ",color-mix(in srgb,var(--region-accent) 9%,transparent))" +
+        ";--region-fill:var(--lecture-tint-color-" + level + ",color-mix(in srgb,var(--ink) 8%,transparent))" +
         ";--region-gap:var(--lecture-spacing-" + level + ",0px)" +
         ";--region-radius:var(--lecture-tint-radius-" + level + ",0px)" +
         ";--region-border:var(--lecture-tint-border-width-" + level + ",0px)" +
@@ -523,7 +523,7 @@ function lectureSections(tree, doc) {
       sections.push({from: node.from, to: node.to, level: 12})
     }
   }})
-  for (const section of headings) section.to = tree.length
+  for (const section of headings) section.to = doc.length
   lectureSectionsCache.set(tree, sections)
   return sections
 }
@@ -757,7 +757,10 @@ const preview = ViewPlugin.fromClass(class {
         }
       }
     }
+    const paintedListMarkers = new Set()
     const drawClassroomListMarker = (line, end, label, ordered) => {
+      if (paintedListMarkers.has(line.from)) return
+      paintedListMarkers.add(line.from)
       const width = label ? Math.max(3, label.length + 1) * 0.65 : 0
       const attributes = {
         "data-classroom-marker": label,
@@ -768,6 +771,10 @@ const preview = ViewPlugin.fromClass(class {
         class: "md-list-hanging md-classroom-list-marker" + (ordered ? " md-classroom-list-number" : ""),
         attributes
       }).range(line.from))
+      if (label) {
+        const widget = new LevelPrefixWidget(label, "md-classroom-list-label")
+        result.push(Decoration.widget({widget, side: -20}).range(line.from))
+      }
       concealHierarchy(line.from, end)
     }
     const headingLabel = (level, from) => {
@@ -1244,17 +1251,17 @@ const preview = ViewPlugin.fromClass(class {
               const end = region.to <= to + 1
               const tint = lectureDecorationLevels.get(level).region === "tint"
               const left = "max(" + inner + "," + regionIndent(level) + ")"
-              const layer = {level, start, end, left, right, tint}
               const inset = "var(--lecture-inset-" + level + ",0px)"
-              inner = "calc(" + left + " + " + inset + ")"
+              inner = "calc(" + left + " + " + (tint ? inset : "max(4px," + inset + ")") + ")"
               right = "calc(" + right + " + " + inset + ")"
+              const layer = {level, start, end, left, right, tint}
               if (start) gaps.push("var(--lecture-spacing-" + level + ",0px)")
               if (tint && start) tintPadStarts.push("var(--lecture-tint-padding-" + level + ",0px)")
               if (tint && end) tintPadEnds.push("var(--lecture-tint-padding-" + level + ",0px)")
               return layer
             })
             lineClass(line.from, "md-lecture-question", "--lecture-row-inset:max(0px,calc(" + inner +
-              " - min(var(--md-indent,0px)," + regionIndent(region.level) + ")));--lecture-row-spacing:" + (gaps.length ? "max(" + gaps.join(",") + ")" : "0px") +
+              " - var(--md-indent,0px)));--lecture-row-right-inset:" + right + ";--lecture-row-spacing:" + (gaps.length ? "max(" + gaps.join(",") + ")" : "0px") +
               ";--lecture-row-tint-pad-start:" + (tintPadStarts.length ? "calc(" + tintPadStarts.join(" + ") + ")" : "0px") +
               ";--lecture-row-tint-pad-end:" + (tintPadEnds.length ? "calc(" + tintPadEnds.join(" + ") + ")" : "0px"))
             if (gaps.length || tintPadStarts.length) lineClass(line.from, "md-lecture-question-start")

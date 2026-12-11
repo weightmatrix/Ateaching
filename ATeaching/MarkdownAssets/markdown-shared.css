@@ -97,7 +97,7 @@
 #md-root li {
   display: block;
   position: relative;
-  padding-inline-start: calc(var(--md-marker-indent, 0px) + var(--md-marker-width, 1.95em));
+  padding-inline-start: calc(var(--md-marker-indent, 0px) + var(--md-marker-width, 1.95em) + var(--md-web-region-inset, 0px));
   tab-size: 4;
 }
 .md-level-prefix,
@@ -110,7 +110,9 @@
 }
 #md-root [data-md-heading-prefix]:not([data-md-heading-prefix=""])::before {
   content: attr(data-md-heading-prefix);
-  margin-inline-end: 0.5em;
+  margin-inline-end: var(--lecture-number-spacing, 0.5em);
+  font-size: var(--lecture-number-size, 1em);
+  color: var(--lecture-web-number, inherit);
 }
 #md-root li::before {
   user-select: none;
@@ -119,8 +121,9 @@
   content: attr(data-md-marker);
   white-space: pre-wrap;
   position: absolute;
-  inset-inline-start: var(--md-marker-indent, 0px);
-  color: var(--list-marker-color, #d9474b);
+  inset-inline-start: calc(var(--md-marker-indent, 0px) + var(--md-web-region-inset, 0px));
+  color: var(--lecture-web-number, var(--list-marker-color, #d9474b));
+  font-size: var(--lecture-number-size, 1em);
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
@@ -157,3 +160,32 @@
 #md-root th { text-align: left; }
 #md-root :is(td,th)[align="center"] { text-align: center; }
 #md-root :is(td,th)[align="right"] { text-align: right; }
+
+
+#md-root[data-lecture-layout="true"] {
+  box-sizing: border-box;
+  max-inline-size: var(--lecture-width, none);
+  margin-inline: auto;
+  padding-inline: var(--lecture-padding, 12px);
+}
+#md-root .md-web-lecture-region {
+  position: relative;
+  isolation: isolate;
+  padding-inline: var(--md-web-region-inset, 0px);
+  padding-block: var(--md-web-region-before, 0px) var(--md-web-region-after, 0px);
+}
+#md-root .md-web-lecture-layer {
+  position: absolute;
+  inset-block-end: 0;
+  z-index: -1;
+  pointer-events: none;
+}
+#md-root [data-md-layout].md-web-lecture-rule {
+  --md-web-rule-color: color-mix(in srgb, var(--md-web-rule-accent) 55%, transparent);
+  background-image: linear-gradient(var(--md-web-rule-color), var(--md-web-rule-color));
+  background-position: left var(--md-web-rule-edge);
+  background-size: min(100%, var(--md-web-rule-width)) 1px;
+  background-repeat: no-repeat;
+  padding-block-start: calc(var(--md-before, 0px) + var(--md-web-region-before, 0px) + var(--md-web-rule-before, 0px));
+  padding-block-end: calc(var(--md-after, 0px) + var(--md-web-region-after, 0px) + var(--md-web-rule-after, 0px));
+}

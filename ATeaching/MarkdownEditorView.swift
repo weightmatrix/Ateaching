@@ -1135,6 +1135,7 @@ struct MarkdownLessonStylePresets: Codable, Hashable {
 
     private(set) var presets: [Preset]
     private(set) var selected: Int
+    private(set) var pdfExportPresetIndex: Int?
 
     init(first: Preset) {
         presets = [first]
@@ -1159,6 +1160,17 @@ struct MarkdownLessonStylePresets: Codable, Hashable {
     }
 
     var hasValidSelection: Bool { presets.indices.contains(selected) }
+
+    var pdfExportPreset: Preset {
+        if let pdfExportPresetIndex, presets.indices.contains(pdfExportPresetIndex) {
+            return self[pdfExportPresetIndex]
+        }
+        return active
+    }
+
+    mutating func selectPDFExportPreset(_ index: Int?) {
+        pdfExportPresetIndex = index.flatMap { presets.indices.contains($0) ? $0 : nil }
+    }
 
     mutating func select(_ index: Int) {
         if presets.indices.contains(index) { selected = index }
@@ -1452,6 +1464,14 @@ final class MarkdownEditorSettingsCenter: ObservableObject {
     @Published private(set) var documentStyle: MarkdownDocumentStyle
     @Published private(set) var lessonPresets: MarkdownLessonStylePresets
     var lessonDocumentStyle: MarkdownDocumentStyle { lessonPresets.active.style.style }
+    var lessonPDFExportStyle: MarkdownDocumentStyle {
+        let preset = lessonPresets.pdfExportPreset
+        var style = preset.style.style
+        style.courseColorScheme = preset.appearance.colorScheme
+        style.courseBackground = preset.appearance.background
+        style.showsLessonHeadingBands = true
+        return style
+    }
     @Published private(set) var quickInputSettings: MarkdownQuickInputSettings
 
     private var didBootstrap = false
@@ -1540,6 +1560,12 @@ final class MarkdownEditorSettingsCenter: ObservableObject {
             suffix += 1
         }
         next.duplicate(index, name: name)
+        updateLessonPresets(next)
+    }
+
+    func selectLessonPDFExportPreset(_ index: Int?) {
+        var next = lessonPresets
+        next.selectPDFExportPreset(index)
         updateLessonPresets(next)
     }
 
@@ -3983,6 +4009,20 @@ struct MarkdownStyleSettingsView: View {
         }
     }
 
+    private var pdfExportPresetPicker: some View {
+        Picker("PDF 导出套装", selection: Binding(
+            get: { settings.lessonPresets.pdfExportPresetIndex },
+            set: { settings.selectLessonPDFExportPreset($0) }
+        )) {
+            Text("跟随当前文档套装").tag(nil as Int?)
+            ForEach(settings.lessonPresets.presets.indices, id: \.self) { index in
+                Text(settings.lessonPresets.title(at: index)).tag(Optional(index))
+            }
+        }
+        .padding(14)
+        .markdownStyleSurface(radius: 18)
+    }
+
     private func courseAppearanceSection(_ appearance: Binding<MarkdownCourseAppearance>) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("上课外观").font(.headline)
@@ -4252,7 +4292,7 @@ struct MarkdownStyleSettingsView: View {
                             selection: lectureColor(level.accent, fallback: 0x738AA2), supportsOpacity: false)
             }
             if appearance.region == .tint {
-                lectureTintColor(level.tintColor, accent: appearance.accent)
+                lectureTintColor(level.tintColor)
             }
             Divider()
             Picker("编号颜色", selection: numberMode) {
@@ -4268,12 +4308,12 @@ struct MarkdownStyleSettingsView: View {
         .markdownStyleSurface(radius: 14)
     }
 
-    private func lectureTintColor(_ value: Binding<MarkdownColorRecord?>, accent: MarkdownColorRecord?) -> some View {
+    private func lectureTintColor(_ value: Binding<MarkdownColorRecord?>) -> some View {
         let presets = markdownPresetPalette().filter { $0.semanticColor == nil }
         let colors = Dictionary(uniqueKeysWithValues: presets.map {
             ($0.id, MarkdownColorRecord(color: $0.color.opacity(0.09), semanticColor: nil))
         })
-        let defaultTint = (accent?.styleColor.0 ?? markdownHexColor(0x738AA2)).opacity(0.09)
+        let defaultTint = markdownHexColor(0x738AA2).opacity(0.09)
         let selection = Binding<String> {
             guard let record = value.wrappedValue else { return "default" }
             if record.alpha == 0 { return "clear" }
@@ -4367,6 +4407,7 @@ struct MarkdownStyleSettingsView: View {
                 VStack(alignment: .leading, spacing: 24) {
                     if let courseAppearance {
                         lessonPresetPicker
+                        pdfExportPresetPicker
                         courseAppearanceSection(courseAppearance)
                         lectureLayoutSection
                         lectureHighlightSection
@@ -4737,6 +4778,12 @@ struct MarkdownStyleNumberField: View {
         .onAppear { draft = value.formatted(format) }
         .onChange(of: value) { _, newValue in
             if !focused { draft = newValue.formatted(format) }
+        }
+        .onChange(of: draft) { _, text in
+            if focused, let number = try? format.parseStrategy.parse(text), number.isFinite, range.contains(number),
+               number != value {
+                value = number
+            }
         }
         .onChange(of: focused) { _, isFocused in
             if !isFocused { commit() }
@@ -7285,6 +7332,7 @@ func markdownWebBootstrapHTML(
           --md-weight: var(--layout-\(level)-weight, 400);
           --md-decoration: var(--layout-\(level)-decoration, none);
           --md-level-highlight: var(--layout-\(level)-highlight, transparent);
+          --lecture-web-number: var(--lecture-num-\(level));
           font-family: \(font); font-size: \(typography.fontSize)px; color: \(color);
         }
         """
@@ -7319,7 +7367,7 @@ func markdownWebBootstrapHTML(
       \(markdownWebInlineScriptTag(fileName: "markdown-content.js"))
       \(markdownWebInlineScriptTag(fileName: "markdown-renderer.js"))
     </head>
-    <body><div id="md-root" data-local-images="\(usesLocalImages)" data-level-highlights="\(highlightedLevels)" data-level-prefixes="\(prefixes)"></div></body>
+    <body><div id="md-root" data-local-images="\(usesLocalImages)" data-lecture-layout="\(style.showsLessonHeadingBands)" data-level-highlights="\(highlightedLevels)" data-level-prefixes="\(prefixes)"></div></body>
     </html>
     """
 }

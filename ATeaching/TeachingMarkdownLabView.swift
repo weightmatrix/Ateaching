@@ -728,9 +728,7 @@ struct TeachingMarkdownLabView: View {
                 )
             }
             let latestText = (try? String(contentsOf: notebook, encoding: .utf8)) ?? text
-            var style = MarkdownEditorSettingsCenter.shared.lessonDocumentStyle
-            style.showsLessonHeadingBands = true
-            style.showsLevelPrefixes = false
+            let style = MarkdownEditorSettingsCenter.shared.lessonPDFExportStyle
             Task {
                 do {
                     let exportResult = try await TeachingMarkdownLabStorage.exportLessonOutputs(
@@ -3940,8 +3938,7 @@ struct TeachingMarkdownCourseView: View {
                 in: notebook, plans: availablePlans, defaultPlan: currentPlanURL, baseline: sessionPackageBaseline
             )
             let latestText = (try? String(contentsOf: notebook, encoding: .utf8)) ?? text
-            var style = MarkdownEditorSettingsCenter.shared.lessonDocumentStyle
-            style.showsLessonHeadingBands = true
+            let style = MarkdownEditorSettingsCenter.shared.lessonPDFExportStyle
             Task {
                 do {
                     let exportResult = try await TeachingMarkdownLabStorage.exportClassroomOutputs(

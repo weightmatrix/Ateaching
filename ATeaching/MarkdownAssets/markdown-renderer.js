@@ -228,6 +228,95 @@
         framePending = true;
         window.requestAnimationFrame(function () { framePending = false; renderViewport(); });
     }
+    var lectureRegions = [];
+    var lectureLevels = [];
+
+    function planLectureRegions() {
+        lectureRegions = [];
+        lectureLevels = [];
+        if (ensureRoot().dataset.lectureLayout !== 'true') return;
+        var style = getComputedStyle(document.documentElement);
+        for (var level = 1; level <= 12; level++) {
+            var get = (key, fallback = '') => style.getPropertyValue('--lecture-' + key + '-' + level).trim() || fallback;
+            lectureLevels[level] = {
+                kind: get('region'), next: get('region-start') === 'next', last: Number(get('region-end')),
+                inset: get('inset', '0px'), gap: get('spacing', '0px'), radius: get('tint-radius', '0px'),
+                padding: get('tint-padding', '0px'), border: get('tint-border-width', '0px'),
+                borderColor: get('tint-border-color', 'transparent'),
+                fill: get('tint-color', 'color-mix(in srgb,var(--ink) 8%,transparent)'),
+                accent: get('accent', '#738AA2'), rule: get('rule'),
+                ruleEdge: get('rule-edge', 'bottom'), ruleBefore: get('rule-before', '0px'), ruleAfter: get('rule-after', '0px')
+            };
+        }
+
+        if (!lectureLevels.some(level => level.kind)) return;
+        var active = [];
+        for (var index = 0; index < blocks.length; index++) {
+            var heading = /^ {0,3}(#{1,6})(?:[ \t]|$)/.exec(blocks[index].markdown);
+            var incoming = heading && heading[1].length;
+            var list = /^([ \t]*)(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)/.exec(blocks[index].markdown);
+            var bodyLevel = list ? Math.min(11, 7 + Math.floor(list[1].replace(/\t/g, "    ").length / 2))
+                : /^\s*>/.test(blocks[index].markdown) ? 12 : 13;
+            active = active.filter(region => !region.last || (incoming || bodyLevel) <= region.last);
+            if (incoming) {
+                active = active.filter(region => incoming > region.level && (!region.last || incoming <= region.last));
+                var config = lectureLevels[incoming];
+                if (config.kind) active.push({...config, level: incoming, from: index + (config.next ? 1 : 0)});
+            }
+            lectureRegions[index] = active.filter(region => region.from <= index);
+        }
+    }
+
+    function paintLectureRegion(target, region, starts, ends, offset = '0px') {
+        var tint = region.kind === 'tint';
+        var layer = document.createElement('span');
+        layer.className = 'md-web-lecture-layer';
+        layer.setAttribute('aria-hidden', 'true');
+        layer.style.insetInline = offset + ' calc(' + offset + ' + ' + region.inset + ')';
+        layer.style.insetBlockStart = starts ? region.gap : '0px';
+        layer.style.backgroundColor = tint ? region.fill : 'transparent';
+        layer.style.borderInlineStart = tint
+            ? region.border + ' solid ' + region.borderColor
+            : '2px solid color-mix(in srgb,' + region.accent + ' 55%,transparent)';
+        if (tint) {
+            layer.style.borderInlineEnd = region.border + ' solid ' + region.borderColor;
+            if (starts) {
+                layer.style.borderBlockStart = layer.style.borderInlineEnd;
+                layer.style.borderStartStartRadius = layer.style.borderStartEndRadius = region.radius;
+            }
+            if (ends) {
+                layer.style.borderBlockEnd = layer.style.borderInlineEnd;
+                layer.style.borderEndStartRadius = layer.style.borderEndEndRadius = region.radius;
+            }
+        }
+        target.append(layer);
+    }
+
+    function applyLectureRegion(node, index) {
+        var regions = lectureRegions[index] || [];
+        var starts = regions.map(region => region.from === index);
+        var ends = regions.map(region => !lectureRegions[index + 1]?.includes(region));
+        var key = JSON.stringify([regions.map(region => region.level), starts, ends]);
+        if (node.dataset.lectureRegionKey === key) return;
+        node.dataset.lectureRegionKey = key;
+        node.querySelectorAll(':scope > .md-web-lecture-layer').forEach(layer => layer.remove());
+        node.classList.toggle('md-web-lecture-region', regions.length > 0);
+        var sides = ['0px'], before = ['0px'], after = ['0px'];
+        for (var position = 0; position < regions.length; position++) {
+            var region = regions[position];
+            paintLectureRegion(node, region, starts[position], ends[position], 'calc(' + sides.join(' + ') + ')');
+            sides.push(region.inset);
+            if (starts[position]) {
+                before.push(region.gap);
+                if (region.kind === 'tint') before.push(region.padding);
+            }
+            if (ends[position] && region.kind === 'tint') after.push(region.padding);
+        }
+        node.style.setProperty('--md-web-region-inset', 'calc(' + sides.join(' + ') + ')');
+        node.style.setProperty('--md-web-region-before', 'calc(' + before.join(' + ') + ')');
+        node.style.setProperty('--md-web-region-after', 'calc(' + after.join(' + ') + ')');
+    }
+
     function renderViewport(savedAnchor) {
         setupSpacers();
         var root = ensureRoot();
@@ -272,6 +361,7 @@
                 node.innerHTML = cachedHTML || renderMarkdown(block.markdown);
                 if (!cachedHTML) rememberFragment(cacheKey, node.innerHTML);
                 prepareRenderedBlock(node);
+                delete node.dataset.lectureRegionKey;
                 delete node.dataset.headingPrefixKey;
                 renderedCount++;
                 node.querySelectorAll('img').forEach(function (img) {
@@ -280,6 +370,7 @@
                     img.addEventListener('error', scheduleViewport, { once: true });
                 });
             }
+            if (lectureRegions.length) applyLectureRegion(node, i);
             if (configuredPrefixes().length && node.dataset.headingPrefixKey !== block.headingPrefixKey) {
                 node.dataset.headingPrefixKey = block.headingPrefixKey;
                 node.querySelectorAll('h1,h2,h3,h4,h5,h6').forEach(function (heading, index) {
@@ -346,6 +437,31 @@
                 block.style.setProperty('--md-marker-indent', 'calc(var(--md-indent, 0px) + ' + (Math.max(0, depth - 1) * 2) + 'ch)');
             } else if (!block.closest('li,blockquote')) block.dataset.mdLayout = '13';
         });
+        if (lectureLevels.length) {
+            node.querySelectorAll('[data-md-layout]').forEach(function (item) {
+                var config = lectureLevels[Number(item.dataset.mdLayout)];
+                if (!config?.rule) return;
+                item.classList.add('md-web-lecture-rule');
+                item.style.setProperty('--md-web-rule-width', config.rule);
+                item.style.setProperty('--md-web-rule-edge', config.ruleEdge);
+                item.style.setProperty('--md-web-rule-accent', config.accent);
+                item.style.setProperty('--md-web-rule-before', config.ruleBefore);
+                item.style.setProperty('--md-web-rule-after', config.ruleAfter);
+            });
+            node.querySelectorAll(':is(li, blockquote)[data-md-layout]').forEach(function (item) {
+                var region = lectureLevels[Number(item.dataset.mdLayout)];
+                if (!region?.kind) return;
+                var targets = region.next ? item.querySelectorAll(':scope > :is(ul, ol, blockquote)') : [item];
+                for (var target of targets) {
+                    target.classList.add('md-web-lecture-region');
+                    paintLectureRegion(target, region, true, true);
+                    target.style.setProperty('--md-web-region-inset', region.inset);
+                    target.style.setProperty('--md-web-region-before', region.kind === 'tint'
+                        ? 'calc(' + region.gap + ' + ' + region.padding + ')' : region.gap);
+                    target.style.setProperty('--md-web-region-after', region.kind === 'tint' ? region.padding : '0px');
+                }
+            });
+        }
         var highlightedLevels = new Set((ensureRoot().dataset.levelHighlights || '').split(' '));
         node.querySelectorAll('[data-md-layout]').forEach(function (block) {
             if (!highlightedLevels.has(block.dataset.mdLayout)) return;
@@ -565,6 +681,7 @@
                     headingPrefixKey: headingOrdinals.join(',')
                 };
             }
+            planLectureRegions();
             if (countChanged) rebuildHeights();
             if (saved && total && renderedFirst >= 0) {
                 var last = Math.min(renderedLast, total - 1);

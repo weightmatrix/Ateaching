@@ -61,6 +61,7 @@ body { background: var(--paper); color: var(--ink); }
   pointer-events: none;
 }
 .md-lecture-editor .cm-editor .md-lecture-question {
+  padding-inline-end: calc(12px + var(--lecture-row-right-inset, 0px));
   padding-inline-start: calc(12px + var(--md-indent, 0px) + var(--lecture-row-inset, 0px));
 }
 .md-lecture-editor .cm-editor .md-lecture-question.md-quote {
@@ -208,11 +209,11 @@ html:not(.md-editor-indicator-off, .md-editor-indicator-wash) .cm-editor .md-cla
 .cm-editor .md-list-hanging { padding-inline-start: calc(12px + var(--md-indent, 0px) + var(--list-hang)); text-indent: calc(-1 * var(--list-hang)); }
 .md-lecture-editor .cm-editor .md-classroom-list-marker {
   position: relative;
-  padding-inline-start: calc(12px + var(--md-indent, 0px) + var(--lecture-row-inset, 0px) + var(--list-hang));
+  padding-inline-start: calc(12px + var(--md-indent, 0px) + var(--lecture-row-inset, 0px) + var(--list-hang) + var(--lecture-list-gap, 0px));
   text-indent: 0;
 }
-.md-lecture-editor .cm-editor .md-classroom-list-marker::after {
-  content: attr(data-classroom-marker);
+/* Keep numbering out of ::after, which also draws the shared row background band. */
+.md-lecture-editor .cm-editor .md-classroom-list-label {
   display: flex;
   align-items: center;
   position: absolute;
@@ -229,7 +230,13 @@ html:not(.md-editor-indicator-off, .md-editor-indicator-wash) .cm-editor .md-cla
   user-select: none;
   font-weight: 700;
 }
-.md-lecture-editor .cm-editor .md-classroom-list-marker.md-classroom-list-number::after {
+.md-lecture-editor.md-lecture-number-style .cm-editor .md-classroom-list-marker {
+  --lecture-list-gap: var(--lecture-number-spacing, 0px);
+}
+.md-lecture-editor.md-lecture-number-style .cm-editor .md-classroom-list-label {
+  font-size: var(--lecture-number-size);
+}
+.md-lecture-editor .cm-editor .md-classroom-list-number > .md-classroom-list-label {
   font-variant-numeric: tabular-nums;
   font-weight: 600;
 }
