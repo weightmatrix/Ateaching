@@ -476,6 +476,7 @@ class LectureRegionWidget extends WidgetType {
         (start ? " md-lecture-region-start" : "") + (end ? " md-lecture-region-end" : "")
       layer.style.cssText = "inset-inline:" + left + " " + right +
         ";--region-accent:var(--lecture-accent-" + level + ",#738AA2)" +
+        ";--region-fill:var(--lecture-tint-color-" + level + ",color-mix(in srgb,var(--region-accent) 9%,transparent))" +
         ";--region-gap:var(--lecture-spacing-" + level + ",0px)" +
         ";--region-radius:var(--lecture-tint-radius-" + level + ",0px)" +
         ";--region-border:var(--lecture-tint-border-width-" + level + ",0px)" +
@@ -525,6 +526,41 @@ function lectureSections(tree, doc) {
   for (const section of headings) section.to = tree.length
   lectureSectionsCache.set(tree, sections)
   return sections
+}
+
+let lectureLayoutCache
+function lectureLayoutSections(source) {
+  const tree = syntaxTree(source)
+  if (lectureLayoutCache?.tree === tree && lectureLayoutCache.doc === source.doc &&
+      lectureLayoutCache.levels === lectureDecorationLevels) return lectureLayoutCache.sections
+  const sections = lectureSections(tree, source.doc)
+  const layoutSections = []
+  const enclosing = []
+  for (const [index, section] of sections.entries()) {
+    const layout = lectureDecorationLevels.get(section.level)
+    if (!layout) continue
+    while (enclosing.length && enclosing.at(-1).to <= section.from) enclosing.pop()
+    const to = Math.min(lectureRegionEnd(sections, index, layout.endLevel), enclosing.at(-1)?.to ?? Infinity)
+    let regionFrom = section.from
+    if (layout.region && layout.start === "next") {
+      const headLine = source.doc.lineAt(Math.min(section.headTo ?? section.from, source.doc.length))
+      let nextRow = headLine.number + 1
+      while (nextRow <= source.doc.lines && source.doc.line(nextRow).from < to &&
+             !source.doc.line(nextRow).text.trim()) {
+        nextRow++
+      }
+      regionFrom = nextRow <= source.doc.lines ? source.doc.line(nextRow).from : to
+    }
+    if (layout.rule) layoutSections.push({from: section.from, to: section.from, level: section.level, rule: true})
+    if (layout.region && to > regionFrom) {
+      const bounded = {from: regionFrom, to, level: section.level, region: true}
+      layoutSections.push(bounded)
+      enclosing.push(bounded)
+    }
+  }
+  layoutSections.sort((a, b) => a.from - b.from)
+  lectureLayoutCache = {tree, doc: source.doc, levels: lectureDecorationLevels, sections: layoutSections}
+  return layoutSections
 }
 
 const headingPrefixCache = new WeakMap()
@@ -1169,34 +1205,10 @@ const preview = ViewPlugin.fromClass(class {
       }
     })
     if (classroomHierarchy && lectureDecorationLevels.size) {
-      const sections = lectureSections(syntaxTree(state), state.doc)
-        .map(section => listDepthOffset && section.level >= 7 && section.level <= 11
-          ? {...section, level: bodyLevel(section.level - 6, section.from)} : section)
-      const layoutSections = []
-      const enclosing = []
-      for (const [index, section] of sections.entries()) {
-        const layout = lectureDecorationLevels.get(section.level)
-        if (!layout) continue
-        while (enclosing.length && enclosing.at(-1).to <= section.from) enclosing.pop()
-        const to = Math.min(lectureRegionEnd(sections, index, layout.endLevel), enclosing.at(-1)?.to ?? Infinity)
-        let regionFrom = section.from
-        if (layout.region && layout.start === "next") {
-          const headLine = state.doc.lineAt(Math.min(section.headTo ?? section.from, state.doc.length))
-          let nextRow = headLine.number + 1
-          while (nextRow <= state.doc.lines && state.doc.line(nextRow).from < to &&
-                 !state.doc.line(nextRow).text.trim()) {
-            nextRow++
-          }
-          regionFrom = nextRow <= state.doc.lines ? state.doc.line(nextRow).from : to
-        }
-        if (layout.rule) layoutSections.push({from: section.from, to: section.from, level: section.level, rule: true})
-        if (layout.region && to > regionFrom) {
-          const bounded = {from: regionFrom, to, level: section.level, region: true}
-          layoutSections.push(bounded)
-          enclosing.push(bounded)
-        }
-      }
-      layoutSections.sort((a, b) => a.from - b.from)
+      // Card editors hold slices of the document, but areas may span several cards.
+      const source = mosaic ? editor.state : state
+      const offset = mosaic?.from() ?? 0
+      const layoutSections = lectureLayoutSections(source)
       const paintedRows = new Set()
       for (const visible of view.visibleRanges) {
         let index = 0
@@ -1204,12 +1216,13 @@ const preview = ViewPlugin.fromClass(class {
         const end = state.doc.lineAt(visible.to).number
         for (let row = state.doc.lineAt(visible.from).number; row <= end; row++) {
           const line = state.doc.line(row)
-          regions = regions.filter(region => region.to > line.from)
+          const from = offset + line.from, to = offset + line.to
+          regions = regions.filter(region => region.to > from)
           let rule
-          while (index < layoutSections.length && layoutSections[index].from <= line.to) {
+          while (index < layoutSections.length && layoutSections[index].from <= to) {
             const section = layoutSections[index++]
-            if (section.rule && section.from >= line.from) rule = section
-            if (section.region && section.to > line.from) regions.push(section)
+            if (section.rule && section.from >= from) rule = section
+            if (section.region && section.to > from) regions.push(section)
           }
           if (rule) {
             const level = rule.level
@@ -1225,9 +1238,10 @@ const preview = ViewPlugin.fromClass(class {
             const gaps = []
             const tintPadStarts = []
             const tintPadEnds = []
-            const layers = regions.map(({from, to, level}) => {
-              const start = from >= line.from
-              const end = to <= line.to + 1
+            const layers = regions.map(region => {
+              const {level} = region
+              const start = region.from >= from
+              const end = region.to <= to + 1
               const tint = lectureDecorationLevels.get(level).region === "tint"
               const left = "max(" + inner + "," + regionIndent(level) + ")"
               const layer = {level, start, end, left, right, tint}
@@ -1459,6 +1473,7 @@ function editAt(offset, focus) {
 }
 const structuredLecture = createStructuredLecture({
   edit: editAt, createEditor: createMosaicEditor,
+  refreshPreview(view) { view.dispatch({effects: refreshPreviewDecorations.of(null)}) },
   highlight(view, from, to) { view.dispatch({effects: updateSearch.of([from, to])}) },
   moved: scheduleScroll
 })
@@ -1839,7 +1854,7 @@ window.immersive = {
     document.documentElement.classList.toggle("md-editor-indicator-wash", indicator === "wash")
     const nextGeometry = JSON.stringify(Object.entries(properties).filter(([key]) =>
       key.startsWith("--layout-") || key.startsWith("--lecture-") || key.startsWith("--md-image-") ||
-      key.endsWith("-size") || key.endsWith("-font")))
+      key.endsWith("-size") || key.endsWith("-font")).sort(([a], [b]) => a.localeCompare(b)))
     const geometryChanged = geometry !== nextGeometry
     const anchor = editor && !openingViewport && geometryChanged ? editor.scrollSnapshot() : null
     geometry = nextGeometry
@@ -1864,15 +1879,21 @@ window.immersive = {
       const rule = Boolean(properties["--lecture-rule-" + level])
       const region = properties["--lecture-region-" + level]
       const start = properties["--lecture-region-start-" + level] || "current"
-      const endLevel = Number(properties["--lecture-region-end-" + level])
+      const endLevel = Number(properties["--lecture-region-end-" + level]) || 0
       if (rule || region) nextLevels.set(level, {rule, region, start, endLevel})
     }
-    lectureDecorationLevels = nextLevels
+    const regionsChanged = nextLevels.size !== lectureDecorationLevels.size ||
+      [...nextLevels].some(([level, {rule, region, start, endLevel}]) => {
+        const previous = lectureDecorationLevels.get(level)
+        return !previous || previous.rule !== rule || previous.region !== region ||
+          previous.start !== start || previous.endLevel !== endLevel
+      })
+    if (regionsChanged) lectureDecorationLevels = nextLevels
     document.documentElement.classList.toggle("md-lecture-bounded", Boolean(properties["--lecture-width"]))
     document.documentElement.classList.toggle("md-lecture-number-style", Boolean(properties["--lecture-number-size"]))
     lecturePresentation = properties["--lecture-presentation"]
     const effects = anchor ? [anchor] : []
-    const refresh = highlightsChanged || prefixesChanged || classroomHierarchy && geometryChanged
+    const refresh = highlightsChanged || prefixesChanged || classroomHierarchy && (regionsChanged || geometryChanged)
     if (refresh) effects.push(refreshPreviewDecorations.of(null))
     if (effects.length) editor?.dispatch({effects})
     if (editor) {

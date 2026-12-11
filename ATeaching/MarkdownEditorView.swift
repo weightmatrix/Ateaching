@@ -455,6 +455,7 @@ struct MarkdownLectureLayout: Codable, Hashable {
         var rulePosition: RulePosition?
         var ruleDistance: Double?
         var ruleOuterDistance: Double?
+        var tintColor: MarkdownColorRecord?
         var tintBorderEnabled: Bool?
         var tintBorderColor: MarkdownColorRecord?
         var tintBorderWidth: Double?
@@ -764,9 +765,12 @@ extension MarkdownDocumentStyle {
                 properties["--md-highlight-paint"] = "var(--md-highlight-\(highlight.shape.rawValue))"
             }
         }
-        func color(_ value: MarkdownColorRecord?, fallback: String) -> String {
+        func color(_ value: MarkdownColorRecord?, fallback: String, includesOpacity: Bool = false) -> String {
             guard let value else { return fallback }
             let rgb = [value.red, value.green, value.blue].map { Int((min(1, max(0, $0)) * 255).rounded()) }
+            if includesOpacity {
+                return "rgba(\(rgb[0]), \(rgb[1]), \(rgb[2]), \(min(1, max(0, value.alpha))))"
+            }
             return "rgb(\(rgb[0]), \(rgb[1]), \(rgb[2]))"
         }
         if let image = lecture.imageAppearance {
@@ -829,6 +833,9 @@ extension MarkdownDocumentStyle {
                 properties["--lecture-spacing-\(index)"] = "\(min(80, max(0, level.spacing)))px"
             }
             if level.region == .tint {
+                if let tintColor = level.tintColor {
+                    properties["--lecture-tint-color-\(index)"] = color(tintColor, fallback: "transparent", includesOpacity: true)
+                }
                 properties["--lecture-tint-radius-\(index)"] = "\(min(48, max(0, level.tintRadius ?? 0)))px"
                 properties["--lecture-tint-padding-\(index)"] = "\(min(48, max(0, level.tintPadding ?? 10)))px"
                 if level.tintBorderEnabled == true {
@@ -4240,8 +4247,12 @@ struct MarkdownStyleSettingsView: View {
                     }
                 }
             }
-            if appearance.rule || appearance.region != .off {
-                ColorPicker("分隔线与区域颜色", selection: lectureColor(level.accent, fallback: 0x738AA2), supportsOpacity: false)
+            if appearance.rule || appearance.region == .rail {
+                ColorPicker(appearance.region == .rail ? "分隔线与区域颜色" : "分隔线颜色",
+                            selection: lectureColor(level.accent, fallback: 0x738AA2), supportsOpacity: false)
+            }
+            if appearance.region == .tint {
+                lectureTintColor(level.tintColor, accent: appearance.accent)
             }
             Divider()
             Picker("编号颜色", selection: numberMode) {
@@ -4255,6 +4266,40 @@ struct MarkdownStyleSettingsView: View {
         }
         .padding(12)
         .markdownStyleSurface(radius: 14)
+    }
+
+    private func lectureTintColor(_ value: Binding<MarkdownColorRecord?>, accent: MarkdownColorRecord?) -> some View {
+        let presets = markdownPresetPalette().filter { $0.semanticColor == nil }
+        let colors = Dictionary(uniqueKeysWithValues: presets.map {
+            ($0.id, MarkdownColorRecord(color: $0.color.opacity(0.09), semanticColor: nil))
+        })
+        let defaultTint = (accent?.styleColor.0 ?? markdownHexColor(0x738AA2)).opacity(0.09)
+        let selection = Binding<String> {
+            guard let record = value.wrappedValue else { return "default" }
+            if record.alpha == 0 { return "clear" }
+            return presets.first { colors[$0.id] == record }?.id ?? "custom"
+        } set: { choice in
+            switch choice {
+            case "default": value.wrappedValue = nil
+            case "clear": value.wrappedValue = MarkdownColorRecord(color: .clear, semanticColor: nil)
+            case "custom":
+                value.wrappedValue = MarkdownColorRecord(color: defaultTint, semanticColor: nil)
+            default: value.wrappedValue = colors[choice]
+            }
+        }
+        return VStack(alignment: .leading, spacing: 8) {
+            Picker("题块底色", selection: selection) {
+                Text("默认").tag("default")
+                Text("透明").tag("clear")
+                ForEach(presets) { preset in
+                    Text(preset.title).tag(preset.id)
+                }
+                Text("自选色").tag("custom")
+            }
+            if selection.wrappedValue == "custom" {
+                ColorPicker("自选题块底色", selection: lectureColor(value, fallback: 0x738AA2))
+            }
+        }
     }
 
     private func lectureColor(_ value: Binding<MarkdownColorRecord?>, fallback: UInt32) -> Binding<Color> {

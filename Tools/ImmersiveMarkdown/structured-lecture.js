@@ -148,7 +148,7 @@ function element(tag, className, text) {
   return node
 }
 
-export function createStructuredLecture({createEditor, edit, moved, highlight}) {
+export function createStructuredLecture({createEditor, edit, moved, highlight, refreshPreview}) {
   let root, panel, page, picker, mode, frame, active, origin, settings = ""
   let edgeNav, edgeDirection = 0, edgeDistance = 0, lastEdgeWheel = 0
   let animatedTitle, flyingChip
@@ -394,7 +394,10 @@ export function createStructuredLecture({createEditor, edit, moved, highlight}) 
         const leaf = leaves[index]
         leaf.from = row.from
         leaf.to = row.to
-        if (!leaf.view.composing) syncLeaf(leaf, root.state.doc.sliceString(leaf.from, leaf.to))
+        if (!leaf.view.composing) {
+          syncLeaf(leaf, root.state.doc.sliceString(leaf.from, leaf.to))
+          refreshPreview(leaf.view)
+        }
       }
     } else {
       if (active?.view.composing && !reset) { schedule(); return }

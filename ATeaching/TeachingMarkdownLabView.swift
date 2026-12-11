@@ -826,7 +826,8 @@ private struct TeachingMarkdownLabUpdatePicker: View {
     let availablePlans: [URL]
     let onApply: (Set<Int>, URL, String?, TeachingMarkdownLabDocument.InsertionNode?, [Int: TeachingMarkdownLabDocument.Update.ConflictResolution]) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var selected = Set<Int>()
+    @State private var selected: Set<Int>
+    @State private var choosingLocation = false
     @State private var resolutions: [Int: TeachingMarkdownLabDocument.Update.ConflictResolution] = [:]
     @State private var targetPlanURL: URL
     @State private var selectedHeadingTitle: String = ""
@@ -849,6 +850,7 @@ private struct TeachingMarkdownLabUpdatePicker: View {
         self.availablePlans = availablePlans
         self.onApply = onApply
         _targetPlanURL = State(initialValue: currentPlanURL)
+        _selected = State(initialValue: Set(items.last(where: \.isNew).map { [$0.id] } ?? []))
     }
 
     var body: some View {
@@ -856,32 +858,32 @@ private struct TeachingMarkdownLabUpdatePicker: View {
             Text("更新教案").font(.headline)
             if items.isEmpty {
                 ContentUnavailableView("没有待回写或入库的题", systemImage: "checkmark.circle")
-            } else {
-                if items.contains(where: \.isNew) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if availablePlans.count > 1 {
-                            Picker("目标教案", selection: $targetPlanURL) {
-                                ForEach(availablePlans, id: \.self) { url in
-                                    Text(url.deletingPathExtension().lastPathComponent).tag(url)
-                                }
+            } else if choosingLocation {
+                VStack(alignment: .leading, spacing: 8) {
+                    if availablePlans.count > 1 {
+                        Picker("目标教案", selection: $targetPlanURL) {
+                            ForEach(availablePlans, id: \.self) { url in
+                                Text(url.deletingPathExtension().lastPathComponent).tag(url)
                             }
                         }
-                        if locationLoadFailed {
-                            Label("无法读取教案插入位置", systemImage: "exclamationmark.circle")
-                                .foregroundStyle(.red)
-                        } else if usesNodePicker {
-                            locationPicker
-                        } else {
-                            Picker("入库落点", selection: $selectedHeadingTitle) {
-                                Text("教案末尾").tag("")
-                                ForEach(Array(targetHeadings.enumerated()), id: \.offset) { _, heading in
-                                    Text("\(heading.level == 1 ? "# " : "## ")\(heading.title) 之后")
-                                        .tag(heading.title)
-                                }
+                    }
+                    if locationLoadFailed {
+                        Label("无法读取教案插入位置", systemImage: "exclamationmark.circle")
+                            .foregroundStyle(.red)
+                    } else if usesNodePicker {
+                        locationPicker
+                    } else {
+                        Picker("入库落点", selection: $selectedHeadingTitle) {
+                            Text("教案末尾").tag("")
+                            ForEach(Array(targetHeadings.enumerated()), id: \.offset) { _, heading in
+                                Text("\(heading.level == 1 ? "# " : "## ")\(heading.title) 之后")
+                                    .tag(heading.title)
                             }
                         }
                     }
                 }
+                Spacer(minLength: 0)
+            } else {
                 List {
                     Section("回写到原题（冲突策略）") {
                         ForEach(items.filter { !$0.isNew }) { item in
@@ -915,18 +917,25 @@ private struct TeachingMarkdownLabUpdatePicker: View {
             HStack {
                 Spacer()
                 Button("取消", role: .cancel) { dismiss() }
-                Button("执行更新") {
-                    let heading = selectedHeadingTitle.isEmpty ? nil : selectedHeadingTitle
-                    onApply(selected, targetPlanURL, heading, selectedNode, resolutions)
+                if choosingLocation {
+                    Button("上一步") { choosingLocation = false }
                 }
-                .disabled((selected.isEmpty && !items.contains { !$0.isNew }) ||
-                          (!selected.isEmpty && (locationLoadFailed ||
-                              (usesNodePicker && !nodes.isEmpty && selectedNode == nil))))
+                if !choosingLocation && !selected.isEmpty {
+                    Button("下一步") {
+                        loadTargetHeadings(for: targetPlanURL)
+                        choosingLocation = true
+                    }
+                } else {
+                    Button("执行更新") {
+                        let heading = choosingLocation && !selectedHeadingTitle.isEmpty ? selectedHeadingTitle : nil
+                        onApply(selected, choosingLocation ? targetPlanURL : currentPlanURL,
+                                heading, choosingLocation ? selectedNode : nil, resolutions)
+                    }
+                    .disabled(choosingLocation
+                        ? locationLoadFailed || (usesNodePicker && !nodes.isEmpty && selectedNode == nil)
+                        : !items.contains { !$0.isNew })
+                }
             }
-        }
-        .onAppear {
-            selected = Set(items.filter(\.isNew).map(\.id))
-            loadTargetHeadings(for: targetPlanURL)
         }
         .onChange(of: targetPlanURL) { _, nextPlan in
             selectedHeadingTitle = ""
@@ -1030,6 +1039,8 @@ private struct TeachingMarkdownLabLessonPicker: View {
     @ObservedObject private var styleSettings = MarkdownEditorSettingsCenter.shared
     @State private var selected: [UUID] = []
     @State private var searchText = ""
+    @AppStorage("TeachingMarkdown.lessonPicker.collapsed") private var collapseByDefault = false
+    @State private var hidesInserted = false
     @State private var collapsedRowIDs: Set<String> = []
     @State private var dragScope = UUID().uuidString
     @State private var dropTarget: UUID?
@@ -1039,6 +1050,8 @@ private struct TeachingMarkdownLabLessonPicker: View {
     private var isSearching: Bool {
         !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
+
+    private var canReorder: Bool { !hidesInserted }
 
     private var collapsibleHeadingIDs: [String] {
         rows.filter { $0.level <= 2 }.map(\.id)
@@ -1082,11 +1095,8 @@ private struct TeachingMarkdownLabLessonPicker: View {
 
     private func toggleCollapseAll() {
         withAnimation(.snappy(duration: 0.2)) {
-            if areAllCollapsed {
-                collapsedRowIDs.removeAll()
-            } else {
-                collapsedRowIDs = Set(collapsibleHeadingIDs)
-            }
+            collapseByDefault = !areAllCollapsed
+            collapsedRowIDs = collapseByDefault ? Set(collapsibleHeadingIDs) : []
         }
     }
 
@@ -1106,12 +1116,13 @@ private struct TeachingMarkdownLabLessonPicker: View {
 
     private var filteredRows: [ChecklistTemplateRow] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return rows }
+        let candidates = hidesInserted ? rows.filter { $0.level <= 2 || $0.status != 1 } : rows
+        guard !query.isEmpty else { return candidates }
         var result: [ChecklistTemplateRow] = []
         var pendingH1: ChecklistTemplateRow?
         var pendingH2: ChecklistTemplateRow?
         var matchedAncestorLevel = 0
-        for row in rows {
+        for row in candidates {
             if row.level == 1 {
                 pendingH1 = row
                 pendingH2 = nil
@@ -1164,7 +1175,7 @@ private struct TeachingMarkdownLabLessonPicker: View {
                             Button {
                                 guard url != currentPlan else { return }
                                 selected.removeAll()
-                                collapsedRowIDs.removeAll()
+                                dropTarget = nil
                                 onSelectPlan(url)
                             } label: {
                                 if url == currentPlan {
@@ -1215,6 +1226,20 @@ private struct TeachingMarkdownLabLessonPicker: View {
                     .buttonStyle(.plain)
                     .help(areAllCollapsed ? "展开全部章节" : "折叠全部章节")
                 }
+
+                Button {
+                    hidesInserted.toggle()
+                    dropTarget = nil
+                } label: {
+                    Image(systemName: hidesInserted ? "eye.slash" : "eye")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(hidesInserted ? appHighlightBlue : Color.secondary)
+                        .frame(width: 28, height: 28)
+                        .floatingLightGlass(in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(hidesInserted ? "显示已插入的题包" : "隐藏已插入的题包")
+                .help(hidesInserted ? "显示已插入的题包" : "隐藏已插入的题包")
 
                 if canUndoLastInsert {
                     Button {
@@ -1304,7 +1329,7 @@ private struct TeachingMarkdownLabLessonPicker: View {
                             } else if let uuid = UUID(uuidString: row.sourceID) {
                                 let isDone = row.status == 1
                                 let isSelected = selected.contains(uuid)
-                                HStack(spacing: 8) {
+                                let packageRow = HStack(spacing: 8) {
                                     Button {
                                         guard !isDone else { return }
                                         if let index = selected.firstIndex(of: uuid) {
@@ -1389,20 +1414,25 @@ private struct TeachingMarkdownLabLessonPicker: View {
                                         )
                                 )
                                 .contentShape(Rectangle())
-                                .draggable(dragScope + ":" + uuid.uuidString)
-                                .dropDestination(for: String.self) { items, _ in
-                                    guard items.count == 1, let item = items.first,
-                                          item.hasPrefix(dragScope + ":"),
-                                          let sourceID = UUID(uuidString: String(item.dropFirst(dragScope.count + 1))),
-                                          sourceID != uuid else { return false }
-                                    onReorder(sourceID, uuid)
-                                    return true
-                                } isTargeted: { active in
-                                    if active {
-                                        dropTarget = uuid
-                                    } else if dropTarget == uuid {
-                                        dropTarget = nil
-                                    }
+                                if canReorder {
+                                    packageRow
+                                        .draggable(dragScope + ":" + uuid.uuidString)
+                                        .dropDestination(for: String.self) { items, _ in
+                                            guard canReorder, items.count == 1, let item = items.first,
+                                                  item.hasPrefix(dragScope + ":"),
+                                                  let sourceID = UUID(uuidString: String(item.dropFirst(dragScope.count + 1))),
+                                                  sourceID != uuid else { return false }
+                                            onReorder(sourceID, uuid)
+                                            return true
+                                        } isTargeted: { active in
+                                            if active && canReorder {
+                                                dropTarget = uuid
+                                            } else if dropTarget == uuid {
+                                                dropTarget = nil
+                                            }
+                                        }
+                                } else {
+                                    packageRow
                                 }
                             }
                         }
@@ -1424,6 +1454,15 @@ private struct TeachingMarkdownLabLessonPicker: View {
                     .appGlassButtonStyle(.prominent)
                     .disabled(selected.isEmpty)
                     .opacity(selected.isEmpty ? 0.5 : 1.0)
+            }
+        }
+        .onChange(of: currentPlan, initial: true) { _, _ in
+            collapsedRowIDs = collapseByDefault ? Set(collapsibleHeadingIDs) : []
+        }
+        .onChange(of: collapsibleHeadingIDs) { previous, current in
+            collapsedRowIDs.formIntersection(current)
+            if collapseByDefault {
+                collapsedRowIDs.formUnion(Set(current).subtracting(previous))
             }
         }
         .focusEffectDisabled()

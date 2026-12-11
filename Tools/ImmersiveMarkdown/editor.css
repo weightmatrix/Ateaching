@@ -87,7 +87,7 @@ body { background: var(--paper); color: var(--ink); }
 .md-lecture-region-start { inset-block-start: var(--region-gap, 0px); }
 .md-lecture-region-tint {
   border-inline: var(--region-border, 0px) solid var(--region-border-color);
-  background: color-mix(in srgb, var(--region-accent) 9%, transparent);
+  background: var(--region-fill);
 }
 .md-lecture-region-tint.md-lecture-region-start {
   border-block-start: var(--region-border, 0px) solid var(--region-border-color);
