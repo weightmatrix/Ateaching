@@ -610,9 +610,9 @@ struct TeachingHomeView: View {
         guard let session = TeachingScheduleSession.load() else {
             return ([], "今日 · \(TeachingScheduleSession.signInNotice ?? "请登录排课教师账号")")
         }
+        if todayLoadError != nil { return ([], "今日 · 课表加载失败") }
         guard let schedule = todaySchedule, session.teacherID == schedule.teacherID,
               let today = schedule.today, today.isCurrent(on: now) else {
-            if todayLoadError != nil { return ([], "今日 · 课表加载失败") }
             return ([], todayLoading ? "今日 · 正在载入课表" : "今日 · 等待刷新课表")
         }
         guard !today.studentIDs.isEmpty else { return ([], "今日 · 暂无课程") }
@@ -939,10 +939,6 @@ struct TeachingHomeView: View {
                           TeachingScheduleSession.load()?.code == connection.code else { return }
                     if scheduleRoster?.teacherID != roster.teacherID { scheduleInboxStudents = [] }
                     scheduleRoster = roster
-                    if let today = roster.today, today.isCurrent(on: Date()) {
-                        todaySchedule = .init(teacherID: roster.teacherID, today: today)
-                        todayLoadError = nil
-                    }
                     scheduleRosterNeedsApply = true
                     try? await connection.publishCatalog()
                 }

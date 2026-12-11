@@ -57,10 +57,6 @@ nonisolated enum TeachingSecurityScopedAccess {
         let canonical = canonicalPath(rawPath)
         let targetURL = URL(fileURLWithPath: canonical, isDirectory: true)
         let candidates = bookmarkCandidates(forPath: canonical)
-        guard !candidates.isEmpty else {
-            return try body(targetURL)
-        }
-
         var authorizationFailures: [String] = []
         for match in candidates {
             let access: ResolvedBookmarkAccess
@@ -101,14 +97,19 @@ nonisolated enum TeachingSecurityScopedAccess {
                     category: "SecurityScope"
                 )
             }
-            return try body(access.targetURL)
+            do {
+                return try body(access.targetURL)
+            } catch where isPermissionError(error) {
+                guard allowInteractiveRecovery else { throw error }
+                authorizationFailures.append("\(match.storedPath)：\(error.localizedDescription)")
+            }
         }
 
-        // 没有可解析的书签时仍尝试真实落盘路径；若沙盒拒绝访问，返回包含真实路径
-        // 与全部书签失败原因的中文错误，避免系统只显示“The file couldn't be opened”。
+        // 真实路径可能已经可写。只有权限错误才触发重新授权。
         do {
             return try body(targetURL)
         } catch {
+            guard isPermissionError(error) else { throw error }
             #if os(macOS)
             if allowInteractiveRecovery {
                 let authorizedURL = try MainActor.assumeIsolated {
@@ -122,6 +123,7 @@ nonisolated enum TeachingSecurityScopedAccess {
                 )
             }
             #endif
+            guard !candidates.isEmpty || allowInteractiveRecovery else { throw error }
             let bookmarkDetails = authorizationFailures.joined(separator: "；")
             throw NSError(
                 domain: "TeachingSecurityScopedAccess",

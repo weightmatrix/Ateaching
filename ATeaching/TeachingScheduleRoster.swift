@@ -149,9 +149,15 @@ extension TeachingScheduleSession {
     func todaySchedule() async throws -> TodaySchedule {
         let data: Data
         do {
-            data = try await request(resource.appendingPathComponent("today", isDirectory: true), method: "GET")
+            data = try await request(
+                resource.appendingPathComponent("today", isDirectory: true),
+                method: "GET", cachePolicy: .reloadIgnoringLocalCacheData
+            )
         } catch let error as NSError where error.domain == "ATeaching.Schedule" && error.code == 404 {
-            data = try await request(resource.appendingPathComponent("roster", isDirectory: true), method: "GET")
+            data = try await request(
+                resource.appendingPathComponent("roster", isDirectory: true),
+                method: "GET", cachePolicy: .reloadIgnoringLocalCacheData
+            )
         }
         return try JSONDecoder().decode(TodaySchedule.self, from: data)
     }

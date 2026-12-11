@@ -3324,6 +3324,7 @@ nonisolated enum TeachingCourseWorkflowService {
         return path
     }
 
+    @MainActor
     static func withNotebookExportDestination<T>(
         syncPath: String,
         studentName: String,
@@ -3378,7 +3379,7 @@ nonisolated enum TeachingCourseWorkflowService {
         }
 
         let transactionID = UUID().uuidString
-        let exportedPaths = try withNotebookExportDestination(syncPath: syncBase, studentName: student.name) { destination in
+        let exportedPaths = try await withNotebookExportDestination(syncPath: syncBase, studentName: student.name) { destination in
             try TeachingCoursePDFExporter.writeNotebookPDFData(
                 sourceFileURL: notebookURL,
                 destinationURL: destination.pdf,

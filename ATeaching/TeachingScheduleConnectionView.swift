@@ -86,16 +86,19 @@ struct TeachingScheduleSession: Codable {
         }
     }
 
-    func request(_ url: URL, method: String, body: Data? = nil) async throws -> Data {
+    func request(
+        _ url: URL, method: String, body: Data? = nil,
+        cachePolicy: URLRequest.CachePolicy = .useProtocolCachePolicy
+    ) async throws -> Data {
         do {
             try requireCurrentSession()
             let tokens = Self.credentials.current(self)
             do {
-                return try await Self.send(to: url, method: method, access: tokens.access, body: body)
+                return try await Self.send(to: url, method: method, access: tokens.access, body: body, cachePolicy: cachePolicy)
             } catch let error as NSError where error.domain == "ATeaching.Schedule" && error.code == 401 {
                 let refreshed = try await Self.credentials.refresh(self, rejectedAccess: tokens.access)
                 try requireCurrentSession()
-                return try await Self.send(to: url, method: method, access: refreshed.access, body: body)
+                return try await Self.send(to: url, method: method, access: refreshed.access, body: body, cachePolicy: cachePolicy)
             }
         } catch {
             expireIfUnauthorized(error)
@@ -195,7 +198,10 @@ struct TeachingScheduleSession: Codable {
         }
     }
 
-    static func send(to url: URL, method: String, access: String? = nil, body: Data? = nil) async throws -> Data {
+    static func send(
+        to url: URL, method: String, access: String? = nil, body: Data? = nil,
+        cachePolicy: URLRequest.CachePolicy = .useProtocolCachePolicy
+    ) async throws -> Data {
         struct Failure: Decodable {
             struct Entry: Decodable {
                 let field: String?
@@ -205,7 +211,7 @@ struct TeachingScheduleSession: Codable {
             let errors: [Entry]?
         }
 
-        var request = URLRequest(url: url, timeoutInterval: 15)
+        var request = URLRequest(url: url, cachePolicy: cachePolicy, timeoutInterval: 15)
         request.httpMethod = method
         request.httpBody = body
         if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
