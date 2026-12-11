@@ -579,6 +579,10 @@ const preview = ViewPlugin.fromClass(class {
     this.decorations = this.compute(view)
   }
   update(update) {
+    if (classroomHierarchy && !update.state.selection.main.empty &&
+        update.transactions.some(transaction => transaction.isUserEvent("select"))) {
+      update.view.dom.classList.remove("md-ime-composing")
+    }
     if (update.docChanged) {
       this.editingCursors = this.editingCursors.map(position => update.changes.mapPos(position))
     }
