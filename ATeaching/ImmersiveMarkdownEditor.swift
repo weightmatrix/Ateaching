@@ -953,8 +953,8 @@ final class MarkdownLocalImageLoader: NSObject, WKURLSchemeHandler {
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
               let height = properties[kCGImagePropertyPixelHeight] as? Int else { return image }
-        let maximumEdge = 1440
-        guard max(width, height) > maximumEdge || data.count > 300_000 else { return image }
+        let maximumEdge = 896
+        guard max(width, height) > maximumEdge || data.count > 36_000 else { return image }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
@@ -968,7 +968,7 @@ final class MarkdownLocalImageLoader: NSObject, WKURLSchemeHandler {
             return image
         }
         CGImageDestinationAddImage(destination, thumbnail, preservesAlpha ? nil : [
-            kCGImageDestinationLossyCompressionQuality: 0.8
+            kCGImageDestinationLossyCompressionQuality: 0.58
         ] as CFDictionary)
         guard CGImageDestinationFinalize(destination),
               output.length < data.count || max(width, height) > maximumEdge else { return image }

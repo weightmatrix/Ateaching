@@ -148,7 +148,7 @@ enum MarkdownExportRenderer {
         let height = CGFloat(size?["height"]?.doubleValue ?? 1400)
         // Keep the viewport stable and capture bounded document rectangles. A single
         // oversized WebKit PDF can fail even though the entire document laid out correctly.
-        let pageHeight: CGFloat = 6_000
+        let pageHeight: CGFloat = 10_800
         let count = Int(ceil(height / pageHeight))
         var pages: [Data] = []
         for index in 0..<count {
@@ -157,7 +157,7 @@ enum MarkdownExportRenderer {
             configuration.rect = CGRect(x: 0, y: top, width: width, height: min(pageHeight, height - top))
             configuration.allowTransparentBackground = false
             recordStage?("生成矢量 PDF \(index + 1)/\(count)")
-            pages.append(try await webView.pdf(configuration: configuration))
+            pages.append(try await webView.markdownCreatePDF(configuration: configuration, timeout: .seconds(20)))
         }
         if pages.count == 1, let page = pages.first { return page }
         recordStage?("合并矢量 PDF（\(count) 页）")
@@ -446,6 +446,28 @@ private final class MarkdownExportWebViewLoader: NSObject, WKNavigationDelegate 
 }
 
 private extension WKWebView {
+    @MainActor
+    func markdownCreatePDF(configuration: WKPDFConfiguration, timeout: Duration) async throws -> Data {
+        try await withCheckedThrowingContinuation { continuation in
+            var settled = false
+            let deadline = Task { @MainActor in
+                do { try await Task.sleep(for: timeout) } catch { return }
+                guard !settled else { return }
+                settled = true
+                continuation.resume(throwing: NSError(
+                    domain: "MarkdownExportRenderer", code: -2,
+                    userInfo: [NSLocalizedDescriptionKey: "生成下课 PDF 页面超时，已结束本次导出。"]
+                ))
+            }
+            createPDF(configuration: configuration) { result in
+                guard !settled else { return }
+                settled = true
+                deadline.cancel()
+                continuation.resume(with: result)
+            }
+        }
+    }
+
     @MainActor
     func markdownEvaluateJavaScriptSync(_ script: String, timeout: TimeInterval) -> Any {
         var resultValue: Any?

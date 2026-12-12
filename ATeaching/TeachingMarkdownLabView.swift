@@ -2415,6 +2415,18 @@ nonisolated enum TeachingMarkdownLabStorage {
         }
         guard pdf.starts(with: Data("%PDF-".utf8)) else { throw CocoaError(.fileWriteUnknown) }
         diagnostic.note("整份 PDF：\(pdf.count) 字节")
+        diagnostic.stage("访问学生同步目录")
+        try await writeClassroomExport(to: syncPath, studentName: student.name, diagnostic: diagnostic) { target in
+            diagnostic.note("实际导出目录：\(target.folder.path)")
+            diagnostic.stage("写入整份 PDF")
+            try TeachingCoursePDFExporter.writeNotebookPDFData(
+                sourceFileURL: notebookURL, destinationURL: target.pdf, pdfData: pdf
+            )
+            diagnostic.stage("写入 HTML")
+            let html = NodeMarkdownHTMLExporter.renderLinkedPDF(sourceFileURL: target.pdf)
+            try html.write(to: target.html, options: .atomic)
+            diagnostic.note("HTML：\(html.count) 字节")
+        }
         diagnostic.stage("解析按天拆分")
         let sections = await Task.detached(priority: .utility) {
             classroomPDFSections(source, defaultTitle: notebookURL.deletingPathExtension().lastPathComponent)
@@ -2440,22 +2452,21 @@ nonisolated enum TeachingMarkdownLabStorage {
             files.append(TeachingNotebookExportFile(fileName: "\(prefix).PDF", data: sectionPDF))
         }
         let splitFiles = files
-        let write: @Sendable () throws -> Int = {
-            diagnostic.stage("访问学生同步目录")
-            return try TeachingSecurityScopedAccess.withWritableAccess(toPath: syncPath) { folder in
-                let target = TeachingNotebookExportDestination(syncFolder: folder, studentName: student.name)
-                diagnostic.note("实际导出目录：\(target.folder.path)")
-                diagnostic.stage("写入整份 PDF")
-                try TeachingCoursePDFExporter.writeNotebookPDFData(
-                    sourceFileURL: notebookURL, destinationURL: target.pdf, pdfData: pdf
-                )
-                diagnostic.stage("写入 HTML")
-                let html = NodeMarkdownHTMLExporter.renderLinkedPDF(sourceFileURL: target.pdf)
-                try html.write(to: target.html, options: .atomic)
-                diagnostic.note("HTML：\(html.count) 字节")
-                diagnostic.stage("写入按天 PDF")
-                try TeachingCourseWorkflowService.replaceNotebookSplitExport(at: target.split, files: splitFiles)
-                return splitFiles.count
+        diagnostic.stage("写入按天 PDF")
+        try await writeClassroomExport(to: syncPath, studentName: student.name, diagnostic: diagnostic) { target in
+            try TeachingCourseWorkflowService.replaceNotebookSplitExport(at: target.split, files: splitFiles)
+        }
+        return splitFiles.count
+    }
+
+    @MainActor
+    private static func writeClassroomExport(
+        to syncPath: String, studentName: String, diagnostic: TeachingClassEndDiagnostic,
+        _ operation: @escaping @Sendable (TeachingNotebookExportDestination) throws -> Void
+    ) async throws {
+        let write: @Sendable () throws -> Void = {
+            try TeachingSecurityScopedAccess.withWritableAccess(toPath: syncPath) { folder in
+                try operation(TeachingNotebookExportDestination(syncFolder: folder, studentName: studentName))
             }
         }
         do {
@@ -3186,6 +3197,9 @@ extension TeachingMarkdownLabStorage {
 // MARK: - Production Markdown Course View
 
 struct TeachingMarkdownCourseView: View {
+    private static let exportPendingStatus = "该学生上次下课仍在后台导出，请稍后再打开。"
+    private static let exportStartedStatus = "随堂笔记已保存，正在后台导出。"
+
     let student: TeachingStudentItem
     var initialMode: TeachingCoursePageView.CourseMode = .teaching
     var isEmbedded: Bool = false
@@ -3509,6 +3523,12 @@ struct TeachingMarkdownCourseView: View {
                 reloadStudentFiles()
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .teachingClassExportDidFinish)) { event in
+            guard event.object as? UUID == student.id else { return }
+            if updateStatus == Self.exportPendingStatus || updateStatus == Self.exportStartedStatus {
+                updateStatus = nil
+            }
+        }
         #if os(iOS)
         .fullScreenCover(isPresented: $showsClassroom) {
             NavigationStack {
@@ -3714,7 +3734,7 @@ struct TeachingMarkdownCourseView: View {
 
     private func openClassroom() {
         guard !TeachingClassSessionCenter.shared.isExportPending(for: student.id) else {
-            updateStatus = "该学生上次下课仍在后台导出，请稍后再打开。"
+            updateStatus = Self.exportPendingStatus
             return
         }
         #if os(macOS)
@@ -3731,7 +3751,7 @@ struct TeachingMarkdownCourseView: View {
             return
         }
         guard !TeachingClassSessionCenter.shared.isExportPending(for: student.id) else {
-            updateStatus = "该学生上次下课仍在后台导出，请稍后再打开。"
+            updateStatus = Self.exportPendingStatus
             return
         }
         isPreparingClass = true
@@ -4207,7 +4227,7 @@ struct TeachingMarkdownCourseView: View {
             if startsTeachingOnAppear {
                 onClose?()
             } else {
-                updateStatus = "随堂笔记已保存，正在后台导出。"
+                updateStatus = Self.exportStartedStatus
             }
         })
     }

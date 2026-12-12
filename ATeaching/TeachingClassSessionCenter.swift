@@ -1,6 +1,7 @@
 import Foundation
 
 extension Notification.Name {
+    static let teachingClassExportDidFinish = Notification.Name("TeachingClassExportDidFinish")
     static let teachingClassSessionDidChange = Notification.Name("TeachingClassSessionDidChange")
 }
 
@@ -71,6 +72,7 @@ final class TeachingClassSessionCenter {
             await operation()
             pendingExports.remove(studentID)
             if pendingExports.isEmpty { exportQueue = nil }
+            NotificationCenter.default.post(name: .teachingClassExportDidFinish, object: studentID)
         }
     }
 
