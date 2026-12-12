@@ -58,7 +58,10 @@ enum MarkdownExportRenderer {
     }
 
     @MainActor
-    static func renderLessonPDF(source: String, style: MarkdownDocumentStyle, baseURL: URL) async throws -> Data {
+    static func renderLessonPDF(
+        source: String, style: MarkdownDocumentStyle, baseURL: URL, recordStage: ((String) -> Void)? = nil
+    ) async throws -> Data {
+        recordStage?("构建 Web 页面")
         let configuration = WKWebViewConfiguration()
         configuration.setURLSchemeHandler(
             MarkdownLocalImageLoader(directory: baseURL), forURLScheme: "ateaching-md-image"
@@ -70,8 +73,10 @@ enum MarkdownExportRenderer {
             source: source, style: style, preferredScheme: style.courseColorScheme?.colorScheme ?? .light,
             usesLocalImages: true
         )
+        recordStage?("加载 Web 页面（\(html.utf8.count) 字节）")
         webView.loadHTMLString(html, baseURL: Bundle.main.resourceURL)
         try await loader.waitUntilFinished(timeout: 60)
+        recordStage?("等待字体、图片和图表")
         _ = try await webView.evaluateJavaScript("""
             (() => {
                 const images = Array.from(document.images);
@@ -82,13 +87,18 @@ enum MarkdownExportRenderer {
             })();
             """)
         let deadline = Date().addingTimeInterval(20)
+        var assetsReady = false
         while Date() < deadline {
             let ready = try await webView.evaluateJavaScript(
                 "window.markdownExportAssetsReady === true && window.markdownRenderer.pendingDiagramCount() === 0"
             ) as? Bool
-            if ready == true { break }
+            if ready == true {
+                assetsReady = true
+                break
+            }
             try await Task.sleep(for: .milliseconds(20))
         }
+        recordStage?(assetsReady ? "测量页面和识别渐变" : "资源等待超时，测量页面和识别渐变")
         let contentSize = try await webView.evaluateJavaScript(pdfContentSizeScript)
         let pdf = pdfConfiguration(for: webView, contentSize: contentSize)
         let hasGradientHighlight = try await webView.evaluateJavaScript("""
@@ -96,15 +106,21 @@ enum MarkdownExportRenderer {
                 .some(element => getComputedStyle(element).backgroundImage.includes('gradient('))
             """) as? Bool
         if hasGradientHighlight == true {
-            return try await renderCompositedPDF(from: webView, bounds: webView.bounds)
+            return try await renderCompositedPDF(from: webView, bounds: webView.bounds, recordStage: recordStage)
         }
+        recordStage?("生成矢量 PDF（\(Int(webView.bounds.width)) × \(Int(webView.bounds.height)) pt）")
         return try await webView.pdf(configuration: pdf)
     }
 
     /// WebKit's vector PDF can paint the transparent stops of CSS gradients black.
     /// Capture the existing Web layout in strips to preserve its composited colors.
     @MainActor
-    private static func renderCompositedPDF(from webView: WKWebView, bounds: CGRect) async throws -> Data {
+    private static func renderCompositedPDF(
+        from webView: WKWebView, bounds: CGRect, recordStage: ((String) -> Void)?
+    ) async throws -> Data {
+        let stripHeight: CGFloat = 1024
+        let count = Int(ceil(bounds.height / stripHeight))
+        recordStage?("准备渐变截图 PDF（\(Int(bounds.width)) × \(Int(bounds.height)) pt，2 倍宽度，共 \(count) 段）")
         let output = NSMutableData()
         var mediaBox = bounds
         guard let consumer = CGDataConsumer(data: output as CFMutableData),
@@ -112,13 +128,15 @@ enum MarkdownExportRenderer {
             throw CocoaError(.fileWriteUnknown)
         }
         context.beginPDFPage(nil)
-        for top in stride(from: CGFloat(0), to: bounds.height, by: 1024) {
+        for (index, top) in stride(from: CGFloat(0), to: bounds.height, by: stripHeight).enumerated() {
             try Task.checkCancellation()
-            let height = min(1024, bounds.height - top)
+            let height = min(stripHeight, bounds.height - top)
             let configuration = WKSnapshotConfiguration()
             configuration.rect = CGRect(x: 0, y: top, width: bounds.width, height: height)
             configuration.snapshotWidth = NSNumber(value: Double(bounds.width * 2))
+            recordStage?("抓取截图 \(index + 1)/\(count)")
             let snapshot = try await webView.takeSnapshot(configuration: configuration)
+            recordStage?("压入 PDF 截图 \(index + 1)/\(count)")
             #if os(macOS)
             let image = snapshot.cgImage(forProposedRect: nil, context: nil, hints: nil)
             #else
@@ -127,6 +145,7 @@ enum MarkdownExportRenderer {
             guard let image else { throw CocoaError(.fileWriteUnknown) }
             context.draw(image, in: CGRect(x: 0, y: bounds.height - top - height, width: bounds.width, height: height))
         }
+        recordStage?("封装截图 PDF")
         context.endPDFPage()
         context.closePDF()
         return output as Data
