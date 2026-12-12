@@ -308,7 +308,10 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
 
         private func sync() {
             guard ready, parent.lessonPlanSourceReady else { return }
-            if parent.source != lastPublished {
+            let opensSource = parent.source != lastPublished
+            let updatesStyle = parent.style != lastStyle || parent.dark != lastDark
+            let styleArguments = opensSource || updatesStyle ? documentStyleArguments() : [:]
+            if opensSource {
                 epoch += 1
                 editableSource = NSMutableString(string: parent.source.text)
                 lastPublished = parent.source
@@ -321,14 +324,18 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 #endif
                 recordOpen("提交教案给 WebKit",
                            detail: "教案模式，轮次 \(epoch)，受保护 H3 \(parent.protectedH3Lines.count)，编号 \(parent.style.showsLevelPrefixes ? "开启" : "关闭")")
-                send("window.immersive.open(text, epoch, line, diagramURL, nativeMenu, requiresH3ForImages, lessonMode, protectedRows, inset)", [
+                let sourceArguments: [String: Any] = [
                     "nativeMenu": nativeMenu,
                     "lessonMode": parent.isLessonLab,
                     "protectedRows": Array(parent.protectedH3Lines),
                     "requiresH3ForImages": parent.imageInsertionPolicy != nil,
                     "text": parent.source.text, "epoch": epoch, "line": viewport.line, "inset": viewport.inset,
                     "diagramURL": markdownWebAssetURL(fileName: "mermaid.min.js")?.absoluteString ?? ""
-                ], opening: true)
+                ]
+                send("""
+                     window.immersive.open(text, epoch, line, diagramURL, nativeMenu, requiresH3ForImages, lessonMode, protectedRows, inset);
+                     window.immersive.style(properties, dark, lineNumbers, prefixes);
+                     """, sourceArguments.merging(styleArguments) { source, _ in source }, opening: true)
                 lastProtectedH3Lines = parent.protectedH3Lines
                 didOpen = true
             }
@@ -344,22 +351,10 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 send("window.immersive.quickInput(JSON.parse(rules))", ["rules": rules])
                 lastQuickInputSettings = parent.quickInputSettings
             }
-            if parent.style != lastStyle || parent.dark != lastDark {
-                var properties = parent.style.webLayoutProperties
-                setStyle(parent.style.plainBody, for: "plain-body", properties: &properties)
-                setStyle(parent.style.body, for: "body", properties: &properties)
-                for (index, role) in MarkdownStyleRole.bodyLevels.enumerated().dropFirst() {
-                    setStyle(parent.style.style(for: role), for: "body\(index + 1)", properties: &properties)
-                }
-                setStyle(parent.style.comment, for: "comment", properties: &properties)
-                for level in 1...6 {
-                    setStyle(parent.style.headingStyle(level: level), for: "h\(level)", properties: &properties)
-                }
-                send("window.immersive.style(properties, dark, lineNumbers, prefixes)", [
-                    "properties": properties, "dark": parent.dark,
-                    "lineNumbers": parent.style.immersiveShowsLineNumbers,
-                    "prefixes": parent.style.displayedLevelPrefixes
-                ])
+            if updatesStyle && !opensSource {
+                send("window.immersive.style(properties, dark, lineNumbers, prefixes)", styleArguments)
+            }
+            if opensSource || updatesStyle {
                 lastStyle = parent.style
                 lastDark = parent.dark
             }
@@ -392,6 +387,24 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                     send("window.immersive.highlight(start, end)", ["start": start, "end": end])
                 }
             }
+        }
+
+        private func documentStyleArguments() -> [String: Any] {
+            var properties = parent.style.webLayoutProperties
+            setStyle(parent.style.plainBody, for: "plain-body", properties: &properties)
+            setStyle(parent.style.body, for: "body", properties: &properties)
+            for (index, role) in MarkdownStyleRole.bodyLevels.enumerated().dropFirst() {
+                setStyle(parent.style.style(for: role), for: "body\(index + 1)", properties: &properties)
+            }
+            setStyle(parent.style.comment, for: "comment", properties: &properties)
+            for level in 1...6 {
+                setStyle(parent.style.headingStyle(level: level), for: "h\(level)", properties: &properties)
+            }
+            return [
+                "properties": properties, "dark": parent.dark,
+                "lineNumbers": parent.style.immersiveShowsLineNumbers,
+                "prefixes": parent.style.displayedLevelPrefixes
+            ]
         }
 
         private func setStyle(_ role: MarkdownRoleStyle, for name: String, properties: inout [String: String]) {

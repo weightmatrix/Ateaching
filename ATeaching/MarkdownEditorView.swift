@@ -2584,14 +2584,14 @@ struct MarkdownEditorView: View {
         .onChange(of: settingsCenter.documentStyle) { _, _ in
             guard !isLessonLab else { return }
             #if os(iOS)
-            documentStyleRefreshToken &+= 1
+            if renderMode != .immersive { documentStyleRefreshToken &+= 1 }
             #endif
             scheduleScreenCastPublish(source: markdownText)
         }
         .onChange(of: settingsCenter.lessonDocumentStyle) { _, _ in
             guard isLessonLab else { return }
             #if os(iOS)
-            documentStyleRefreshToken &+= 1
+            if renderMode != .immersive { documentStyleRefreshToken &+= 1 }
             #endif
             scheduleScreenCastPublish(source: markdownText)
         }
@@ -2599,11 +2599,9 @@ struct MarkdownEditorView: View {
             scheduleScreenCastPublish(source: markdownText)
         }
         .sheet(isPresented: $showStyleSheet) {
-            let presetIndex = isLessonLab ? settingsCenter.lessonPresets.selected : nil
-            MarkdownStyleSettingsView(
-                documentStyle: documentStyleBinding(presetIndex: presetIndex),
+            MarkdownStyleSettingsSheet(
+                isLessonLab: isLessonLab,
                 fontOptions: fontCatalog.fontOptions,
-                courseAppearance: presetIndex.map { lessonAppearanceBinding(presetIndex: $0) },
                 modeName: isLessonPlanMother ? "教案模式" : isLessonLab ? "上课模式" : "沉浸编辑"
             ) {
                 showStyleSheet = false
@@ -2611,7 +2609,6 @@ struct MarkdownEditorView: View {
                     showQuickInputSheet = true
                 }
             }
-            .id(presetIndex)
             .markdownAdaptiveSheetSize(width: 760, height: 700)
         }
         .sheet(isPresented: $showQuickInputSheet) {
@@ -3069,25 +3066,6 @@ struct MarkdownEditorView: View {
 
     private var quickInputSettings: MarkdownQuickInputSettings {
         isLessonLab ? (settingsCenter.lessonPresets.active.quickInput ?? .init()) : settingsCenter.quickInputSettings
-    }
-
-    private func documentStyleBinding(presetIndex: Int?) -> Binding<MarkdownDocumentStyle> {
-        Binding(
-            get: {
-                guard let presetIndex else { return settingsCenter.documentStyle }
-                return settingsCenter.lessonPresets[presetIndex].style.style
-            },
-            set: { value in
-                settingsCenter.updateDocumentStyle(value, presetIndex: presetIndex)
-            }
-        )
-    }
-
-    private func lessonAppearanceBinding(presetIndex: Int) -> Binding<MarkdownCourseAppearance> {
-        Binding(
-            get: { settingsCenter.lessonPresets[presetIndex].appearance },
-            set: { settingsCenter.updateLessonAppearance($0, presetIndex: presetIndex) }
-        )
     }
 
     private func quickInputSettingsBinding(presetIndex: Int?) -> Binding<MarkdownQuickInputSettings> {
@@ -3938,6 +3916,47 @@ private struct MarkdownScaledPDFExportSheet: View {
         .padding(24)
         .frame(width: 360)
     }
+}
+
+private struct MarkdownStyleSettingsSheet: View {
+    let isLessonLab: Bool
+    let fontOptions: [MarkdownFontOption]
+    let modeName: String
+    let onOpenQuickInput: () -> Void
+
+    @ObservedObject private var settings = MarkdownEditorSettingsCenter.shared
+
+    var body: some View {
+        let presetIndex = isLessonLab ? settings.lessonPresets.selected : nil
+        MarkdownStyleSettingsView(
+            documentStyle: documentStyleBinding(presetIndex: presetIndex),
+            fontOptions: fontOptions,
+            courseAppearance: presetIndex.map { lessonAppearanceBinding(presetIndex: $0) },
+            modeName: modeName,
+            onOpenQuickInput: onOpenQuickInput
+        )
+        .id(presetIndex)
+    }
+
+    private func documentStyleBinding(presetIndex: Int?) -> Binding<MarkdownDocumentStyle> {
+        Binding(
+            get: {
+                guard let presetIndex else { return settings.documentStyle }
+                return settings.lessonPresets[presetIndex].style.style
+            },
+            set: { value in
+                settings.updateDocumentStyle(value, presetIndex: presetIndex)
+            }
+        )
+    }
+
+    private func lessonAppearanceBinding(presetIndex: Int) -> Binding<MarkdownCourseAppearance> {
+        Binding(
+            get: { settings.lessonPresets[presetIndex].appearance },
+            set: { settings.updateLessonAppearance($0, presetIndex: presetIndex) }
+        )
+    }
+
 }
 
 struct MarkdownStyleSettingsView: View {
