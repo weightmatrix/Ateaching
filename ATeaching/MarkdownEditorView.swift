@@ -3497,7 +3497,7 @@ struct MarkdownEditorView: View {
         textKit2CommitBridge.commitPendingText()
         pendingAutoSaveWorkItem?.cancel()
         pendingAutoSaveWorkItem = nil
-        if isLessonLab {
+        if isLessonLab && !isLessonPlanMother {
             let cleaned = TeachingMarkdownLabStorage.removingBlankLines(from: markdownSource.text)
             if cleaned != markdownSource.text {
                 markdownSource.text = cleaned

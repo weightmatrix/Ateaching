@@ -714,23 +714,21 @@ struct TeachingMarkdownLabView: View {
         }, onError: { error in
             isFinishing = false
             errorMessage = error.localizedDescription
-        }, afterSave: { text in
-            if let plans = try? TeachingMarkdownLabStorage.lessonPlans() {
-                if let dirtyResult = try? TeachingMarkdownLabStorage.updateDirtyLinkedPackages(
-                    in: notebook, plans: plans, baseline: sessionPackageBaseline,
-                    syncChecklist: { plan in
-                        if let student {
-                            try TeachingMarkdownLabStorage.syncStudentCompletionChecklist(for: student, planURL: plan)
-                        }
+        }, afterSave: { _ in
+            let plans = try TeachingMarkdownLabStorage.lessonPlans()
+            let dirtyResult = try TeachingMarkdownLabStorage.updateDirtyLinkedPackages(
+                in: notebook, plans: plans, baseline: sessionPackageBaseline,
+                syncChecklist: { plan in
+                    if let student {
+                        try TeachingMarkdownLabStorage.syncStudentCompletionChecklist(for: student, planURL: plan)
                     }
-                ) {
-                    sessionPackageBaseline = dirtyResult.baseline
                 }
-                _ = try? TeachingMarkdownLabStorage.collectUnupdatedNewPackages(
-                    in: notebook, plans: plans, defaultPlan: lessonPlan, baseline: sessionPackageBaseline
-                )
-            }
-            let latestText = (try? String(contentsOf: notebook, encoding: .utf8)) ?? text
+            )
+            sessionPackageBaseline = dirtyResult.baseline
+            _ = try TeachingMarkdownLabStorage.collectUnupdatedNewPackages(
+                in: notebook, plans: plans, defaultPlan: lessonPlan, baseline: dirtyResult.baseline
+            )
+            let latestText = try TeachingMarkdownLabStorage.readDocument(notebook).source
             let style = MarkdownEditorSettingsCenter.shared.lessonPDFExportStyle
             Task {
                 do {
@@ -2102,15 +2100,20 @@ nonisolated enum TeachingMarkdownLabStorage {
 
     static func commitLessonPlanEditSession(_ session: LessonPlanEditSession) throws {
         let fm = FileManager.default
-        guard session.hasStagedEdits else {
+        let draftData = try Data(contentsOf: session.stagedPlanURL)
+        guard let draftText = String(data: draftData, encoding: .utf8) else {
+            throw CocoaError(.fileReadInapplicableStringEncoding)
+        }
+        let stagedText = removingBlankLines(from: draftText)
+        guard session.hasStagedEdits || stagedText != draftText else {
             try? fm.removeItem(at: session.sessionDirectoryURL)
             return
         }
-        // 1. 生成新的完成清单到暂存文件
-        let stagedPlanData = try Data(contentsOf: session.stagedPlanURL)
-        guard let stagedText = String(data: stagedPlanData, encoding: .utf8) else {
-            throw CocoaError(.fileReadInapplicableStringEncoding)
+        let stagedPlanData = Data(stagedText.utf8)
+        if stagedPlanData != draftData {
+            try stagedPlanData.write(to: session.stagedPlanURL, options: .atomic)
         }
+        // 1. 生成新的完成清单到暂存文件
         let stagedDoc = try TeachingMarkdownLabDocument(source: stagedText)
         let targetChecklistURL: URL
         let checklistRows: [ChecklistTemplateRow]
@@ -2198,16 +2201,16 @@ nonisolated enum TeachingMarkdownLabStorage {
 
     /// 清理正文/标题/列表之间的纯空行（保留代码块和块级公式内部空行）。
     static func removingBlankLines(from text: String) -> String {
-        let lines = text.components(separatedBy: "\n")
-        var result: [String] = []
-        result.reserveCapacity(lines.count)
+        var result = ""
+        result.reserveCapacity(text.utf8.count)
         var inFence = false
         var fenceChar: Character = "`"
         var fenceLength = 0
         var inMathBlock = false
         var mathEndMarker = "$$"
 
-        for line in lines {
+        text.enumerateSubstrings(in: text.startIndex..<text.endIndex, options: .byLines) { line, _, lineRange, _ in
+            guard let line else { return }
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if !inMathBlock {
                 if !inFence, let first = trimmed.first, (first == "`" || first == "~") {
@@ -2216,15 +2219,15 @@ nonisolated enum TeachingMarkdownLabStorage {
                         inFence = true
                         fenceChar = first
                         fenceLength = count
-                        result.append(line)
-                        continue
+                        result.append(contentsOf: text[lineRange])
+                        return
                     }
                 } else if inFence, let first = trimmed.first, first == fenceChar {
                     let count = trimmed.prefix { $0 == first }.count
                     if count >= fenceLength && trimmed.dropFirst(count).trimmingCharacters(in: .whitespaces).isEmpty {
                         inFence = false
-                        result.append(line)
-                        continue
+                        result.append(contentsOf: text[lineRange])
+                        return
                     }
                 }
             }
@@ -2233,25 +2236,25 @@ nonisolated enum TeachingMarkdownLabStorage {
                     if trimmed == "$$" {
                         inMathBlock = true
                         mathEndMarker = "$$"
-                        result.append(line)
-                        continue
+                        result.append(contentsOf: text[lineRange])
+                        return
                     } else if trimmed == "\\[" {
                         inMathBlock = true
                         mathEndMarker = "\\]"
-                        result.append(line)
-                        continue
+                        result.append(contentsOf: text[lineRange])
+                        return
                     }
                 } else if trimmed == mathEndMarker {
                     inMathBlock = false
-                    result.append(line)
-                    continue
+                    result.append(contentsOf: text[lineRange])
+                    return
                 }
             }
             if inFence || inMathBlock || !trimmed.isEmpty {
-                result.append(line)
+                result.append(contentsOf: text[lineRange])
             }
         }
-        return result.joined(separator: "\n")
+        return result
     }
 
     /// 下课时将随堂笔记中未入库的新包自动收集到「系统/教案/上课收集/上课收集.教案.MD」。
@@ -4096,7 +4099,7 @@ struct TeachingMarkdownCourseView: View {
         guard !isFinishing else { return }
         isFinishing = true
         let diagnostic = TeachingClassEndDiagnostic(notebook: notebook)
-        diagnostic.stage("提交编辑并保存随堂笔记")
+        diagnostic.stage("提交编辑、去空行并保存随堂笔记")
         notebookEdit = MarkdownEditorView.SourceEdit(apply: {
             TeachingMarkdownLabStorage.removingBlankLines(from: $0)
         }, onError: { error in
@@ -4104,77 +4107,80 @@ struct TeachingMarkdownCourseView: View {
             notebookEdit = nil
             diagnostic.finish(error: error)
             errorMessage = error.localizedDescription
-        }, afterSave: { text in
+        }, afterSave: { _ in
             let student = self.student
             let plans = availablePlans
             let activePlan = currentPlanURL
             let baseline = sessionPackageBaseline
             let style = MarkdownEditorSettingsCenter.shared.lessonPDFExportStyle
             let sessions = TeachingClassSessionCenter.shared
-            sessions.enqueueExport(for: student.id) {
-                let jobs = TeachingCourseJobCenter.shared
-                let job = await jobs.createJob(title: "\(student.name) · 下课自动导出", totalUnits: 1)
-                await jobs.markRunning(job, message: "正在回写教案并导出随堂笔记")
+            Task { @MainActor in
+                let latestText: String
                 do {
-                    let latestText = await Task.detached(priority: .utility) {
+                    let allPlans = try TeachingMarkdownLabStorage.realLessonPlans()
+                    latestText = try await Task.detached(priority: .utility) {
                         diagnostic.stage("回写教案")
-                        var updatedBaseline = baseline
-                        do {
-                            let folder = try TeachingMarkdownLabStorage.realStudentFolder(for: student)
-                            let result = try TeachingMarkdownLabStorage.updateDirtyLinkedPackages(
-                                in: notebook, plans: plans, baseline: baseline
-                            ) { plan in
-                                try TeachingMarkdownLabStorage.syncStudentCompletionChecklist(
-                                    in: folder, studentName: student.name, planURL: plan
-                                )
-                            }
-                            updatedBaseline = result.baseline
-                        } catch {
-                            diagnostic.note("回写教案失败：\(error.localizedDescription)")
-                        }
-                        diagnostic.stage("收集未入库题包")
-                        do {
-                            _ = try TeachingMarkdownLabStorage.collectUnupdatedNewPackages(
-                                in: notebook, plans: plans, defaultPlan: activePlan, baseline: updatedBaseline
+                        let folder = try TeachingMarkdownLabStorage.realStudentFolder(for: student)
+                        let result = try TeachingMarkdownLabStorage.updateDirtyLinkedPackages(
+                            in: notebook, plans: allPlans, baseline: baseline
+                        ) { plan in
+                            try TeachingMarkdownLabStorage.syncStudentCompletionChecklist(
+                                in: folder, studentName: student.name, planURL: plan
                             )
-                        } catch {
-                            diagnostic.note("收集未入库题包失败：\(error.localizedDescription)")
                         }
+                        diagnostic.note("已回写 \(result.count) 个题包")
+                        diagnostic.stage("收集未入库题包")
+                        _ = try TeachingMarkdownLabStorage.collectUnupdatedNewPackages(
+                            in: notebook, plans: allPlans, defaultPlan: activePlan ?? plans.first, baseline: result.baseline
+                        )
                         diagnostic.stage("读取已保存随堂笔记")
-                        return (try? String(contentsOf: notebook, encoding: .utf8)) ?? text
+                        return try TeachingMarkdownLabStorage.readDocument(notebook).source
                     }.value
-                    let splitCount = try await TeachingMarkdownLabStorage.exportClassroomOutputs(
-                        source: latestText, notebookURL: notebook, style: style, student: student, diagnostic: diagnostic
-                    )
-                    await Task.detached(priority: .utility) {
-                        diagnostic.stage("更新完成清单")
-                        if let activePlan {
-                            do {
-                                let folder = try TeachingMarkdownLabStorage.realStudentFolder(for: student)
-                                try TeachingMarkdownLabStorage.syncStudentCompletionChecklist(
-                                    in: folder, studentName: student.name, planURL: activePlan
-                                )
-                            } catch {
-                                diagnostic.note("更新完成清单失败：\(error.localizedDescription)")
-                            }
-                        }
-                        diagnostic.finish()
-                    }.value
-                    await jobs.markSucceeded(job, message: "已导出整份 PDF、HTML 和 \(splitCount) 份按天 PDF")
                 } catch {
                     diagnostic.finish(error: error)
-                    await jobs.markFailed(job, message: error.localizedDescription, failedStudentNames: [student.name])
+                    errorMessage = error.localizedDescription
+                    isFinishing = false
+                    notebookEdit = nil
+                    return
                 }
-            }
-            sessions.end()
-            lastInsertBackup = nil
-            notebookURL = nil
-            isFinishing = false
-            notebookEdit = nil
-            if startsTeachingOnAppear {
-                onClose?()
-            } else {
-                updateStatus = Self.exportStartedStatus
+                sessions.enqueueExport(for: student.id) {
+                    let jobs = TeachingCourseJobCenter.shared
+                    let job = await jobs.createJob(title: "\(student.name) · 下课自动导出", totalUnits: 1)
+                    await jobs.markRunning(job, message: "正在导出随堂笔记")
+                    do {
+                        let splitCount = try await TeachingMarkdownLabStorage.exportClassroomOutputs(
+                            source: latestText, notebookURL: notebook, style: style, student: student, diagnostic: diagnostic
+                        )
+                        await Task.detached(priority: .utility) {
+                            diagnostic.stage("更新完成清单")
+                            if let activePlan {
+                                do {
+                                    let folder = try TeachingMarkdownLabStorage.realStudentFolder(for: student)
+                                    try TeachingMarkdownLabStorage.syncStudentCompletionChecklist(
+                                        in: folder, studentName: student.name, planURL: activePlan
+                                    )
+                                } catch {
+                                    diagnostic.note("更新完成清单失败：\(error.localizedDescription)")
+                                }
+                            }
+                            diagnostic.finish()
+                        }.value
+                        await jobs.markSucceeded(job, message: "已导出整份 PDF、HTML 和 \(splitCount) 份按天 PDF")
+                    } catch {
+                        diagnostic.finish(error: error)
+                        await jobs.markFailed(job, message: error.localizedDescription, failedStudentNames: [student.name])
+                    }
+                }
+                sessions.end()
+                lastInsertBackup = nil
+                notebookURL = nil
+                isFinishing = false
+                notebookEdit = nil
+                if startsTeachingOnAppear {
+                    onClose?()
+                } else {
+                    updateStatus = Self.exportStartedStatus
+                }
             }
         })
     }
