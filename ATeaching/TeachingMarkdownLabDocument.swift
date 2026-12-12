@@ -111,6 +111,18 @@ nonisolated struct TeachingMarkdownLabDocument {
         return matches?.identities[packageIndex]?.id
     }
 
+    func linkedSource(atEditorLine line: Int, in text: String) throws -> Source? {
+        let draft = try Self(source: text)
+        let lines = text.components(separatedBy: "\n")
+        guard lines.indices.contains(line - 1) else { return nil }
+        let offset = lines.prefix(line - 1).reduce(0) { $0 + $1.utf16.count + 1 }
+        guard let index = draft.packages.firstIndex(where: {
+            NSLocationInRange(offset, $0.range) ||
+                (offset == text.utf16.count && offset == NSMaxRange($0.range))
+        }) else { return nil }
+        return try matchIdentities(in: draft, text: text).identities[index]?.source
+    }
+
     /// Reattach identities only when the heading or package can be matched unambiguously.
     func storingEditorText(_ text: String) throws -> Self {
         if text == editorText { return self }

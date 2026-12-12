@@ -19,7 +19,7 @@ import {createLessonInk} from "./lesson-ink.js"
 const {fragment, mathAt, renderMathText, levelPrefixLabel, levelPrefixUsesOrdinal, nextNumberedPrefix} = window.markdownContent
 
 let removeScrollThumb
-import {classroomBackspace, classroomEnter, classroomLeft, classroomListPrefix, classroomMarker, classroomPlainMarker, continueOrdinal, hierarchyTab, normalizeClassroomParagraphs, protectClassroomHierarchy, useComment, usePlainBody} from "./hierarchy.js"
+import {classroomBackspace, classroomContinuationPrefix, classroomEnter, classroomLeft, classroomListPrefix, classroomMarker, classroomPlainMarker, continueOrdinal, hierarchyTab, normalizeClassroomParagraphs, protectClassroomHierarchy, useComment, usePlainBody} from "./hierarchy.js"
 import {configureQuickInput, quickInput, finishQuickInputComposition} from "./quick-input.js"
 
 const formula = {
@@ -1602,7 +1602,12 @@ window.immersive = {
     const {doc, selection} = editor.state
     const text = selection.ranges.map(range => doc.sliceString(range.from, range.to)).join("\n")
     const line = doc.lineAt(selection.main.head).number
-    send({kind: "menu", x, y, text, copyText: classroomSingleLineCopy(editor.state) ?? text, line, ...target})
+    const clickedRow = document.elementFromPoint(x, y)?.closest(".cm-line")
+    const clickedView = clickedRow && EditorView.findFromDOM(clickedRow)
+    const clickedOffset = clickedView && clickedView.posAtCoords({x, y}, false)
+    const motherLine = typeof clickedOffset === "number"
+      ? doc.lineAt((clickedView.state.facet(mosaicSource)?.from() ?? 0) + clickedOffset).number : null
+    send({kind: "menu", x, y, text, copyText: classroomSingleLineCopy(editor.state) ?? text, line, motherLine, ...target})
   },
   replaceLinesFromHost(startLine, endLine, text, sourceEpoch) {
     if (!editor || epoch !== sourceEpoch) return
@@ -1641,7 +1646,15 @@ window.immersive = {
     if (!structuredLecture.focus()) editor.focus()
     if (image) {
       const {from, to} = selection.main
-      const insert = to === state.doc.lineAt(to).to ? text + "\n" : text
+      const line = state.doc.lineAt(to)
+      let hierarchyLine = line
+      if (classroomHierarchy) {
+        while (!hierarchyLine.text.trim() && hierarchyLine.number > 1) {
+          hierarchyLine = state.doc.line(hierarchyLine.number - 1)
+        }
+      }
+      const prefix = classroomHierarchy ? classroomContinuationPrefix(state, hierarchyLine, isProtectedH3) : ""
+      const insert = to === line.to ? text + "\n" + prefix : text
       editor.dispatch({changes: {from, to, insert}, selection: {anchor: from + insert.length}, userEvent: "input.image"})
       return
     }

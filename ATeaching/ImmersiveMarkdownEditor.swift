@@ -731,8 +731,8 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 send("window.immersive.replaceLinesFromHost(startLine, endLine, text, epoch)",
                      ["startLine": pkg.startLine, "endLine": pkg.endLine, "text": "", "epoch": epoch])
             case "motherDelete":
-                guard let pkg = headingPackageRange(at: lineNumber) else { return }
-                parent.onRequestMotherDeleteLine?(pkg.startLine)
+                guard let target, isCurrent(target) else { return }
+                parent.onRequestMotherDeleteLine?(lineNumber)
             case "image":
                 guard let target, allowsImageInsertion(at: target) else { return }
                 let panel = NSOpenPanel()
@@ -775,7 +775,8 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
             func addItem(_ title: String, action: String, enabled: Bool) {
                 let menuAction = ImmersiveMenuAction { [weak self] in
                     self?.performMenuAction(action, selectedText: action == "copy" ? copyText : selectedText,
-                                            lineNumber: lineNumber, menuEpoch: menuEpoch, target: target)
+                                            lineNumber: action == "motherDelete" ? (data["motherLine"] as? Int ?? 0) : lineNumber,
+                                            menuEpoch: menuEpoch, target: target)
                 }
                 let item = NSMenuItem(title: title, action: #selector(ImmersiveMenuAction.invoke), keyEquivalent: "")
                 item.target = menuAction
@@ -797,6 +798,12 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 addItem("包剪切", action: "packageCut", enabled: pkg != nil)
                 addItem("包粘贴", action: "packagePaste", enabled: !(Self.lessonPackageClipboard ?? "").isEmpty)
                 addItem("包删除", action: "packageDelete", enabled: pkg != nil)
+                if !parent.isLessonPlanMother, let motherLine = data["motherLine"] as? Int,
+                   (try? parent.imageInsertionPolicy?.document?.linkedSource(
+                       atEditorLine: motherLine, in: editableSource as String
+                   )) != nil {
+                    addItem("母本删除", action: "motherDelete", enabled: true)
+                }
                 menu.addItem(.separator())
                 addItem("插入图片", action: "image", enabled: canInsertImage)
                 addItem("打开画板", action: "drawingBoard", enabled: canInsertImage)

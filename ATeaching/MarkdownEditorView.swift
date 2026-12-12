@@ -1963,6 +1963,15 @@ struct MarkdownEditorView: View {
     @State private var showsImageInsertionNotice = false
     @State private var imageInsertionNoticeTask: Task<Void, Never>?
     @State private var protectedH3ToastTask: Task<Void, Never>?
+    private struct ClassroomMotherDeletion {
+        let url: URL
+        let id: UUID
+        let title: String
+        let baseline: String
+    }
+
+    @State private var classroomMotherDeletion: ClassroomMotherDeletion?
+    @State private var confirmsClassroomMotherDeletion = false
     @State private var pendingMotherH3Delete: PendingMotherH3Delete?
     @State private var pendingMotherH3DeleteTask: Task<Void, Never>?
     @State private var lessonPlanEditSession: TeachingMarkdownLabStorage.LessonPlanEditSession?
@@ -2216,7 +2225,7 @@ struct MarkdownEditorView: View {
             lessonPlanSourceReady: !isLessonPlanMother || lessonDocument != nil,
             protectedH3Lines: isLessonLab ? (lessonDocument?.protectedH3EditorLines(in: markdownSource.text) ?? []) : [],
             onProtectedH3EditBlocked: showProtectedH3EditBlockedToast,
-            onRequestMotherDeleteLine: deleteProtectedH3PackageAtEditorLine,
+            onRequestMotherDeleteLine: requestClassroomMotherDeletion,
             onScroll: { viewportBridge.publish(source: .web, sourceLine: $0, epoch: epoch) }
         )
         .overlay(alignment: .top) {
@@ -2291,6 +2300,20 @@ struct MarkdownEditorView: View {
     }
 
     var body: some View {
+        editorContent
+            .alert("删除母本中的 H3 包？", isPresented: $confirmsClassroomMotherDeletion,
+                   presenting: classroomMotherDeletion) { target in
+                Button("取消", role: .cancel) { classroomMotherDeletion = nil }
+                Button("删除母本", role: .destructive) {
+                    classroomMotherDeletion = nil
+                    deleteClassroomMother(target)
+                }
+            } message: { target in
+                Text("将从「\(target.url.deletingPathExtension().lastPathComponent)」删除「\(target.title)」整包。")
+            }
+    }
+
+    private var editorContent: some View {
         Group {
             ZStack(alignment: .topTrailing) {
                 switch renderMode {
@@ -2958,24 +2981,46 @@ struct MarkdownEditorView: View {
         return mode
     }
 
-    private func deleteProtectedH3PackageAtEditorLine(_ lineNumber: Int) {
-        guard isLessonLab, let lessonDocument else { return }
-        let lines = markdownSource.text.components(separatedBy: "\n")
-        let targetIndex = lineNumber - 1
-        guard lines.indices.contains(targetIndex) else { return }
-        var editedLines = lines
-        editedLines.remove(at: targetIndex)
-        let editedText = editedLines.joined(separator: "\n")
+    private func requestClassroomMotherDeletion(at line: Int) {
+        guard isLessonLab, !isLessonPlanMother, let lessonDocument else { return }
+        textKit2CommitBridge.commitPendingText()
         do {
-            if let cleaned = try lessonDocument.removingPackagesMissingHeading(
-                from: markdownSource.text,
-                editedText: editedText
-            ) {
-                self.lessonDocument = cleaned
-                cloudFileError = ""
-                markdownSource.text = cleaned.editorText
-                saveFile()
+            guard let link = try lessonDocument.linkedSource(atEditorLine: line, in: markdownText) else {
+                cloudFileError = "这个 H3 包未关联母本。"
+                return
             }
+            let plans = try lessonUpdateContext?.plans ?? TeachingMarkdownLabStorage.lessonPlans()
+            let exact = plans.filter { TeachingMarkdownLabStorage.sourcePath(for: $0) == link.path }
+            let candidates = exact.isEmpty ? plans.filter { "教案/\($0.lastPathComponent)" == link.path } : exact
+            let matches = try candidates.compactMap { url -> ClassroomMotherDeletion? in
+                let master = try TeachingMarkdownLabStorage.readDocument(url)
+                guard let package = master.packages.first(where: { $0.id == link.id && $0.source == nil }) else { return nil }
+                return ClassroomMotherDeletion(url: url, id: link.id, title: package.title, baseline: master.source)
+            }
+            guard matches.count == 1, let target = matches.first else {
+                throw TeachingMarkdownLabDocument.DocumentError.missingPackage(link.id)
+            }
+            classroomMotherDeletion = target
+            confirmsClassroomMotherDeletion = true
+        } catch {
+            cloudFileError = error.localizedDescription
+        }
+    }
+
+    private func deleteClassroomMother(_ target: ClassroomMotherDeletion) {
+        do {
+            let document = try TeachingMarkdownLabDocument(source: target.baseline)
+            let updated = try document.removingPackage(id: target.id).source
+            try TeachingMarkdownLabStorage.writeAssignedIDs(
+                Data(updated.utf8), replacing: Data(target.baseline.utf8), in: target.url
+            )
+            NotificationCenter.default.post(
+                name: .teachingCloudFileChanged, object: nil,
+                userInfo: ["filePath": target.url.standardizedFileURL.path]
+            )
+            try TeachingMarkdownLabStorage.syncLessonPlanChecklistTemplate(
+                document: TeachingMarkdownLabDocument(source: updated), planURL: target.url
+            )
         } catch {
             cloudFileError = error.localizedDescription
         }
@@ -3184,19 +3229,34 @@ struct MarkdownEditorView: View {
         .accessibilityLabel("TOC面板")
         .help("TOC面板")
         .popover(isPresented: $showTOCPopover, arrowEdge: .bottom) {
-            MarkdownTOCPanelView(
-                headings: headings,
-                lessonStyle: (usesLessonControls || isLessonPlanMother) ? documentStyle : nil,
-                maxLevel: tocDepthBinding,
-                allowsReordering: !isLessonInkActive,
-                onMove: moveOutlineSection
-            ) { selected in
+            outlinePanel
+        }
+    }
+
+    private var outlinePanel: some View {
+        let deleteMother: ((MarkdownHeading) -> Void)? = isLessonLab && !isLessonPlanMother
+            ? { heading in deleteMotherFromOutline(heading) } : nil
+        let panel = MarkdownTOCPanelView(
+            headings: headings,
+            lessonStyle: usesLessonControls ? documentStyle : nil,
+            maxLevel: tocDepthBinding,
+            allowsReordering: !isLessonInkActive,
+            onMove: { source, target in moveOutlineSection(source, relativeTo: target) },
+            onDeleteMother: deleteMother,
+            onSelect: { selected in
                 targetUTF16Offset = selected.utf16Offset
                 showTOCPopover = false
             }
-            .frame(width: 280, height: 380)
-            .padding(12)
-        }
+        )
+        return panel.frame(width: 280, height: 380).padding(12)
+    }
+
+    private func deleteMotherFromOutline(_ heading: MarkdownHeading) {
+        let source = markdownText as NSString
+        guard outlineSource == markdownSource, heading.utf16Offset <= source.length else { return }
+        let line = source.substring(to: heading.utf16Offset).components(separatedBy: "\n").count
+        showTOCPopover = false
+        requestClassroomMotherDeletion(at: line)
     }
 
     private func moveOutlineSection(_ source: MarkdownHeading, relativeTo target: MarkdownHeading) {
@@ -5438,7 +5498,14 @@ struct MarkdownTOCPanelView: View {
     @Binding var maxLevel: Int
     let allowsReordering: Bool
     let onMove: (MarkdownHeading, MarkdownHeading) -> Void
+    var onDeleteMother: ((MarkdownHeading) -> Void)?
     let onSelect: (MarkdownHeading) -> Void
+
+    @State private var query = ""
+    private var searchTerm: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var visibleHeadings: [MarkdownHeading] {
+        searchTerm.isEmpty ? headings : headings.filter { $0.title.localizedStandardContains(searchTerm) }
+    }
 
     @State private var dragScope = UUID().uuidString
     @State private var dropTarget: MarkdownHeading.ID?
@@ -5463,15 +5530,19 @@ struct MarkdownTOCPanelView: View {
                 .accessibilityLabel("增加目录层级")
             }
             .buttonStyle(MarkdownToolbarButtonStyle())
+            if lessonStyle != nil {
+                TextField("搜索当前目录", text: $query)
+                    .textFieldStyle(.roundedBorder)
+            }
             Divider()
-            if headings.isEmpty {
-                Text("当前无标题")
+            if visibleHeadings.isEmpty {
+                Text(searchTerm.isEmpty ? "当前无标题" : "当前目录没有匹配标题")
                     .foregroundStyle(.secondary)
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        ForEach(headings) { heading in
-                            if allowsReordering, heading.isTopLevel {
+                        ForEach(visibleHeadings) { heading in
+                            if searchTerm.isEmpty, allowsReordering, heading.isTopLevel {
                                 row(heading)
                                     .background(dropTarget == heading.id ? Color.accentColor.opacity(0.12) : Color.clear)
                                     .draggable(dragScope + ":" + heading.id)
@@ -5519,6 +5590,11 @@ struct MarkdownTOCPanelView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .contextMenu {
+            if heading.level == 3, heading.isTopLevel, let onDeleteMother {
+                Button("母本删除", systemImage: "trash", role: .destructive) { onDeleteMother(heading) }
+            }
+        }
     }
 }
 

@@ -313,7 +313,7 @@ export const protectClassroomHierarchy = (isProtected, notifyProtected) => Edito
     if (!prefix || first.number !== last.number || newFirst.number !== newLast.number) {
       changed.push({from: newFirst.from, to: newLast.to})
     }
-    if (!tr.isUserEvent("input.classroom.enter") && inserted.length &&
+    if (!tr.isUserEvent("input.classroom.enter") && !tr.isUserEvent("input.image") && inserted.length &&
         (from === first.from || inserted.lines > 1)) {
       for (let n = 1; n <= inserted.lines; n++) {
         if (n === 1 && from !== first.from) continue
@@ -401,6 +401,16 @@ function explicitPlainAtLine(state, line) {
   return false
 }
 
+export function classroomContinuationPrefix(state, line, isProtected) {
+  const prefix = classroomMarker(state, line)
+  return prefix && isProtected(state, line.number) ? "#### " : prefix
+    ? prefix.replace(/^([ \t]*)(\d+)([.)])/, (_, indent, number, dot) => {
+        const next = String(Math.min(999999999, Number(number) + 1)).padStart(number.length, "0")
+        return indent + next + dot
+      }).trimEnd() + " "
+    : ""
+}
+
 export function classroomEnter(view, isProtected = () => false) {
   if (view.composing || view.state.readOnly || view.state.selection.ranges.length !== 1) return false
   const {state} = view
@@ -411,12 +421,7 @@ export function classroomEnter(view, isProtected = () => false) {
   const prefix = classroomMarker(state, line)
   if (!prefix && !explicitPlainAtLine(state, line)) return false
 
-  const nextPrefix = prefix && isProtected(state, line.number) ? "#### " : prefix
-    ? prefix.replace(/^([ \t]*)(\d+)([.)])/, (_, indent, number, dot) => {
-        const next = String(Math.min(999999999, Number(number) + 1)).padStart(number.length, "0")
-        return indent + next + dot
-      }).trimEnd() + " "
-    : ""
+  const nextPrefix = classroomContinuationPrefix(state, line, isProtected)
   const start = Math.max(from, line.from + (prefix?.length ?? 0))
   const insert = !prefix && !line.text.trim() ? classroomPlainMarker + "\n\n" : "\n" + nextPrefix
   view.dispatch({
