@@ -159,14 +159,6 @@ export function classroomMarker(state, line, includeQuotes = true) {
 
 export const classroomPlainMarker = "<!-- ateaching:plain -->"
 
-function isExplicitPlain(state, position) {
-  for (let number = state.doc.lineAt(position).number - 1; number > 0; number--) {
-    const text = state.doc.line(number).text.trim()
-    if (text) return text === classroomPlainMarker
-  }
-  return false
-}
-
 function classroomNormalization(state, ranges) {
   if (!ranges.length) return []
   const end = ranges.at(-1).to
@@ -176,12 +168,6 @@ function classroomNormalization(state, ranges) {
     from, to,
     enter(node) {
       if (node.node.parent?.name !== "Document") return
-      if (node.name === "Paragraph") {
-        if (isExplicitPlain(state, node.from) ||
-            /^(?:!\[[^\]]*\]\([^)]*\)(?:\{width=\d+\})?|<img\b[^<>]*>)$/i.test(state.sliceDoc(node.from, node.to).trim())) return false
-        changes.set(node.from, {from: node.from, insert: "- "})
-        return false
-      }
       const setext = /^SetextHeading([12])$/.exec(node.name)
       if (setext) {
         const underline = state.doc.lineAt(node.to).number
@@ -390,17 +376,6 @@ export function classroomLeft(view) {
   return true
 }
 
-function explicitPlainAtLine(state, line) {
-  if (classroomLiteral(state, line.from)) return false
-  if (isExplicitPlain(state, line.from)) return true
-  let probe = line
-  while (!probe.text.trim() && probe.number > 1) probe = state.doc.line(probe.number - 1)
-  for (let node = syntaxTree(state).resolveInner(probe.from, 1); node; node = node.parent) {
-    if (node.name === "Paragraph") return isExplicitPlain(state, node.from)
-  }
-  return false
-}
-
 export function classroomContinuationPrefix(state, line, isProtected) {
   const prefix = classroomMarker(state, line)
   return prefix && isProtected(state, line.number) ? "#### " : prefix
@@ -419,11 +394,11 @@ export function classroomEnter(view, isProtected = () => false) {
   const line = state.doc.lineAt(from)
   if (state.doc.lineAt(to).number !== line.number) return false
   const prefix = classroomMarker(state, line)
-  if (!prefix && !explicitPlainAtLine(state, line)) return false
+  if (!prefix) return false
 
   const nextPrefix = classroomContinuationPrefix(state, line, isProtected)
-  const start = Math.max(from, line.from + (prefix?.length ?? 0))
-  const insert = !prefix && !line.text.trim() ? classroomPlainMarker + "\n\n" : "\n" + nextPrefix
+  const start = Math.max(from, line.from + prefix.length)
+  const insert = "\n" + nextPrefix
   view.dispatch({
     changes: {from: start, to: Math.max(start, to), insert},
     selection: EditorSelection.cursor(start + insert.length),
@@ -438,12 +413,10 @@ export function usePlainBody(view, classroom, isProtected) {
   const {state} = view
   const line = state.doc.lineAt(state.selection.main.head)
   if (classroomLiteral(state, line.from) || isProtected?.(line.number)) return true
-  const prefix = classroomMarker(state, line, classroom) ?? ""
-  if (classroom && isExplicitPlain(state, line.from)) return true
-  if (!classroom && !prefix) return true
-  const marker = classroom ? classroomPlainMarker + "\n\n" : ""
-  const change = {from: line.from, to: line.from + prefix.length, insert: marker}
-  const position = line.from + marker.length + Math.max(0, state.selection.main.head - line.from - prefix.length)
+  const prefix = classroomMarker(state, line, classroom)
+  if (!prefix) return true
+  const change = {from: line.from, to: line.from + prefix.length}
+  const position = Math.max(line.from, state.selection.main.head - prefix.length)
   view.dispatch({changes: change, selection: {anchor: position}, userEvent: "input.hierarchy"})
   return true
 }
