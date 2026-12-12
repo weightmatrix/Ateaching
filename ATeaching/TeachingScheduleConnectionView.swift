@@ -22,7 +22,8 @@ struct TeachingScheduleSession: Codable {
     private static let keychain: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
         kSecAttrService as String: "ATeaching.Schedule",
-        kSecAttrAccount as String: "teacher-session"
+        kSecAttrAccount as String: "teacher-session",
+        kSecUseDataProtectionKeychain as String: true
     ]
 
     private static let noticeKey = "teaching.schedule.signInNotice"
