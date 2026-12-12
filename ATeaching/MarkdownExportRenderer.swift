@@ -4,7 +4,6 @@ import CoreGraphics
 
 #if os(macOS) || os(iOS)
 import WebKit
-import PDFKit
 #endif
 
 #if os(macOS) || os(iOS)
@@ -83,6 +82,7 @@ enum MarkdownExportRenderer {
             #md-root { color: #242424 !important; overflow-wrap: anywhere; }
             #md-root :is(pre, pre code) { white-space: pre-wrap !important; }
             #md-root :is(img, svg, table, .katex-display) { max-inline-size: 100%; }
+            #md-root img { max-block-size: 1100px; object-fit: contain; }
             #md-root table { table-layout: fixed; }
             #md-root .katex-display { overflow-x: auto; }
             #md-root [data-md-layout] { color: #242424 !important; }
@@ -146,34 +146,104 @@ enum MarkdownExportRenderer {
         let size = contentSize as? [String: NSNumber]
         let width = CGFloat(size?["width"]?.doubleValue ?? 960)
         let height = CGFloat(size?["height"]?.doubleValue ?? 1400)
-        // Keep the viewport stable and capture bounded document rectangles. A single
-        // oversized WebKit PDF can fail even though the entire document laid out correctly.
-        let pageHeight: CGFloat = 10_800
-        let count = Int(ceil(height / pageHeight))
-        var pages: [Data] = []
-        for index in 0..<count {
-            let top = CGFloat(index) * pageHeight
-            let configuration = WKPDFConfiguration()
-            configuration.rect = CGRect(x: 0, y: top, width: width, height: min(pageHeight, height - top))
-            configuration.allowTransparentBackground = false
-            recordStage?("生成矢量 PDF \(index + 1)/\(count)")
-            pages.append(try await webView.markdownCreatePDF(configuration: configuration, timeout: .seconds(20)))
+        let paper = CGRect(x: 0, y: 0, width: 595, height: 842)
+        let margin: CGFloat = 24
+        let scale = (paper.width - 2 * margin) / width
+        let pageCapacity = floor((paper.height - 2 * margin) / scale)
+        recordStage?("计算 A4 分页位置")
+        let result = try await webView.callAsyncJavaScript(
+            lessonPageBreakScript, arguments: ["capacity": pageCapacity, "height": height], contentWorld: .page
+        )
+        guard let breaks = result as? [Double], breaks.count >= 2 else {
+            throw CocoaError(.fileReadCorruptFile)
         }
-        if pages.count == 1, let page = pages.first { return page }
-        recordStage?("合并矢量 PDF（\(count) 页）")
-        let captured = pages
+        let heights = zip(breaks, breaks.dropFirst()).map { CGFloat($1 - $0) }
+        var batches: [(data: Data, heights: [CGFloat])] = []
+        var first = 0
+        while first < heights.count {
+            var end = first + 1
+            while end < heights.count, breaks[end + 1] - breaks[first] <= 13_500 { end += 1 }
+            let configuration = WKPDFConfiguration()
+            configuration.rect = CGRect(x: 0, y: breaks[first], width: width, height: breaks[end] - breaks[first])
+            configuration.allowTransparentBackground = false
+            recordStage?("生成 A4 PDF 第 \(first + 1)–\(end) 页，共 \(heights.count) 页")
+            let data = try await webView.markdownCreatePDF(configuration: configuration, timeout: .seconds(20))
+            batches.append((data, Array(heights[first..<end])))
+            first = end
+        }
+
+        recordStage?("合并 A4 PDF（\(heights.count) 页）")
+        let captured = batches
         return try await Task.detached(priority: .utility) {
-            let merged = PDFDocument()
-            for data in captured {
-                guard let section = PDFDocument(data: data), let page = section.page(at: 0) else {
-                    throw CocoaError(.fileReadCorruptFile)
-                }
-                merged.insert(page, at: merged.pageCount)
+            let output = NSMutableData()
+            var mediaBox = paper
+            guard let consumer = CGDataConsumer(data: output as CFMutableData),
+                  let context = CGContext(consumer: consumer, mediaBox: &mediaBox, nil) else {
+                throw CocoaError(.fileWriteUnknown)
             }
-            guard let data = merged.dataRepresentation() else { throw CocoaError(.fileWriteUnknown) }
-            return data
+            for batch in captured {
+                guard let provider = CGDataProvider(data: batch.data as CFData),
+                      let document = CGPDFDocument(provider),
+                      let page = document.page(at: 1) else { throw CocoaError(.fileReadCorruptFile) }
+                let source = page.getBoxRect(.mediaBox)
+                var offset: CGFloat = 0
+                for height in batch.heights {
+                    context.beginPDFPage(nil)
+                    context.saveGState()
+                    let upperEdge = paper.height - margin
+                    context.clip(to: CGRect(
+                        x: margin, y: upperEdge - height * scale, width: paper.width - 2 * margin, height: height * scale
+                    ))
+                    context.translateBy(x: margin, y: upperEdge - (source.maxY - offset) * scale)
+                    context.scaleBy(x: scale, y: scale)
+                    context.drawPDFPage(page)
+                    context.restoreGState()
+                    context.endPDFPage()
+                    offset += height
+                }
+            }
+            context.closePDF()
+            return output as Data
         }.value
     }
+
+    private static let lessonPageBreakScript = """
+        const root = document.getElementById('md-root');
+        const bottom = Math.min(height, Math.ceil(root.getBoundingClientRect().bottom + window.scrollY));
+        const bands = [];
+        const add = rect => {
+            if (rect.height > 0 && rect.width > 0) {
+                bands.push([Math.floor(rect.top + window.scrollY), Math.ceil(rect.bottom + window.scrollY)]);
+            }
+        };
+        root.querySelectorAll('img, svg, .katex, tr').forEach(element => add(element.getBoundingClientRect()));
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        const range = document.createRange();
+        for (let node; (node = walker.nextNode());) {
+            if (!node.textContent.trim() || node.parentElement.closest('.katex, svg, tr')) continue;
+            range.selectNodeContents(node);
+            for (const rect of range.getClientRects()) add(rect);
+        }
+        bands.sort((a, b) => a[0] - b[0]);
+        const merged = [];
+        for (const band of bands) {
+            const previous = merged[merged.length - 1];
+            if (previous && band[0] < previous[1]) previous[1] = Math.max(previous[1], band[1]);
+            else merged.push(band);
+        }
+        const breaks = [0];
+        let current = 0;
+        let index = 0;
+        while (current < bottom) {
+            let next = Math.min(current + capacity, bottom);
+            while (index < merged.length && merged[index][1] <= next) index++;
+            const crossing = merged[index];
+            if (crossing && crossing[0] < next && crossing[0] > current + 1 && next < bottom) next = crossing[0];
+            breaks.push(next);
+            current = next;
+        }
+        return breaks.length > 1 ? breaks : [0, 1];
+        """
 
     /// WebKit's vector PDF can paint the transparent stops of CSS gradients black.
     /// Capture the existing Web layout in strips to preserve its composited colors.
