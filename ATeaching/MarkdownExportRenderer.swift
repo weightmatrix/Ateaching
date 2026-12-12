@@ -58,13 +58,15 @@ enum MarkdownExportRenderer {
     }
 
     @MainActor
-    static func renderLessonPDF(
+    static func renderLesson(
         source: String, style: MarkdownDocumentStyle, baseURL: URL,
-        lightweight: Bool = false, recordStage: ((String) -> Void)? = nil
-    ) async throws -> Data {
+        lightweight: Bool = false, htmlTitle: String? = nil, recordStage: ((String) -> Void)? = nil
+    ) async throws -> (pdf: Data, html: Data?) {
         recordStage?("构建 Web 页面")
         let configuration = WKWebViewConfiguration()
-        let imageLoader = MarkdownLocalImageLoader(directory: baseURL, compressesForExport: lightweight)
+        let imageLoader = MarkdownLocalImageLoader(
+            directory: baseURL, compressesForExport: lightweight, capturesExportImages: htmlTitle != nil
+        )
         configuration.setURLSchemeHandler(imageLoader, forURLScheme: "ateaching-md-image")
         let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 960, height: 1400), configuration: configuration)
         let loader = MarkdownExportWebViewLoader()
@@ -72,7 +74,7 @@ enum MarkdownExportRenderer {
         var html = renderedHTML(
             source: source, style: style,
             preferredScheme: lightweight ? .light : (style.courseColorScheme?.colorScheme ?? .light),
-            usesLocalImages: true
+            usesLocalImages: true, embedsKaTeXFonts: htmlTitle != nil
         )
         if lightweight {
             let css = """
@@ -121,12 +123,20 @@ enum MarkdownExportRenderer {
             }
             try await Task.sleep(for: .milliseconds(20))
         }
+        let htmlData: Data?
+        if let htmlTitle {
+            recordStage?("提取整份 HTML")
+            htmlData = try await portableLessonHTML(in: webView, title: htmlTitle, images: imageLoader.exportImageDataURLs)
+        } else {
+            htmlData = nil
+        }
         recordStage?(assetsReady ? "测量页面和识别渐变" : "资源等待超时，测量页面和识别渐变")
         let contentSize = try await webView.evaluateJavaScript(pdfContentSizeScript)
         if lightweight {
-            return try await renderCompactPDF(
+            let pdf = try await renderCompactPDF(
                 from: webView, contentSize: contentSize, exportJPEGs: imageLoader.exportJPEGs, recordStage: recordStage
             )
+            return (pdf, htmlData)
         }
         let pdf = pdfConfiguration(for: webView, contentSize: contentSize)
         let hasGradientHighlight = try await webView.evaluateJavaScript("""
@@ -134,10 +144,36 @@ enum MarkdownExportRenderer {
                 .some(element => getComputedStyle(element).backgroundImage.includes('gradient('))
             """) as? Bool
         if hasGradientHighlight == true {
-            return try await renderCompositedPDF(from: webView, bounds: webView.bounds, recordStage: recordStage)
+            return (try await renderCompositedPDF(from: webView, bounds: webView.bounds, recordStage: recordStage), htmlData)
         }
         recordStage?("生成矢量 PDF（\(Int(webView.bounds.width)) × \(Int(webView.bounds.height)) pt）")
-        return try await webView.pdf(configuration: pdf)
+        return (try await webView.pdf(configuration: pdf), htmlData)
+    }
+
+    @MainActor
+    private static func portableLessonHTML(in webView: WKWebView, title: String, images: [String: String]) async throws -> Data {
+        let html = try await webView.callAsyncJavaScript("""
+            const output = document.documentElement.cloneNode(true);
+            output.querySelectorAll('script').forEach(node => node.remove());
+            const titleElement = document.createElement('title');
+            titleElement.textContent = title;
+            output.querySelector('head').append(titleElement);
+            const originals = document.querySelectorAll('#md-root img');
+            output.querySelectorAll('#md-root img').forEach((image, index) => {
+                const source = originals[index];
+                const selected = source.currentSrc || source.src;
+                const local = value => value.startsWith('ateaching-md-image:');
+                if (local(selected) || local(source.src) || source.srcset.includes('ateaching-md-image:')) {
+                    const embedded = images[selected] || images[source.src];
+                    image.removeAttribute('srcset');
+                    if (embedded) image.setAttribute('src', embedded);
+                    else if (local(source.src)) image.removeAttribute('src');
+                }
+            });
+            return '<!doctype html>' + output.outerHTML;
+            """, arguments: ["title": title, "images": images], contentWorld: .page)
+        guard let html = html as? String else { throw CocoaError(.fileWriteUnknown) }
+        return Data(html.utf8)
     }
 
     private struct LessonPDFImage: Sendable {
@@ -456,7 +492,8 @@ enum MarkdownExportRenderer {
         style: MarkdownDocumentStyle,
         preferredScheme: ColorScheme?,
         scale: Double = 0.6,
-        usesLocalImages: Bool = false
+        usesLocalImages: Bool = false,
+        embedsKaTeXFonts: Bool = false
     ) -> String {
         let blocks = markdownWebRenderBlocks(source: source, previousBlocks: [], includesPrefixes: style.showsLevelPrefixes)
         let patchScript = markdownWebBuildPatchScript(previousBlocks: [], nextBlocks: blocks)
@@ -471,7 +508,7 @@ enum MarkdownExportRenderer {
         """
         let html = injectExportStyle(
             into: markdownWebBootstrapHTML(
-                style: style, preferredScheme: preferredScheme, usesLocalImages: usesLocalImages
+                style: style, preferredScheme: preferredScheme, usesLocalImages: usesLocalImages, embedsKaTeXFonts: embedsKaTeXFonts
             ),
             style: style,
             scale: scale

@@ -2421,10 +2421,12 @@ nonisolated enum TeachingMarkdownLabStorage {
             return path
         }.value
         let baseURL = notebookURL.deletingLastPathComponent()
-        let pdf = try await MarkdownExportRenderer.renderLessonPDF(source: source, style: style, baseURL: baseURL, lightweight: true) {
-            diagnostic.stage("整份 PDF / \($0)")
+        let (pdf, htmlData) = try await MarkdownExportRenderer.renderLesson(
+            source: source, style: style, baseURL: baseURL, lightweight: true, htmlTitle: "随堂笔记·\(student.name)"
+        ) {
+            diagnostic.stage("整份导出 / \($0)")
         }
-        guard pdf.starts(with: Data("%PDF-".utf8)) else { throw CocoaError(.fileWriteUnknown) }
+        guard let html = htmlData, pdf.starts(with: Data("%PDF-".utf8)) else { throw CocoaError(.fileWriteUnknown) }
         diagnostic.note("整份 PDF：\(pdf.count) 字节")
         diagnostic.stage("访问学生同步目录")
         try await writeClassroomExport(to: syncPath, studentName: student.name, diagnostic: diagnostic) { target in
@@ -2434,7 +2436,6 @@ nonisolated enum TeachingMarkdownLabStorage {
                 sourceFileURL: notebookURL, destinationURL: target.pdf, pdfData: pdf
             )
             diagnostic.stage("写入 HTML")
-            let html = NodeMarkdownHTMLExporter.renderData(sourceFileURL: target.pdf, embeddedPDFData: pdf)
             try html.write(to: target.html, options: .atomic)
             diagnostic.note("HTML：\(html.count) 字节")
         }
@@ -2452,11 +2453,11 @@ nonisolated enum TeachingMarkdownLabStorage {
                 diagnostic.stage("按天 PDF \(index + 1)/\(sections.count) / 复用整份")
                 sectionPDF = pdf
             } else {
-                sectionPDF = try await MarkdownExportRenderer.renderLessonPDF(
+                sectionPDF = try await (MarkdownExportRenderer.renderLesson(
                     source: section.content, style: style, baseURL: baseURL, lightweight: true
                 ) {
                     diagnostic.stage("按天 PDF \(index + 1)/\(sections.count) / \($0)")
-                }
+                }).pdf
             }
             diagnostic.note("按天 PDF \(index + 1)：\(sectionPDF.count) 字节")
             guard sectionPDF.starts(with: Data("%PDF-".utf8)) else { throw CocoaError(.fileWriteUnknown) }
@@ -2532,14 +2533,15 @@ nonisolated enum TeachingMarkdownLabStorage {
         style: MarkdownDocumentStyle
     ) async throws -> (pdfURL: URL, htmlURL: URL, splitCount: Int) {
         let baseURL = notebookURL.deletingLastPathComponent()
-        let pdfData = try await MarkdownExportRenderer.renderLessonPDF(source: source, style: style, baseURL: baseURL)
-        guard pdfData.starts(with: Data("%PDF-".utf8)) else { throw CocoaError(.fileWriteUnknown) }
+        let (pdfData, htmlData) = try await MarkdownExportRenderer.renderLesson(
+            source: source, style: style, baseURL: baseURL, htmlTitle: TeachingMarkdownFileName.stem(notebookURL)
+        )
+        guard let html = htmlData, pdfData.starts(with: Data("%PDF-".utf8)) else { throw CocoaError(.fileWriteUnknown) }
         let pdfURL = notebookURL.deletingLastPathComponent().appendingPathComponent(TeachingMarkdownFileName.stem(notebookURL) + ".pdf")
         try pdfData.write(to: pdfURL, options: .atomic)
 
-        let html = MarkdownExportRenderer.renderedHTML(source: source, style: style, preferredScheme: .light)
         let htmlURL = notebookURL.deletingLastPathComponent().appendingPathComponent(TeachingMarkdownFileName.stem(notebookURL) + ".html")
-        try Data(html.utf8).write(to: htmlURL, options: .atomic)
+        try html.write(to: htmlURL, options: .atomic)
 
         let sections = splitMarkdownByH1(source)
         let splitFolder = baseURL.appendingPathComponent("按天导出", isDirectory: true)
@@ -2552,12 +2554,15 @@ nonisolated enum TeachingMarkdownLabStorage {
         for (index, section) in sections.enumerated() {
             let safeTitle = sanitizeExportFilename(section.title)
             let prefix = String(format: "%02d-%@", index + 1, safeTitle.isEmpty ? "第\(index + 1)部分" : safeTitle)
-            let sectionPDF = try await MarkdownExportRenderer.renderLessonPDF(source: section.content, style: style, baseURL: baseURL)
+            let (sectionPDF, sectionHTML) = try await MarkdownExportRenderer.renderLesson(
+                source: section.content, style: style, baseURL: baseURL, htmlTitle: section.title
+            )
             if sectionPDF.starts(with: Data("%PDF-".utf8)) {
                 try sectionPDF.write(to: splitFolder.appendingPathComponent("\(prefix).pdf"), options: .atomic)
             }
-            let sectionHTML = MarkdownExportRenderer.renderedHTML(source: section.content, style: style, preferredScheme: .light)
-            try Data(sectionHTML.utf8).write(to: splitFolder.appendingPathComponent("\(prefix).html"), options: .atomic)
+            if let sectionHTML {
+                try sectionHTML.write(to: splitFolder.appendingPathComponent("\(prefix).html"), options: .atomic)
+            }
         }
 
         return (pdfURL, htmlURL, sections.count)

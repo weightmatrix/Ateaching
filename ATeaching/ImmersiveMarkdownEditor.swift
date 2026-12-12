@@ -885,6 +885,8 @@ private final class ImmersiveMenuAction: NSObject {
 final class MarkdownLocalImageLoader: NSObject, WKURLSchemeHandler {
     private let directory: URL
     private let compressesForExport: Bool
+    private let capturesExportImages: Bool
+    private(set) var exportImageDataURLs: [String: String] = [:]
     private(set) var exportJPEGs: [String: Data] = [:]
     private var requests: [ObjectIdentifier: Task<Void, Never>] = [:]
 
@@ -896,9 +898,10 @@ final class MarkdownLocalImageLoader: NSObject, WKURLSchemeHandler {
         self.init(directory: documentURL.deletingLastPathComponent())
     }
 
-    init(directory: URL, compressesForExport: Bool = false) {
+    init(directory: URL, compressesForExport: Bool = false, capturesExportImages: Bool = false) {
         self.directory = directory
         self.compressesForExport = compressesForExport
+        self.capturesExportImages = capturesExportImages
         let lab = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
             .appendingPathComponent("李知本·授课/Markdown试验", isDirectory: true).standardizedFileURL
         let isLab = lab.map { directory.standardizedFileURL.path.hasPrefix($0.path + "/") } ?? false
@@ -944,6 +947,9 @@ final class MarkdownLocalImageLoader: NSObject, WKURLSchemeHandler {
             guard let (data, type) = payload else {
                 urlSchemeTask.didFailWithError(URLError(.fileDoesNotExist))
                 return
+            }
+            if self.capturesExportImages {
+                self.exportImageDataURLs[request.absoluteString] = "data:\(type);base64,\(data.base64EncodedString())"
             }
             if let exportJPEG { self.exportJPEGs[request.absoluteString] = exportJPEG }
             urlSchemeTask.didReceive(URLResponse(url: request, mimeType: type,

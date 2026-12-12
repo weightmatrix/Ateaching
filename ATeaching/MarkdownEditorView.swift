@@ -7472,7 +7472,8 @@ extension MarkdownWebRenderCoordinator: WKScriptMessageHandler {
 
 // MARK: - Web壳页面生成 - v4 - 生成固定HTML壳并补充高亮样式规范
 func markdownWebBootstrapHTML(
-    style: MarkdownDocumentStyle, preferredScheme: ColorScheme?, usesLocalImages: Bool = false
+    style: MarkdownDocumentStyle, preferredScheme: ColorScheme?, usesLocalImages: Bool = false,
+    embedsKaTeXFonts: Bool = false
 ) -> String {
     let highlightedLevels = MarkdownStyleRole.layoutRoles.enumerated().compactMap { index, role in
         style.style(for: role).highlight == true ? String(index + 1) : nil
@@ -7524,7 +7525,7 @@ func markdownWebBootstrapHTML(
       #md-root .md-mermaid { overflow-x: auto; }
       #md-root .md-mermaid svg { display: block; max-width: 100%; height: auto; }
       </style>
-      \(markdownWebInlineKaTeXStyleTag())
+      \(markdownWebInlineKaTeXStyleTag(embedsFonts: embedsKaTeXFonts))
       \(markdownWebInlineScriptTag(fileName: "katex.min.js"))
       \(markdownWebInlineScriptTag(fileName: "mhchem.min.js"))
       \(markdownWebInlineScriptTag(fileName: "marked.min.js"))
@@ -7688,12 +7689,23 @@ nonisolated func markdownWebInlineScriptTag(fileName: String) -> String {
 }
 
 // MARK: - Web公式样式标签 - v1 - 读取KaTeX样式并修正字体目录映射后内联注入
-nonisolated func markdownWebInlineKaTeXStyleTag() -> String {
+nonisolated func markdownWebInlineKaTeXStyleTag(embedsFonts: Bool = false) -> String {
     guard
         let cssURL = markdownWebAssetURL(fileName: "katex.min.css"),
         var css = try? String(contentsOf: cssURL, encoding: .utf8)
     else { return "" }
 
+    if embedsFonts, let pattern = try? NSRegularExpression(pattern: #"src:url\(fonts/([^)]*\.woff2)\)[^}]*"#) {
+        let originalCSS = css as NSString
+        let inlineCSS = NSMutableString(string: css)
+        for match in pattern.matches(in: css, range: NSRange(location: 0, length: originalCSS.length)).reversed() {
+            let name = originalCSS.substring(with: match.range(at: 1))
+            guard let url = markdownWebAssetURL(fileName: name) ?? markdownWebAssetURL(fileName: "fonts/" + name),
+                  let data = try? Data(contentsOf: url) else { continue }
+            inlineCSS.replaceCharacters(in: match.range, with: #"src:url("data:font/woff2;base64,\#(data.base64EncodedString())") format("woff2")"#)
+        }
+        return "<style>\(inlineCSS)</style>"
+    }
     if markdownWebAssetURL(fileName: "KaTeX_Main-Regular.woff2") != nil {
         css = css.replacingOccurrences(of: "url(fonts/", with: "url(")
         css = css.replacingOccurrences(of: "url('./fonts/", with: "url('")

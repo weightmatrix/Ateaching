@@ -3399,9 +3399,10 @@ nonisolated enum TeachingCourseWorkflowService {
                     )
                 )
             }
-            let htmlData = NodeMarkdownHTMLExporter.renderData(
+            let htmlData = try NodeMarkdownHTMLExporter.renderData(
                 sourceFileURL: notebookURL,
-                embeddedPDFData: pdfData
+                document: document,
+                style: style
             )
             return TeachingNotebookExportPayload(
                 pdf: pdfData,
