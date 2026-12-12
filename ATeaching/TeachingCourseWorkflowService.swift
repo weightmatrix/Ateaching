@@ -836,7 +836,7 @@ nonisolated enum TeachingCourseWorkflowService {
             TeachingCourseDiagnostic116.record(
                 "op=\(diagnosticID) 随堂写盘完成 duration=\(String(format: "%.2f", TeachingCourseDiagnostic116.elapsedMilliseconds(since: writeStart)))ms file=\(notebookURL.lastPathComponent)"
             )
-            try appendInsertedH3TitlesToTodayClassInfoIfExists(student: student, titles: insertedH3Titles)
+            try appendInsertedH3TitlesToClassInfoIfExists(student: student, on: Date(), titles: insertedH3Titles)
             NotificationCenter.default.post(
                 name: .teachingNotebookDidPersistChange,
                 object: nil,
@@ -2812,24 +2812,24 @@ nonisolated enum TeachingCourseWorkflowService {
         return true
     }
 
-    private static func appendInsertedH3TitlesToTodayClassInfoIfExists(
+    @discardableResult
+    static func appendInsertedH3TitlesToClassInfoIfExists(
         student: TeachingStudentItem,
+        on date: Date,
         titles rawTitles: [String]
-    ) throws {
+    ) throws -> Bool {
         let titles = rawTitles
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-        guard !titles.isEmpty else { return }
+        guard !titles.isEmpty else { return false }
 
-        let studentFolder = try studentFolderURL(for: student)
-        let date = compactDate()
-        let fileURL = studentFolder.appendingPathComponent("上课信息_\(student.name)_\(date).CSV", isDirectory: false)
-        guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
+        let fileURL = try expectedClassInfoFileURL(student: student, on: date)
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return false }
 
         let effectiveSettings = try resolveEffectiveSettings(student: student)
         var payload = try ArchiveStorage.readSingleListDocument(fileURL: fileURL)
         guard let contentIndex = classInfoContentRowIndex(in: payload.0, effectiveSettings: effectiveSettings) else {
-            return
+            return false
         }
 
         payload.0[contentIndex].content = appendedClassInfoContent(
@@ -2837,6 +2837,7 @@ nonisolated enum TeachingCourseWorkflowService {
             titles: titles
         )
         try ArchiveStorage.writeSingleListDocument(fileURL: fileURL, rows: payload.0, meta: payload.1)
+        return true
     }
 
     private static func classInfoContentRowIndex(

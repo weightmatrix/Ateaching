@@ -3797,18 +3797,30 @@ struct TeachingMarkdownCourseView: View {
     }
 
     private func requestInsertion(_ ids: [UUID], selection: CourseLessonSelection) {
+        let classDate = reflectionDate
+        var insertedTitles: [String] = []
         notebookEdit = MarkdownEditorView.SourceEdit(apply: { source in
             let diskData = try TeachingCloudFileAccess.read(selection.plan)
             guard diskData == Data(selection.document.source.utf8) else {
                 throw TeachingCloudFileAccess.AccessError.changed(selection.plan.lastPathComponent)
             }
-            lastInsertBackup = (selection.notebook, source)
-            return try TeachingMarkdownLabDocument(source: source)
-                .inserting(packageIDs: ids, from: selection.document, sourcePath: selection.sourcePath) {
-                    TeachingMarkdownLabDocument.rebasingInlineLinks(
-                        in: $0, from: selection.plan, to: selection.notebook
-                    )
-                }
+            let before = try TeachingMarkdownLabDocument(source: source)
+            let updated = try before.inserting(packageIDs: ids, from: selection.document, sourcePath: selection.sourcePath) {
+                TeachingMarkdownLabDocument.rebasingInlineLinks(
+                    in: $0, from: selection.plan, to: selection.notebook
+                )
+            }
+            let existingIDs = Set(before.packages.compactMap(\.id))
+            let planTitles = Dictionary(uniqueKeysWithValues: selection.document.packages.compactMap { package in
+                package.id.map { ($0, package.title) }
+            })
+            var newIDs = Set<UUID>()
+            insertedTitles = ids.compactMap { id in
+                guard !existingIDs.contains(id), newIDs.insert(id).inserted else { return nil }
+                return planTitles[id]
+            }
+            if updated != source { lastInsertBackup = (selection.notebook, source) }
+            return updated
         }, onError: { error in
             errorMessage = error.localizedDescription
         }, afterSave: { _ in
@@ -3826,9 +3838,25 @@ struct TeachingMarkdownCourseView: View {
                     studentName: student.name,
                     planURL: selection.plan
                 )
-                _ = try? TeachingCourseWorkflowService.classInfoFileURL(student: student, on: Date())
             }
-            updateStatus = "已插入 \(ids.count) 题并同步完成清单与上课信息。"
+            guard !insertedTitles.isEmpty else {
+                updateStatus = "所选题目已在随堂笔记中。"
+                return
+            }
+            updateStatus = "已插入 \(insertedTitles.count) 题。"
+            guard let classDate else { return }
+            do {
+                _ = try TeachingCourseWorkflowService.classInfoFileURL(student: student, on: classDate)
+                if try TeachingCourseWorkflowService.appendInsertedH3TitlesToClassInfoIfExists(
+                    student: student, on: classDate, titles: insertedTitles
+                ) {
+                    updateStatus = "已插入 \(insertedTitles.count) 题并填写课反。"
+                } else {
+                    errorMessage = "随堂笔记已保存，课反未填写。请检查上课信息模板中的内容栏。"
+                }
+            } catch {
+                errorMessage = "随堂笔记已保存，课反填写失败：\(error.localizedDescription)"
+            }
         })
     }
 
