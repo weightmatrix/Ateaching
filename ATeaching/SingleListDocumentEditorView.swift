@@ -12,6 +12,8 @@ import UIKit
 // MARK: - 单列表格编辑器 - v2 - Content专注编辑 + 工具栏对齐 + 图片导出
 struct SingleListDocumentEditorView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.colorScheme) private var systemColorScheme
+    @ObservedObject private var markdownSettings = MarkdownEditorSettingsCenter.shared
 
     let fileURL: URL
     var externalExportImageToken: Int = 0
@@ -45,10 +47,12 @@ struct SingleListDocumentEditorView: View {
 
     @State private var showSearchPopover = false
     @State private var searchText = ""
-    @State private var searchMatches: [Int] = []
+    @State private var searchMatchRanges: [NSRange] = []
     @State private var activeSearchMatchIndex = 0
     @State private var showTOCPopover = false
-    @State private var activeEditingRowID: String?
+    @State private var editorSource = MarkdownEditorSource()
+    @State private var targetOffset: Int?
+    @StateObject private var commitBridge: MarkdownTextKit2CommitBridge
 
     init(
         fileURL: URL,
@@ -78,6 +82,7 @@ struct SingleListDocumentEditorView: View {
         self.onClose = onClose
         self.onSaveCourseExport = onSaveCourseExport
         _currentFileURL = State(initialValue: fileURL)
+        _commitBridge = StateObject(wrappedValue: MarkdownTextKit2CommitBridge(fileURL: fileURL))
     }
 
     private enum SaveState {
@@ -154,26 +159,22 @@ struct SingleListDocumentEditorView: View {
                     .padding(.bottom, 8)
                 }
 
-                List {
-                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, _ in
-                        rowView(index: index, row: $rows[index])
-                            .listRowInsets(
-                                EdgeInsets(
-                                    top: 4,
-                                    leading: isCompactEditor ? 4 : 12,
-                                    bottom: 4,
-                                    trailing: isCompactEditor ? 4 : 12
-                                )
-                            )
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
-                            .id(rows[index].id)
-                    }
-                }
-                .id(currentFileURL.standardizedFileURL.path)
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
-                .background(Color.clear)
+                ImmersiveMarkdownEditor(
+                    source: $editorSource,
+                    targetOffset: $targetOffset,
+                    quickInputSettings: markdownSettings.quickInputSettings,
+                    style: tableEditorStyle,
+                    colorScheme: preferredSchemeOverride ?? systemColorScheme,
+                    activeSearchRange: activeSearchRange,
+                    commitBridge: commitBridge,
+                    documentURL: currentFileURL,
+                    initialLine: 0,
+                    isSingleListTable: true,
+                    onScroll: { _ in }
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.horizontal, isCompactEditor ? 4 : 12)
+                .padding(.top, 4)
 
                 if !statusMessage.isEmpty {
                     Text(statusMessage)
@@ -283,8 +284,9 @@ struct SingleListDocumentEditorView: View {
             guard newURL.standardizedFileURL != currentFileURL.standardizedFileURL else { return }
             switchToFile(newURL)
         }
-        .onChange(of: rows) { _, _ in
+        .onChange(of: editorSource.text) { _, newText in
             guard !isLoading else { return }
+            rows = TeachingSingleListMarkdown.applyEditableDocument(newText, to: rows)
             saveState = .dirty
             rebuildSearchMatches()
             scheduleAutoSave()
@@ -306,6 +308,7 @@ struct SingleListDocumentEditorView: View {
             Text(currentFileURL.lastPathComponent)
         }
         .onAppear {
+            commitBridge.publishesChangesImmediately = true
         }
         .preferredColorScheme(preferredSchemeOverride)
     }
@@ -414,41 +417,35 @@ struct SingleListDocumentEditorView: View {
         }
     }
 
-    @ViewBuilder
-    private func rowView(index: Int, row: Binding<SingleListDocumentRow>) -> some View {
-        let config = styleMap[row.wrappedValue.id] ?? .default
-        let keyStyle = config.keyNameStyle
-        let contentStyle = config.contentStyle
+    private var tableEditorStyle: MarkdownDocumentStyle {
+        var style = markdownSettings.documentStyle(isLessonLab: false)
+        let firstConfig = rows.first.flatMap { styleMap[$0.id] } ?? .default
+        let keyStyle = MarkdownRoleStyle(
+            fontName: firstConfig.keyNameStyle.fontName,
+            fontSize: firstConfig.keyNameStyle.fontSize,
+            color: colorFromHex(firstConfig.keyNameStyle.colorHex),
+            semanticColor: nil
+        )
+        let contentStyle = MarkdownRoleStyle(
+            fontName: firstConfig.contentStyle.fontName,
+            fontSize: firstConfig.contentStyle.fontSize,
+            color: colorFromHex(firstConfig.contentStyle.colorHex),
+            semanticColor: nil
+        )
+        style.h2 = keyStyle
+        style.plainBody = contentStyle
+        style.body = contentStyle
+        style.body2 = contentStyle
+        style.body3 = contentStyle
+        style.body4 = contentStyle
+        style.body5 = contentStyle
+        style.immersiveShowsLineNumbers = false
+        return style
+    }
 
-        VStack(alignment: .leading, spacing: 8) {
-            Text(row.wrappedValue.keyName)
-                .font(.custom(keyStyle.fontName, size: keyStyle.fontSize))
-                .foregroundStyle(colorFromHex(keyStyle.colorHex))
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            SingleListMarkdownContentEditor(
-                text: row.content,
-                documentURL: currentFileURL,
-                title: row.wrappedValue.keyName,
-                fontSize: contentStyle.fontSize,
-                textColorHex: contentStyle.colorHex,
-                fontName: contentStyle.fontName,
-                shouldFocus: activeEditingRowID == row.wrappedValue.id,
-                onBecameActive: {
-                    activeEditingRowID = row.wrappedValue.id
-                }
-            )
-            .padding(6)
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 8)
-        .overlay(alignment: .topTrailing) {
-            if searchMatches.contains(index) {
-                Circle()
-                    .fill(Color.yellow.opacity(0.9))
-                    .frame(width: 8, height: 8)
-            }
-        }
+    private var activeSearchRange: NSRange? {
+        guard searchMatchRanges.indices.contains(activeSearchMatchIndex) else { return nil }
+        return searchMatchRanges[activeSearchMatchIndex]
     }
 
     private func load() {
@@ -458,7 +455,11 @@ struct SingleListDocumentEditorView: View {
             meta = loaded.1
             styleMap = meta.fieldStyles.merging(ArchiveStorage.singleListTemplateStyleMap(templateID: meta.templateID)) { _, current in current }
             titleStyle = meta.titleStyle ?? ArchiveStorage.singleListTemplateTitleStyle(templateID: meta.templateID)
-            activeEditingRowID = loaded.0.first?.id
+            var nextSource = MarkdownEditorSource()
+            nextSource.text = TeachingSingleListMarkdown.editableDocument(rows: loaded.0)
+            editorSource = nextSource
+            targetOffset = nil
+            commitBridge.publishesChangesImmediately = true
             refreshReflectionSiblingFiles()
             saveState = .clean
             rebuildSearchMatches()
@@ -475,6 +476,7 @@ struct SingleListDocumentEditorView: View {
         guard !isLoading, !didRecycleFile else { return false }
         do {
             saveState = .saving
+            rows = TeachingSingleListMarkdown.applyEditableDocument(editorSource.text, to: rows)
             let currentTitle = TeachingMarkdownFileName.stem(currentFileURL)
             meta.title = currentTitle
             try ArchiveStorage.writeSingleListDocument(fileURL: currentFileURL, rows: rows, meta: meta)
@@ -522,6 +524,7 @@ struct SingleListDocumentEditorView: View {
     }
 
     private func saveBeforeClose() {
+        commitBridge.commitPendingText()
         endCurrentEditing()
         _ = saveCurrentDocument()
     }
@@ -542,6 +545,7 @@ struct SingleListDocumentEditorView: View {
     /// NSTextView/TextField结束编辑时才会提交仍在输入法或活动控件中的最后内容。
     /// 下一轮主线程再读取rows，保证保存、导出和切换文件使用同一份最新数据。
     private func commitActiveEditorThen(_ action: @escaping () -> Void) {
+        commitBridge.commitPendingText()
         endCurrentEditing()
         DispatchQueue.main.async(execute: action)
     }
@@ -602,7 +606,8 @@ struct SingleListDocumentEditorView: View {
             rows = []
             styleMap = [:]
             titleStyle = .titleDefault
-            activeEditingRowID = nil
+            editorSource = MarkdownEditorSource()
+            targetOffset = nil
             statusMessage = ""
             isLoading = true
             onCurrentFileChange?(url)
@@ -632,7 +637,13 @@ struct SingleListDocumentEditorView: View {
     private var tocPanel: some View {
         List(Array(rows.enumerated()), id: \.element.id) { index, row in
             Button {
-                activeEditingRowID = row.id
+                if let offset = TeachingSingleListMarkdown.headerUTF16Offset(
+                    forRowIndex: index,
+                    in: editorSource.text,
+                    rows: rows
+                ) {
+                    targetOffset = offset
+                }
                 showTOCPopover = false
             } label: {
                 Text(row.keyName.isEmpty ? "词条 \(index + 1)" : row.keyName)
@@ -648,14 +659,14 @@ struct SingleListDocumentEditorView: View {
             TextField("搜索词条/内容", text: $searchText)
                 .textFieldStyle(.roundedBorder)
             HStack {
-                Text("命中 \(searchMatches.count)")
+                Text("命中 \(searchMatchRanges.count)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
                 Button("上一个") { jumpSearchMatch(step: -1) }
-                    .disabled(searchMatches.isEmpty)
+                    .disabled(searchMatchRanges.isEmpty)
                 Button("下一个") { jumpSearchMatch(step: 1) }
-                    .disabled(searchMatches.isEmpty)
+                    .disabled(searchMatchRanges.isEmpty)
             }
         }
         .padding(12)
@@ -663,28 +674,35 @@ struct SingleListDocumentEditorView: View {
     }
 
     private func rebuildSearchMatches() {
-        let keyword = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let keyword = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !keyword.isEmpty else {
-            searchMatches = []
+            searchMatchRanges = []
             activeSearchMatchIndex = 0
             return
         }
-        searchMatches = rows.enumerated().compactMap { index, row in
-            let keyHit = row.keyName.lowercased().contains(keyword)
-            let contentHit = row.content.lowercased().contains(keyword)
-            return (keyHit || contentHit) ? index : nil
+        let nsText = editorSource.text as NSString
+        var ranges: [NSRange] = []
+        var searchStart = 0
+        while searchStart < nsText.length {
+            let found = nsText.range(
+                of: keyword,
+                options: [.caseInsensitive],
+                range: NSRange(location: searchStart, length: nsText.length - searchStart)
+            )
+            guard found.location != NSNotFound else { break }
+            ranges.append(found)
+            searchStart = found.location + max(1, found.length)
         }
-        if activeSearchMatchIndex >= searchMatches.count {
+        searchMatchRanges = ranges
+        if activeSearchMatchIndex >= searchMatchRanges.count {
             activeSearchMatchIndex = 0
         }
     }
 
     private func jumpSearchMatch(step: Int) {
-        guard !searchMatches.isEmpty else { return }
-        activeSearchMatchIndex = (activeSearchMatchIndex + step + searchMatches.count) % searchMatches.count
-        let rowIndex = searchMatches[activeSearchMatchIndex]
-        guard rows.indices.contains(rowIndex) else { return }
-        activeEditingRowID = rows[rowIndex].id
+        guard !searchMatchRanges.isEmpty else { return }
+        activeSearchMatchIndex = (activeSearchMatchIndex + step + searchMatchRanges.count) % searchMatchRanges.count
+        targetOffset = searchMatchRanges[activeSearchMatchIndex].location
     }
 
     private func exportAsImage() {

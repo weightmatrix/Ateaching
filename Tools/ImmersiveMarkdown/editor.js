@@ -215,6 +215,47 @@ const protectedH3Offsets = StateField.define({
   }
 })
 const isProtectedH3 = (state, row) => state.field(protectedH3Offsets, false)?.has(state.doc.line(row).from) ?? false
+const protectedTableHeaderOffsets = StateField.define({
+  create: () => [],
+  update(offsets, tr) {
+    return tr.docChanged ? offsets.map(offset => tr.changes.mapPos(offset, 1)) : offsets
+  }
+})
+const singleListTableProtection = EditorState.transactionFilter.of(tr => {
+  if (!tr.docChanged || tr.annotation(Transaction.remote)) return tr
+  const offsets = tr.startState.field(protectedTableHeaderOffsets, false)
+  if (!offsets || offsets.length === 0) return tr
+  const doc = tr.startState.doc
+  const spans = offsets.map(pos => {
+    const line = doc.lineAt(pos)
+    return {from: line.from, to: line.to, endWithNewline: Math.min(doc.length, line.to + 1)}
+  })
+  let blocked = false
+  tr.changes.iterChangedRanges((fromA, toA) => {
+    if (blocked) return
+    for (const span of spans) {
+      if (fromA < toA) {
+        if ((fromA < span.endWithNewline && toA > span.from) ||
+            (span.from > 0 && fromA < span.from && toA > span.from - 1)) {
+          blocked = true
+          return
+        }
+      } else if (fromA >= span.from && fromA <= span.to) {
+        blocked = true
+        return
+      }
+    }
+  })
+  return blocked ? [] : tr
+})
+const singleListTableHeaderOffsets = doc => {
+  const offsets = []
+  for (let i = 1; i <= doc.lines; i++) {
+    const line = doc.line(i)
+    if (line.text.startsWith("## ")) offsets.push(line.from)
+  }
+  return offsets
+}
 const deleteClassroomLine = view => classroomBackspace(
   view, isProtectedH3, () => send({kind: "protectedH3BackspaceBlocked", epoch})
 )
@@ -1685,11 +1726,12 @@ window.immersive = {
   lessonInsertionLine() {
     return editor && hasLessonInsertionPosition ? editor.state.doc.lineAt(editor.state.selection.main.head).number : null
   },
-  open(text, nextEpoch, line, bundledDiagramURL, nativeMenu = false, requiresH3ForImages = false, lessonMode = false, protectedRows = [], inset = 0) {
+  open(text, nextEpoch, line, bundledDiagramURL, nativeMenu = false, requiresH3ForImages = false, lessonMode = false, protectedRows = [], inset = 0, singleListTableMode = false) {
     const wasOpen = Boolean(editor)
     classroomHierarchy = lessonMode
     hasLessonInsertionPosition = false
     document.documentElement.classList.toggle("md-lecture-editor", lessonMode)
+    document.documentElement.classList.toggle("md-singlelist-table", singleListTableMode)
     diagramURL = bundledDiagramURL
     epoch = nextEpoch
     if (wasOpen) {
@@ -1715,6 +1757,10 @@ window.immersive = {
       extensions: [
         EditorState.lineSeparator.of("\n"),
         lessonInkEditing.of(lessonInkInputExtensions(lessonInk.blocksEditing())),
+        singleListTableMode ? [
+          protectedTableHeaderOffsets.init(state => singleListTableHeaderOffsets(state.doc)),
+          singleListTableProtection
+        ] : [],
         classroomHierarchy ? [
           protectedH3Offsets.init(state => offsetsForProtectedH3Rows(state.doc, protectedRows)),
           protectClassroomHierarchy(isProtectedH3, () => send({kind: "protectedH3BackspaceBlocked", epoch})),

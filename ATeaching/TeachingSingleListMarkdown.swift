@@ -149,6 +149,58 @@ nonisolated enum TeachingSingleListMarkdown {
         return decode(line, tag: headerTag, type: Header.self)
     }
 
+    static func editableDocument(rows: [SingleListDocumentRow]) -> String {
+        rows.map { row in
+            "## " + headingText(row.keyName) + "\n" + constrainedContent(row.content)
+        }.joined(separator: "\n")
+    }
+
+    static func applyEditableDocument(_ source: String, to rows: [SingleListDocumentRow]) -> [SingleListDocumentRow] {
+        guard !rows.isEmpty else { return rows }
+        let lines = source.components(separatedBy: "\n")
+        var headerIndices: [Int] = []
+        var scan = 0
+        for row in rows {
+            let expected = "## " + headingText(row.keyName)
+            guard let found = lines[scan...].firstIndex(of: expected) else {
+                return rows
+            }
+            headerIndices.append(found)
+            scan = found + 1
+        }
+        var updated = rows
+        for i in rows.indices {
+            let contentStart = headerIndices[i] + 1
+            let contentEnd = i + 1 < headerIndices.count ? headerIndices[i + 1] : lines.count
+            let content = contentStart <= contentEnd ? lines[contentStart..<contentEnd].joined(separator: "\n") : ""
+            updated[i].content = constrainedContent(content)
+        }
+        return updated
+    }
+
+    static func headerUTF16Offset(forRowIndex targetIndex: Int, in source: String, rows: [SingleListDocumentRow]) -> Int? {
+        guard rows.indices.contains(targetIndex) else { return nil }
+        let lines = source.components(separatedBy: "\n")
+        var scan = 0
+        var offset = 0
+        for i in 0...targetIndex {
+            let expected = "## " + headingText(rows[i].keyName)
+            var found: Int?
+            for idx in scan..<lines.count {
+                if lines[idx] == expected {
+                    found = idx
+                    break
+                }
+                offset += (lines[idx] as NSString).length + 1
+            }
+            guard let match = found else { return nil }
+            if i == targetIndex { return offset }
+            offset += (lines[match] as NSString).length + 1
+            scan = match + 1
+        }
+        return nil
+    }
+
     private static func headingText(_ value: String) -> String {
         let title = value.components(separatedBy: .newlines).joined(separator: " ")
         let trimmed = title.trimmingCharacters(in: .whitespaces)

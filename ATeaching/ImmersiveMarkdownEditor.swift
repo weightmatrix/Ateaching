@@ -40,6 +40,7 @@ struct ImmersiveMarkdownEditor: View {
     var onLessonInkEscape: () -> Void = {}
     var isLessonLab: Bool = false
     var isLessonPlanMother: Bool = false
+    var isSingleListTable: Bool = false
     var lessonPlanOpenID: UUID?
     var lessonPlanSourceReady = true
     var protectedH3Lines: Set<Int> = []
@@ -52,7 +53,7 @@ struct ImmersiveMarkdownEditor: View {
 
     var body: some View {
         if failed {
-            ContentUnavailableView(isLessonPlanMother ? "无法打开教案模式" : isLessonLab ? "无法打开上课模式" : "无法打开沉浸编辑",
+            ContentUnavailableView(isSingleListTable ? "无法打开表格编辑器" : isLessonPlanMother ? "无法打开教案模式" : isLessonLab ? "无法打开上课模式" : "无法打开沉浸编辑",
                                    systemImage: "exclamationmark.triangle",
                                    description: Text(lessonPlanOpenID == nil
                                         ? "可从渲染模式菜单返回原编辑器。"
@@ -63,7 +64,7 @@ struct ImmersiveMarkdownEditor: View {
                 activeSearchRange: activeSearchRange, commitBridge: commitBridge,
                 documentURL: documentURL, initialLine: initialLine, imageInsertionPolicy: imageInsertionPolicy,
                 lessonInk: lessonInk, onLessonInkEscape: onLessonInkEscape,
-                isLessonLab: isLessonLab, isLessonPlanMother: isLessonPlanMother,
+                isLessonLab: isLessonLab, isLessonPlanMother: isLessonPlanMother, isSingleListTable: isSingleListTable,
                 lessonPlanOpenID: lessonPlanOpenID, lessonPlanSourceReady: lessonPlanSourceReady,
                 protectedH3Lines: protectedH3Lines, onProtectedH3EditBlocked: onProtectedH3EditBlocked,
                 onRequestMotherDeleteLine: onRequestMotherDeleteLine,
@@ -149,6 +150,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
     let onLessonInkEscape: () -> Void
     let isLessonLab: Bool
     let isLessonPlanMother: Bool
+    let isSingleListTable: Bool
     let lessonPlanOpenID: UUID?
     let lessonPlanSourceReady: Bool
     let protectedH3Lines: Set<Int>
@@ -328,13 +330,14 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 let sourceArguments: [String: Any] = [
                     "nativeMenu": nativeMenu,
                     "lessonMode": parent.isLessonLab,
+                    "singleListTableMode": parent.isSingleListTable,
                     "protectedRows": Array(parent.protectedH3Lines),
                     "requiresH3ForImages": parent.imageInsertionPolicy != nil,
                     "text": parent.source.text, "epoch": epoch, "line": viewport.line, "inset": viewport.inset,
                     "diagramURL": markdownWebAssetURL(fileName: "mermaid.min.js")?.absoluteString ?? ""
                 ]
                 send("""
-                     window.immersive.open(text, epoch, line, diagramURL, nativeMenu, requiresH3ForImages, lessonMode, protectedRows, inset);
+                     window.immersive.open(text, epoch, line, diagramURL, nativeMenu, requiresH3ForImages, lessonMode, protectedRows, inset, singleListTableMode);
                      window.immersive.style(properties, dark, lineNumbers, prefixes);
                      """, sourceArguments.merging(styleArguments) { source, _ in source }, opening: true)
                 lastProtectedH3Lines = parent.protectedH3Lines
