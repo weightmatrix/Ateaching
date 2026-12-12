@@ -4,6 +4,7 @@ import CoreGraphics
 
 #if os(macOS) || os(iOS)
 import WebKit
+import PDFKit
 #endif
 
 #if os(macOS) || os(iOS)
@@ -79,7 +80,11 @@ enum MarkdownExportRenderer {
             let css = """
             <style>
             :root { --paper: #fff !important; --ink: #242424 !important; }
-            #md-root { color: #242424 !important; }
+            #md-root { color: #242424 !important; overflow-wrap: anywhere; }
+            #md-root :is(pre, pre code) { white-space: pre-wrap !important; }
+            #md-root :is(img, svg, table, .katex-display) { max-inline-size: 100%; }
+            #md-root table { table-layout: fixed; }
+            #md-root .katex-display { overflow-x: auto; }
             #md-root [data-md-layout] { color: #242424 !important; }
             #md-root :is(mark, .md-highlight, .md-level-inline) { background: #ededed !important; }
             #md-root [data-md-layout]::after { background: #f3f3f3 !important; }
@@ -119,8 +124,11 @@ enum MarkdownExportRenderer {
         }
         recordStage?(assetsReady ? "测量页面和识别渐变" : "资源等待超时，测量页面和识别渐变")
         let contentSize = try await webView.evaluateJavaScript(pdfContentSizeScript)
+        if lightweight {
+            return try await renderCompactPDF(from: webView, contentSize: contentSize, recordStage: recordStage)
+        }
         let pdf = pdfConfiguration(for: webView, contentSize: contentSize)
-        let hasGradientHighlight = lightweight ? false : try await webView.evaluateJavaScript("""
+        let hasGradientHighlight = try await webView.evaluateJavaScript("""
             Array.from(document.querySelectorAll('#md-root :is(mark, .md-highlight, .md-level-inline)'))
                 .some(element => getComputedStyle(element).backgroundImage.includes('gradient('))
             """) as? Bool
@@ -129,6 +137,42 @@ enum MarkdownExportRenderer {
         }
         recordStage?("生成矢量 PDF（\(Int(webView.bounds.width)) × \(Int(webView.bounds.height)) pt）")
         return try await webView.pdf(configuration: pdf)
+    }
+
+    @MainActor
+    private static func renderCompactPDF(
+        from webView: WKWebView, contentSize: Any?, recordStage: ((String) -> Void)?
+    ) async throws -> Data {
+        let size = contentSize as? [String: NSNumber]
+        let width = CGFloat(size?["width"]?.doubleValue ?? 960)
+        let height = CGFloat(size?["height"]?.doubleValue ?? 1400)
+        // Keep the viewport stable and capture bounded document rectangles. A single
+        // oversized WebKit PDF can fail even though the entire document laid out correctly.
+        let pageHeight: CGFloat = 6_000
+        let count = Int(ceil(height / pageHeight))
+        var pages: [Data] = []
+        for index in 0..<count {
+            let top = CGFloat(index) * pageHeight
+            let configuration = WKPDFConfiguration()
+            configuration.rect = CGRect(x: 0, y: top, width: width, height: min(pageHeight, height - top))
+            configuration.allowTransparentBackground = false
+            recordStage?("生成矢量 PDF \(index + 1)/\(count)")
+            pages.append(try await webView.pdf(configuration: configuration))
+        }
+        if pages.count == 1, let page = pages.first { return page }
+        recordStage?("合并矢量 PDF（\(count) 页）")
+        let captured = pages
+        return try await Task.detached(priority: .utility) {
+            let merged = PDFDocument()
+            for data in captured {
+                guard let section = PDFDocument(data: data), let page = section.page(at: 0) else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                merged.insert(page, at: merged.pageCount)
+            }
+            guard let data = merged.dataRepresentation() else { throw CocoaError(.fileWriteUnknown) }
+            return data
+        }.value
     }
 
     /// WebKit's vector PDF can paint the transparent stops of CSS gradients black.
