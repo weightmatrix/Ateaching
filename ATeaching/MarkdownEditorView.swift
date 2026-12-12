@@ -1755,6 +1755,7 @@ final class MarkdownTextKit2CommitBridge: ObservableObject {
     var commitHandler: (() -> Void)?
     var readInsertionLine: (() async -> Int?)?
     var isOutlineVisible = false
+    var publishesChangesImmediately = false
     var removedImmersiveImagePaths = Set<String>()
     var interactionTrace: MarkdownInteractionTrace?
     private var pendingRevisionWorkItem: DispatchWorkItem?

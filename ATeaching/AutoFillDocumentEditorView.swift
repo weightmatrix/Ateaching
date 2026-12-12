@@ -79,6 +79,8 @@ struct AutoFillDocumentEditorView: View {
 
             SingleListMarkdownContentEditor(
                 text: row.content,
+                documentURL: fileURL,
+                title: row.wrappedValue.keyName,
                 fontSize: contentStyle.fontSize,
                 textColorHex: contentStyle.colorHex,
                 fontName: contentStyle.fontName,

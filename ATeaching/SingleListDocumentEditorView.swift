@@ -427,6 +427,8 @@ struct SingleListDocumentEditorView: View {
 
             SingleListMarkdownContentEditor(
                 text: row.content,
+                documentURL: currentFileURL,
+                title: row.wrappedValue.keyName,
                 fontSize: contentStyle.fontSize,
                 textColorHex: contentStyle.colorHex,
                 fontName: contentStyle.fontName,
@@ -784,6 +786,8 @@ func colorFromHex(_ hex: String) -> Color {
 
 struct SingleListMarkdownContentEditor: View {
     @Binding var text: String
+    let documentURL: URL
+    let title: String
     let fontSize: Double
     let textColorHex: String
     let fontName: String
@@ -791,29 +795,212 @@ struct SingleListMarkdownContentEditor: View {
     let onBecameActive: () -> Void
 
     @State private var measuredHeight: CGFloat = 32
+    @State private var showsMarkdownEditor = false
 
     var body: some View {
-        #if os(macOS)
-        SingleListMacContentTextView(
-            text: $text,
-            fontSize: fontSize,
-            textColorHex: textColorHex,
-            fontName: fontName,
-            shouldFocus: shouldFocus,
-            onBecameActive: onBecameActive,
-            measuredHeight: $measuredHeight
-        )
-        .frame(height: max(32, measuredHeight))
-        #else
-        TextField("", text: $text, axis: .vertical)
-            .textFieldStyle(.plain)
-            .lineLimit(1...Int.max)
-            .font(.custom(fontName, size: fontSize))
-            .foregroundStyle(colorFromHex(textColorHex))
+        VStack(alignment: .leading, spacing: 3) {
+            #if os(macOS)
+            SingleListMacContentTextView(
+                text: $text,
+                fontSize: fontSize,
+                textColorHex: textColorHex,
+                fontName: fontName,
+                shouldFocus: shouldFocus && !showsMarkdownEditor,
+                onBecameActive: onBecameActive,
+                measuredHeight: $measuredHeight
+            )
+            .frame(height: max(32, measuredHeight))
+            #else
+            SingleListMobileContentTextView(
+                text: $text,
+                font: UIFont(name: fontName, size: fontSize) ?? .systemFont(ofSize: fontSize),
+                color: UIColor(colorFromHex(textColorHex)),
+                shouldFocus: shouldFocus && !showsMarkdownEditor,
+                onBecameActive: onBecameActive
+            )
             .frame(minHeight: 32)
-        #endif
+            #endif
+            Button("Markdown 编辑", systemImage: "pencil") {
+                #if os(macOS)
+                NSApp.keyWindow?.makeFirstResponder(nil)
+                #else
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                #endif
+                showsMarkdownEditor = true
+            }
+            .buttonStyle(.borderless)
+            .font(.caption)
+        }
+        .sheet(isPresented: $showsMarkdownEditor) {
+            SingleListFullMarkdownEditor(
+                text: $text, documentURL: documentURL, title: title,
+                contentStyle: MarkdownRoleStyle(fontName: fontName, fontSize: fontSize,
+                                                color: colorFromHex(textColorHex), semanticColor: nil)
+            )
+        }
     }
 }
+
+private struct SingleListFullMarkdownEditor: View {
+    @Binding var text: String
+    let documentURL: URL
+    let title: String
+    let contentStyle: MarkdownRoleStyle
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
+    @ObservedObject private var settings = MarkdownEditorSettingsCenter.shared
+    @StateObject private var commitBridge: MarkdownTextKit2CommitBridge
+
+    init(text: Binding<String>, documentURL: URL, title: String, contentStyle: MarkdownRoleStyle) {
+        _text = text
+        self.documentURL = documentURL
+        self.title = title
+        self.contentStyle = contentStyle
+        _commitBridge = StateObject(wrappedValue: MarkdownTextKit2CommitBridge(fileURL: documentURL))
+    }
+
+    private var source: Binding<MarkdownEditorSource> {
+        Binding {
+            var source = MarkdownEditorSource()
+            source.text = text
+            return source
+        } set: { text = $0.text }
+    }
+
+    private var style: MarkdownDocumentStyle {
+        var style = settings.documentStyle(isLessonLab: false)
+        style.plainBody = contentStyle
+        style.body = contentStyle
+        style.body2 = contentStyle
+        style.body3 = contentStyle
+        style.body4 = contentStyle
+        style.body5 = contentStyle
+        style.immersiveShowsLineNumbers = false
+        return style
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(title.isEmpty ? "Markdown" : title).font(.headline)
+                Spacer()
+                Button("完成") {
+                    commitBridge.commitPendingText()
+                    dismiss()
+                }
+            }
+            .padding(12)
+            Divider()
+            ImmersiveMarkdownEditor(
+                source: source, targetOffset: .constant(nil),
+                quickInputSettings: settings.quickInputSettings, style: style, colorScheme: scheme,
+                activeSearchRange: nil, commitBridge: commitBridge, documentURL: documentURL, initialLine: 0,
+                onScroll: { _ in }
+            )
+        }
+        .singleListAdaptivePresentation(minWidth: 660, minHeight: 480)
+        .onAppear { commitBridge.publishesChangesImmediately = true }
+        .onDisappear { commitBridge.commitPendingText() }
+    }
+}
+
+#if os(macOS)
+private typealias SingleListContentFont = NSFont
+#else
+private typealias SingleListContentFont = UIFont
+#endif
+
+private final class SingleListHangingIndent {
+    private static let marker = try! NSRegularExpression(pattern: #"^[ \t]*(?:[-+*]|[0-9]{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?"#)
+    private var lastText: String?
+    private var lastFont: SingleListContentFont?
+
+    func apply(to storage: NSTextStorage, font: SingleListContentFont) {
+        guard lastText != storage.string || lastFont != font else { return }
+        lastText = storage.string
+        lastFont = font
+        let source = storage.string as NSString
+        let fullRange = NSRange(location: 0, length: source.length)
+        guard fullRange.length > 0 else { return }
+        storage.beginEditing()
+        storage.removeAttribute(.paragraphStyle, range: fullRange)
+        source.enumerateSubstrings(in: fullRange, options: .byLines) { line, _, fullLine, _ in
+            guard let line,
+                  let prefix = Self.marker.firstMatch(in: line, range: NSRange(location: 0, length: line.utf16.count)) else {
+                return
+            }
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineBreakMode = .byWordWrapping
+            paragraph.headIndent = (line as NSString).substring(with: prefix.range)
+                .size(withAttributes: [.font: font]).width
+            storage.addAttribute(.paragraphStyle, value: paragraph, range: fullLine)
+        }
+        storage.endEditing()
+    }
+}
+
+#if os(iOS)
+private struct SingleListMobileContentTextView: UIViewRepresentable {
+    @Binding var text: String
+    let font: UIFont
+    let color: UIColor
+    let shouldFocus: Bool
+    let onBecameActive: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.backgroundColor = .clear
+        view.isScrollEnabled = false
+        view.textContainerInset = .zero
+        view.textContainer.lineFragmentPadding = 0
+        view.smartDashesType = .no
+        view.smartQuotesType = .no
+        view.smartInsertDeleteType = .no
+        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        view.delegate = context.coordinator
+        return view
+    }
+
+    func updateUIView(_ view: UITextView, context: Context) {
+        context.coordinator.parent = self
+        if view.markedTextRange == nil {
+            if view.font != font { view.font = font }
+            if view.textColor != color { view.textColor = color }
+            if view.text != text { view.text = text }
+            context.coordinator.indent.apply(to: view.textStorage, font: font)
+        }
+        if shouldFocus, view.window != nil, !view.isFirstResponder { view.becomeFirstResponder() }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+        guard let width = proposal.width else { return nil }
+        return uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var parent: SingleListMobileContentTextView
+        let indent = SingleListHangingIndent()
+
+        init(parent: SingleListMobileContentTextView) { self.parent = parent }
+
+        func textViewDidBeginEditing(_ view: UITextView) { parent.onBecameActive() }
+
+        func textViewDidChange(_ view: UITextView) {
+            guard view.markedTextRange == nil else { return }
+            indent.apply(to: view.textStorage, font: parent.font)
+            view.invalidateIntrinsicContentSize()
+            parent.text = view.text
+        }
+
+        func textViewDidEndEditing(_ view: UITextView) {
+            parent.text = view.text
+        }
+    }
+}
+#endif
 
 #if os(macOS)
 private struct SingleListMacContentTextView: NSViewRepresentable {
@@ -862,6 +1049,7 @@ private struct SingleListMacContentTextView: NSViewRepresentable {
 
         scrollView.documentView = textView
         context.coordinator.textView = textView
+        context.coordinator.applyHangingIndent(to: textView)
         scrollView.onLayout = { [weak coordinator = context.coordinator, weak scrollView] in
             guard let coordinator, let scrollView else { return }
             coordinator.updateMeasuredHeight(in: scrollView)
@@ -879,6 +1067,7 @@ private struct SingleListMacContentTextView: NSViewRepresentable {
         context.coordinator.syncExternalTextIfNeeded(text, into: textView)
         textView.font = NSFont(name: fontName, size: fontSize) ?? .systemFont(ofSize: fontSize)
         textView.textColor = NSColor(colorFromHex(textColorHex))
+        context.coordinator.applyHangingIndent(to: textView)
         if shouldFocus, let window = textView.window, window.firstResponder !== textView {
             window.makeFirstResponder(textView)
         }
@@ -895,6 +1084,7 @@ private struct SingleListMacContentTextView: NSViewRepresentable {
         private var onBecameActive: () -> Void
         private var currentText: String
         private var isEditing = false
+        private let indent = SingleListHangingIndent()
 
         init(
             text: Binding<String>,
@@ -940,9 +1130,16 @@ private struct SingleListMacContentTextView: NSViewRepresentable {
             currentText = externalText
         }
 
+        func applyHangingIndent(to textView: NSTextView) {
+            guard textView.markedRange().location == NSNotFound,
+                  let font = textView.font, let storage = textView.textStorage else { return }
+            indent.apply(to: storage, font: font)
+        }
+
         func textDidChange(_ notification: Notification) {
             guard let textView else { return }
             currentText = textView.string
+            applyHangingIndent(to: textView)
             if let scrollView = textView.enclosingScrollView {
                 updateMeasuredHeight(in: scrollView)
             }

@@ -589,7 +589,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 }
                 textRevision += 1
                 parent.commitBridge.markDirty()
-                if parent.commitBridge.isOutlineVisible {
+                if parent.commitBridge.isOutlineVisible || parent.commitBridge.publishesChangesImmediately {
                     parent.commitBridge.commitPendingText()
                 }
             }
