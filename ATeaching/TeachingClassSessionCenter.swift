@@ -56,6 +56,24 @@ final class TeachingClassSessionCenter {
     private(set) var session: Session?
     private var isFinishingFromToolbar = false
 
+    private var exportQueue: Task<Void, Never>?
+    private var pendingExports = Set<UUID>()
+
+    func isExportPending(for studentID: UUID) -> Bool {
+        pendingExports.contains(studentID)
+    }
+
+    func enqueueExport(for studentID: UUID, operation: @escaping @MainActor () async -> Void) {
+        pendingExports.insert(studentID)
+        let previous = exportQueue
+        exportQueue = Task(priority: .utility) {
+            await previous?.value
+            await operation()
+            pendingExports.remove(studentID)
+            if pendingExports.isEmpty { exportQueue = nil }
+        }
+    }
+
     func start(
         kind: SessionKind = .teaching,
         notebookPath: String,

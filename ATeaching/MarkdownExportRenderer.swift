@@ -59,20 +59,39 @@ enum MarkdownExportRenderer {
 
     @MainActor
     static func renderLessonPDF(
-        source: String, style: MarkdownDocumentStyle, baseURL: URL, recordStage: ((String) -> Void)? = nil
+        source: String, style: MarkdownDocumentStyle, baseURL: URL,
+        lightweight: Bool = false, recordStage: ((String) -> Void)? = nil
     ) async throws -> Data {
         recordStage?("构建 Web 页面")
         let configuration = WKWebViewConfiguration()
         configuration.setURLSchemeHandler(
-            MarkdownLocalImageLoader(directory: baseURL), forURLScheme: "ateaching-md-image"
+            MarkdownLocalImageLoader(directory: baseURL, compressesForExport: lightweight), forURLScheme: "ateaching-md-image"
         )
         let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 960, height: 1400), configuration: configuration)
         let loader = MarkdownExportWebViewLoader()
         webView.navigationDelegate = loader
-        let html = renderedHTML(
-            source: source, style: style, preferredScheme: style.courseColorScheme?.colorScheme ?? .light,
+        var html = renderedHTML(
+            source: source, style: style,
+            preferredScheme: lightweight ? .light : (style.courseColorScheme?.colorScheme ?? .light),
             usesLocalImages: true
         )
+        if lightweight {
+            let css = """
+            <style>
+            :root { --paper: #fff !important; --ink: #242424 !important; }
+            #md-root { color: #242424 !important; }
+            #md-root [data-md-layout] { color: #242424 !important; }
+            #md-root :is(mark, .md-highlight, .md-level-inline) { background: #ededed !important; }
+            #md-root [data-md-layout]::after { background: #f3f3f3 !important; }
+            #md-root .md-web-lecture-layer { border-color: #bbb !important; }
+            #md-root .md-web-lecture-layer:not([style*="background-color: transparent"]) {
+                background-color: #f5f5f5 !important;
+            }
+            #md-root :is(li, [data-md-heading-prefix])::before { color: #484848 !important; }
+            </style>
+            """
+            html = html.replacingOccurrences(of: "</head>", with: css + "</head>")
+        }
         recordStage?("加载 Web 页面（\(html.utf8.count) 字节）")
         webView.loadHTMLString(html, baseURL: Bundle.main.resourceURL)
         try await loader.waitUntilFinished(timeout: 60)
@@ -101,7 +120,7 @@ enum MarkdownExportRenderer {
         recordStage?(assetsReady ? "测量页面和识别渐变" : "资源等待超时，测量页面和识别渐变")
         let contentSize = try await webView.evaluateJavaScript(pdfContentSizeScript)
         let pdf = pdfConfiguration(for: webView, contentSize: contentSize)
-        let hasGradientHighlight = try await webView.evaluateJavaScript("""
+        let hasGradientHighlight = lightweight ? false : try await webView.evaluateJavaScript("""
             Array.from(document.querySelectorAll('#md-root :is(mark, .md-highlight, .md-level-inline)'))
                 .some(element => getComputedStyle(element).backgroundImage.includes('gradient('))
             """) as? Bool

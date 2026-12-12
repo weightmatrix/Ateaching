@@ -1,6 +1,7 @@
 import SwiftUI
 import WebKit
 import UniformTypeIdentifiers
+import ImageIO
 #if os(macOS)
 import AppKit
 import ObjectiveC
@@ -875,6 +876,7 @@ private final class ImmersiveMenuAction: NSObject {
 
 final class MarkdownLocalImageLoader: NSObject, WKURLSchemeHandler {
     private let directory: URL
+    private let compressesForExport: Bool
     private var requests: [ObjectIdentifier: Task<Void, Never>] = [:]
 
     private let sharedImages: URL?
@@ -885,8 +887,9 @@ final class MarkdownLocalImageLoader: NSObject, WKURLSchemeHandler {
         self.init(directory: documentURL.deletingLastPathComponent())
     }
 
-    init(directory: URL) {
+    init(directory: URL, compressesForExport: Bool = false) {
         self.directory = directory
+        self.compressesForExport = compressesForExport
         let lab = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
             .appendingPathComponent("李知本·授课/Markdown试验", isDirectory: true).standardizedFileURL
         let isLab = lab.map { directory.standardizedFileURL.path.hasPrefix($0.path + "/") } ?? false
@@ -914,15 +917,18 @@ final class MarkdownLocalImageLoader: NSObject, WKURLSchemeHandler {
         let sharedImages = self.sharedImages
         let labRoot = self.labRoot
         let lessonPlanRoot = self.lessonPlanRoot
+        let compressesForExport = self.compressesForExport
         let key = ObjectIdentifier(urlSchemeTask as AnyObject)
         requests[key] = Task { @MainActor [weak self] in
             let payload = await Task.detached(priority: .utility) {
-                Self.readImage(
+                let image = Self.readImage(
                     rawPath: path,
                     path: path.removingPercentEncoding ?? path, directory: directory,
                     allowedRoots: [sharedImages, labRoot].compactMap { $0 },
                     lessonPlanRoot: lessonPlanRoot
                 )
+                guard compressesForExport, let image else { return image }
+                return Self.compactExportImage(image)
             }.value
             guard !Task.isCancelled, let self, self.requests.removeValue(forKey: key) != nil else { return }
             guard let (data, type) = payload else {
@@ -934,6 +940,34 @@ final class MarkdownLocalImageLoader: NSObject, WKURLSchemeHandler {
             urlSchemeTask.didReceive(data)
             urlSchemeTask.didFinish()
         }
+    }
+
+    private nonisolated static func compactExportImage(_ image: (Data, String)) -> (Data, String) {
+        let (data, mime) = image
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int else { return image }
+        let maximumEdge = 1440
+        guard max(width, height) > maximumEdge || data.count > 300_000 else { return image }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maximumEdge
+        ]
+        guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return image }
+        let preservesAlpha = [.premultipliedLast, .premultipliedFirst, .last, .first, .alphaOnly].contains(thumbnail.alphaInfo)
+        let type: UTType = preservesAlpha ? .png : .jpeg
+        let output = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(output, type.identifier as CFString, 1, nil) else {
+            return image
+        }
+        CGImageDestinationAddImage(destination, thumbnail, preservesAlpha ? nil : [
+            kCGImageDestinationLossyCompressionQuality: 0.8
+        ] as CFDictionary)
+        guard CGImageDestinationFinalize(destination),
+              output.length < data.count || max(width, height) > maximumEdge else { return image }
+        return (output as Data, type.preferredMIMEType ?? mime)
     }
 
     func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {

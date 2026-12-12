@@ -25,11 +25,23 @@ enum NodeMarkdownHTMLExporter {
     static func renderData(sourceFileURL: URL, embeddedPDFData pdfData: Data) -> Data {
         let title = htmlEscaped(sourceFileURL.deletingPathExtension().lastPathComponent)
         let encodedPDF = pdfData.base64EncodedString()
-        return Data(documentHTML(title: title, encodedPDF: encodedPDF).utf8)
+        return Data(documentHTML(title: title, pdfSource: "data:application/pdf;base64,\(encodedPDF)").utf8)
     }
 
-    private static func documentHTML(title: String, encodedPDF: String) -> String {
-        """
+    nonisolated static func renderLinkedPDF(sourceFileURL: URL) -> Data {
+        let title = htmlEscaped(sourceFileURL.deletingPathExtension().lastPathComponent)
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        let name = sourceFileURL.lastPathComponent
+        let path = htmlEscaped(name.addingPercentEncoding(withAllowedCharacters: allowed) ?? name)
+        return Data(documentHTML(title: title, pdfSource: "./" + path, showsDownloadLink: true).utf8)
+    }
+
+    nonisolated private static func documentHTML(
+        title: String, pdfSource: String, showsDownloadLink: Bool = false
+    ) -> String {
+        let link = showsDownloadLink ? "<p><a href=\"\(pdfSource)\">打开随堂笔记 PDF</a></p>" : ""
+        return """
         <!doctype html>
         <html>
         <head>
@@ -53,17 +65,18 @@ enum NodeMarkdownHTMLExporter {
         </style>
         </head>
         <body>
+        \(link)
         <embed
             class="pdf-export-frame"
             type="application/pdf"
-            src="data:application/pdf;base64,\(encodedPDF)"
+            src="\(pdfSource)"
         />
         </body>
         </html>
         """
     }
 
-    private static func htmlEscaped(_ value: String) -> String {
+    nonisolated private static func htmlEscaped(_ value: String) -> String {
         value
             .replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;")
