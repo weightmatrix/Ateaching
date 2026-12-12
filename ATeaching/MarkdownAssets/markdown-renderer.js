@@ -660,7 +660,14 @@
         }).join('\n');
     }
 
+    var lessonInsertionLine = null;
+    window.addEventListener('click', function (event) {
+        if (ensureRoot().dataset.lectureLayout !== 'true') return;
+        var section = event.target.closest?.('[data-source-line-start]');
+        if (section) lessonInsertionLine = sectionStartLine(section) + 1;
+    });
     window.markdownRenderer = {
+        lessonInsertionLine: function () { return lessonInsertionLine; },
         isApplyingExternalScroll: false,
         apply: function (total, patches) {
             setupSpacers();

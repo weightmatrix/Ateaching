@@ -1753,6 +1753,7 @@ final class MarkdownTextKit2CommitBridge: ObservableObject {
     func notePublishedSource() { sourceRevision &+= 1 }
     private(set) var hasPendingChanges = false
     var commitHandler: (() -> Void)?
+    var readInsertionLine: (() async -> Int?)?
     var isOutlineVisible = false
     var removedImmersiveImagePaths = Set<String>()
     var interactionTrace: MarkdownInteractionTrace?
@@ -1857,7 +1858,7 @@ struct MarkdownEditorView: View {
     private let allowsClassroomMotherDeletion: Bool
     private let deletesLessonPackageOnHeadingRemoval: Bool
     private let courseAppearance: Binding<MarkdownCourseAppearance>?
-    private let lessonTrailingActions: ((Bool) -> AnyView)?
+    private let lessonTrailingActions: ((Bool, MarkdownTextKit2CommitBridge) -> AnyView)?
     private let lessonUpdateContext: TeachingMarkdownLabStorage.ClassroomUpdateContext?
     private let lessonUpdateRefresh: Int
     @State private var lessonPlanChangeCount = 0
@@ -2008,7 +2009,7 @@ struct MarkdownEditorView: View {
         onSaveLessonPackages: (() -> Void)? = nil,
         lessonUpdateContext: TeachingMarkdownLabStorage.ClassroomUpdateContext? = nil,
         lessonUpdateRefresh: Int = 0,
-        lessonTrailingActions: ((Bool) -> AnyView)? = nil
+        lessonTrailingActions: ((Bool, MarkdownTextKit2CommitBridge) -> AnyView)? = nil
     ) {
         self.fileURL = fileURL
         self.isDocumentWindow = isDocumentWindow
@@ -2190,7 +2191,7 @@ struct MarkdownEditorView: View {
             if !floatingClassroomToolbar { Spacer(minLength: 12) }
 
             if let lessonTrailingActions {
-                lessonTrailingActions(lessonUpdateState.hasPending)
+                lessonTrailingActions(lessonUpdateState.hasPending, textKit2CommitBridge)
                     .labelStyle(.iconOnly)
                     .markdownToolbarGroup(
                         floatingClassroomToolbar ? .blue : .teal,
@@ -2381,7 +2382,8 @@ struct MarkdownEditorView: View {
                         markdownText: markdownText,
                         preferredScheme: preferredScheme,
                         documentStyle: documentStyle,
-                        workingDirectoryURL: fileURL.deletingLastPathComponent()
+                        workingDirectoryURL: fileURL.deletingLastPathComponent(),
+                        insertionBridge: lessonTrailingActions == nil ? nil : textKit2CommitBridge
                     )
                 }
 
@@ -5893,6 +5895,7 @@ struct MarkdownWebRenderModeView: View {
     let preferredScheme: ColorScheme?
     let documentStyle: MarkdownDocumentStyle
     let workingDirectoryURL: URL?
+    let insertionBridge: MarkdownTextKit2CommitBridge?
     #if os(macOS)
     @Environment(\.markdownViewportBridge) private var viewportBridge
     #endif
@@ -5901,12 +5904,14 @@ struct MarkdownWebRenderModeView: View {
         markdownText: String,
         preferredScheme: ColorScheme?,
         documentStyle: MarkdownDocumentStyle,
-        workingDirectoryURL: URL?
+        workingDirectoryURL: URL?,
+        insertionBridge: MarkdownTextKit2CommitBridge? = nil
     ) {
         self.markdownText = markdownText
         self.preferredScheme = preferredScheme
         self.documentStyle = documentStyle
         self.workingDirectoryURL = workingDirectoryURL
+        self.insertionBridge = insertionBridge
     }
 
     var body: some View {
@@ -5916,7 +5921,7 @@ struct MarkdownWebRenderModeView: View {
             preferredScheme: preferredScheme ?? colorScheme,
             documentStyle: documentStyle,
             workingDirectoryURL: workingDirectoryURL,
-            scrollSyncBridge: viewportBridge
+            scrollSyncBridge: viewportBridge, insertionBridge: insertionBridge
         )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(8)
@@ -5926,7 +5931,7 @@ struct MarkdownWebRenderModeView: View {
             preferredScheme: preferredScheme ?? colorScheme,
             documentStyle: documentStyle,
             workingDirectoryURL: workingDirectoryURL,
-            scrollSyncBridge: nil
+            scrollSyncBridge: nil, insertionBridge: insertionBridge
         )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(8)
@@ -7155,6 +7160,14 @@ struct MarkdownWebView {
     let documentStyle: MarkdownDocumentStyle
     let workingDirectoryURL: URL?
     let scrollSyncBridge: MarkdownDualScrollSyncBridge?
+    let insertionBridge: MarkdownTextKit2CommitBridge?
+
+    private func connectInsertionPosition(to webView: WKWebView) {
+        insertionBridge?.readInsertionLine = { [weak webView] in
+            guard let webView else { return nil }
+            return (try? await webView.evaluateJavaScript("window.markdownRenderer.lessonInsertionLine()")) as? Int
+        }
+    }
 }
 
 #if os(macOS)
@@ -7174,6 +7187,7 @@ extension MarkdownWebView: NSViewRepresentable {
             scrollSyncBridge: scrollSyncBridge,
             forceBootstrap: true
         )
+        connectInsertionPosition(to: webView)
         return webView
     }
 
@@ -7211,6 +7225,7 @@ extension MarkdownWebView: UIViewRepresentable {
             scrollSyncBridge: nil,
             forceBootstrap: true
         )
+        connectInsertionPosition(to: webView)
         return webView
     }
 

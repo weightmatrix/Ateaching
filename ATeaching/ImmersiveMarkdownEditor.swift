@@ -474,6 +474,11 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 ready = true
                 recordOpen("WebKit 已就绪", since: pageStarted)
                 parent.commitBridge.commitHandler = { [weak self] in self?.publishSource() }
+                parent.commitBridge.readInsertionLine = { [weak self] in
+                    guard let self, self.parent.isLessonLab, self.openedSource, let webView = self.webView else { return nil }
+                    let line = try? await webView.evaluateJavaScript("window.immersive.lessonInsertionLine()")
+                    return line as? Int
+                }
                 sync()
                 return
             }

@@ -1365,6 +1365,10 @@ let lastScrollInset
 let openingViewport
 let revealGeneration = 0
 let menuSelection
+let hasLessonInsertionPosition = false
+document.addEventListener("pointerdown", event => {
+  if (classroomHierarchy && event.target.closest?.(".cm-content")) hasLessonInsertionPosition = true
+}, true)
 let insertionToken = 0
 
 function captureInsertionTarget() {
@@ -1678,9 +1682,13 @@ window.immersive = {
     if (mainOnly) menuSelection.selection = EditorSelection.create([menuSelection.selection.main])
     window.immersive.insertFromHost(text, sourceEpoch, true, image)
   },
+  lessonInsertionLine() {
+    return editor && hasLessonInsertionPosition ? editor.state.doc.lineAt(editor.state.selection.main.head).number : null
+  },
   open(text, nextEpoch, line, bundledDiagramURL, nativeMenu = false, requiresH3ForImages = false, lessonMode = false, protectedRows = [], inset = 0) {
     const wasOpen = Boolean(editor)
     classroomHierarchy = lessonMode
+    hasLessonInsertionPosition = false
     document.documentElement.classList.toggle("md-lecture-editor", lessonMode)
     diagramURL = bundledDiagramURL
     epoch = nextEpoch
@@ -1785,6 +1793,9 @@ window.immersive = {
         EditorView.updateListener.of(update => {
           structuredLecture.update(update)
           clickDiagnostics?.transaction(update)
+          if (classroomHierarchy && update.transactions.some(tr => tr.isUserEvent("select") || tr.isUserEvent("input"))) {
+            hasLessonInsertionPosition = true
+          }
           if ((update.docChanged || update.selectionSet) &&
               !update.transactions.some(tr => tr.isUserEvent("input.type.compose"))) inputRevision++
           if (update.docChanged && !update.transactions.some(tr => tr.annotation(remote))) {

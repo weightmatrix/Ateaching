@@ -1334,7 +1334,8 @@ private struct TeachingMarkdownLabLessonPicker: View {
                                 .padding(.top, row.level == 1 ? 4 : 0)
                             } else if let uuid = UUID(uuidString: row.sourceID) {
                                 let isDone = row.status == 1
-                                let isSelected = selected.contains(uuid)
+                                let pickNumber = selected.firstIndex(of: uuid).map { $0 + 1 }
+                                let isSelected = pickNumber != nil
                                 let packageRow = HStack(spacing: 8) {
                                     Button {
                                         guard !isDone else { return }
@@ -1345,9 +1346,21 @@ private struct TeachingMarkdownLabLessonPicker: View {
                                         }
                                     } label: {
                                         HStack(spacing: 8) {
-                                            Image(systemName: isDone || isSelected ? "checkmark.circle.fill" : "circle")
-                                                .font(.system(size: 15))
-                                                .foregroundStyle(isSelected ? appHighlightBlue : (isDone ? Color.secondary.opacity(0.6) : Color.secondary))
+                                            if let pickNumber {
+                                                Text(pickNumber.formatted())
+                                                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                                    .monospacedDigit()
+                                                    .foregroundStyle(.white)
+                                                    .padding(.horizontal, 3)
+                                                    .frame(minWidth: 19, minHeight: 19)
+                                                    .background(appHighlightBlue, in: Capsule())
+                                                    .accessibilityLabel("第 \(pickNumber) 项")
+                                            } else {
+                                                Image(systemName: isDone ? "minus.circle" : "circle")
+                                                    .font(.system(size: 15))
+                                                    .foregroundStyle(.secondary)
+                                                    .frame(width: 19)
+                                            }
                                             MarkdownOutlineLabel(title: row.task, level: row.level, style: style)
                                                 .opacity(isDone ? 0.6 : 1.0)
                                             if isDone {
@@ -3193,6 +3206,7 @@ struct TeachingMarkdownCourseView: View {
     @State private var availablePlans: [URL] = []
     @State private var notebookEdit: MarkdownEditorView.SourceEdit?
     @State private var lessonSelection: CourseLessonSelection?
+    @State private var lessonInsertionLine: Int?
     @State private var pendingUpdate: CourseUpdatePresentation?
     @State private var previewFileURL: URL?
     @State private var reflectionDate: Date?
@@ -3303,11 +3317,15 @@ struct TeachingMarkdownCourseView: View {
                         )
                     },
                     lessonUpdateRefresh: lessonUpdateRefresh,
-                    lessonTrailingActions: { hasPendingUpdate in
+                    lessonTrailingActions: { hasPendingUpdate, editorBridge in
                         let floating = AppBackgroundSettingsStore.load().designStyle == .floatingLight
                         return AnyView(HStack(spacing: floating ? 2 : 6) {
                             Button("随堂", systemImage: "list.bullet.rectangle") {
-                                Task { await chooseLessonPackages(for: notebook) }
+                                Task {
+                                    editorBridge.commitPendingText()
+                                    lessonInsertionLine = await editorBridge.readInsertionLine?()
+                                    await chooseLessonPackages(for: notebook)
+                                }
                             }
                             .help("随堂")
                             .disabled(isLoadingLessonPackages)
@@ -3755,6 +3773,7 @@ struct TeachingMarkdownCourseView: View {
                 notebookPath: result.notebook.path,
                 studentName: student.name,
                 onOpenLessonChecklist: {
+                    lessonInsertionLine = nil
                     Task { await chooseLessonPackages(for: result.notebook) }
                 },
                 onUpdate: {
@@ -3849,6 +3868,7 @@ struct TeachingMarkdownCourseView: View {
 
     private func requestInsertion(_ ids: [UUID], selection: CourseLessonSelection) {
         let classDate = reflectionDate
+        let insertionLine = lessonInsertionLine
         var insertedTitles: [String] = []
         notebookEdit = MarkdownEditorView.SourceEdit(apply: { source in
             let diskData = try TeachingCloudFileAccess.read(selection.plan)
@@ -3856,7 +3876,9 @@ struct TeachingMarkdownCourseView: View {
                 throw TeachingCloudFileAccess.AccessError.changed(selection.plan.lastPathComponent)
             }
             let before = try TeachingMarkdownLabDocument(source: source)
-            let updated = try before.inserting(packageIDs: ids, from: selection.document, sourcePath: selection.sourcePath) {
+            let updated = try before.inserting(
+                packageIDs: ids, from: selection.document, sourcePath: selection.sourcePath, afterEditorLine: insertionLine
+            ) {
                 TeachingMarkdownLabDocument.rebasingInlineLinks(
                     in: $0, from: selection.plan, to: selection.notebook
                 )

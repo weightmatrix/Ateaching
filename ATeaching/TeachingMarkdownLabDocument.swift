@@ -40,7 +40,7 @@ nonisolated struct TeachingMarkdownLabDocument {
             case .invalidSourcePath(let path):
                 "教案来源须使用相对路径：\(path)。"
             case .invalidInsertion:
-                "当前随堂笔记末尾无法容纳新的独立 H3 题目，请检查未结束的代码块等结构。"
+                "当前插入位置无法容纳新的独立 H3 题目，请检查未结束的代码块等结构。"
             case .protectedHeading(let title):
                 "「\(title)」已入库。请保留它的三级标题，再保存。"
             }
@@ -592,12 +592,12 @@ nonisolated struct TeachingMarkdownLabDocument {
     }
 
     /// Adds source packages in selection order. An existing exact source link is a no-op.
-    /// When `afterLine` (1-based) is provided, inserts after that line or after the H3 package containing that line.
+    /// The optional editor line is 1-based and excludes hidden package metadata.
     func inserting(
         packageIDs: [UUID],
         from plan: Self,
         sourcePath: String,
-        afterLine: Int? = nil,
+        afterEditorLine: Int? = nil,
         rebase: (String) throws -> String = { $0 }
     ) throws -> String {
         guard Self.isRelativeSourcePath(sourcePath) else { throw DocumentError.invalidSourcePath(sourcePath) }
@@ -634,8 +634,8 @@ nonisolated struct TeachingMarkdownLabDocument {
         guard !inserted.isEmpty else { return source }
         let rebased = try rebase(segments.joined())
         let result: String
-        if let afterLine, afterLine > 0 {
-            let offset = insertionOffset(afterLine: afterLine)
+        if let afterEditorLine {
+            let offset = classroomInsertionOffset(editorLine: afterEditorLine)
             let nsSource = source as NSString
             let prefix = nsSource.substring(to: offset)
             let suffix = nsSource.substring(from: offset)
@@ -658,25 +658,30 @@ nonisolated struct TeachingMarkdownLabDocument {
         return result
     }
 
-    private func insertionOffset(afterLine lineNumber: Int) -> Int {
-        let text = source as NSString
-        guard text.length > 0 else { return 0 }
-        var currentLine = 1
+    private func classroomInsertionOffset(editorLine: Int) -> Int {
+        let stored = source as NSString
+        let visible = editorText as NSString
+        guard editorLine > 0 else { return stored.length }
         var offset = 0
-        var targetLineRange = NSRange(location: text.length, length: 0)
-        while offset < text.length {
-            let range = text.lineRange(for: NSRange(location: offset, length: 0))
-            if currentLine == lineNumber {
-                targetLineRange = range
-                break
-            }
-            offset = NSMaxRange(range)
-            currentLine += 1
+        for _ in 1..<editorLine {
+            guard offset < visible.length else { return stored.length }
+            offset = NSMaxRange(visible.lineRange(for: NSRange(location: offset, length: 0)))
         }
-        if let containing = packages.first(where: { NSLocationInRange(targetLineRange.location, $0.range) }) {
-            return NSMaxRange(containing.range)
+        let visibleHeadings = Self.sectionBoundaries(in: editorText).filter { $0.level <= 3 }
+        let headings = topLevelInsertionHeadings
+        guard visibleHeadings.count == headings.count,
+              let index = visibleHeadings.lastIndex(where: { $0.offset <= offset }),
+              visibleHeadings[index].level == headings[index].level else { return stored.length }
+        let heading = headings[index]
+        if heading.level == 3 {
+            return packages.first(where: { NSLocationInRange(heading.offset, $0.headingLine) }).map { NSMaxRange($0.range) }
+                ?? stored.length
         }
-        return NSMaxRange(targetLineRange)
+        // H1/H2 match NodeMarkdown: insert after the heading, before its existing child rows.
+        let syntax = NormalMarkdownSyntax.parse(Self.parsingInput(for: source))
+        let end = syntax.units.first(where: { $0.kind == .heading && $0.range.location == heading.offset })
+            .map { NSMaxRange($0.range) } ?? (heading.offset + 1)
+        return NSMaxRange(stored.lineRange(for: NSRange(location: min(stored.length - 1, end - 1), length: 0)))
     }
 
     private static func indexedPackages(_ packages: [Package]) -> [UUID: Package] {
