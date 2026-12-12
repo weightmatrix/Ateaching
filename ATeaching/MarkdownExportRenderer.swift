@@ -463,6 +463,7 @@ enum MarkdownExportRenderer {
         let renderScript = """
         <script>
         document.addEventListener('DOMContentLoaded', function () {
+            document.getElementById('md-root').dataset.exportCompatibility = "true";
             window.markdownRenderer.setVirtualized(false);
             \(patchScript)
         });

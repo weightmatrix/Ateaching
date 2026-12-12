@@ -209,7 +209,7 @@
         }
     }
 
-    function parse(source, inline, deferMath = false) {
+    function parse(source, inline, deferMath = false, exportCompatibility = false) {
         if (!window.marked?.Marked) {
             const text = document.createElement("span");
             text.textContent = source;
@@ -218,18 +218,40 @@
         const formulas = [];
         const rawBlocks = [];
         const parser = new window.marked.Marked({gfm: true, breaks: true});
-        parser.use({renderer: {
-            html(html, block) {
-                if (!block) return false;
-                return '<md-raw-slot data-index="' + (rawBlocks.push(html) - 1) + '"></md-raw-slot>';
-            }
-        }, extensions: [{
+        parser.use({
+            walkTokens(token) {
+                if (!exportCompatibility || token.type !== "list") return;
+                for (const item of token.items) {
+                    if (item.tokens.length !== 1) continue;
+                    const [child] = item.tokens;
+                    // An older classroom list format padded sized images
+                    // enough for CommonMark to read the image as code.
+                    if (child.codeBlockStyle === "indented"
+                        && /^!\[[^\n]*?\]\([^\n]+\)\{width=\d+\}[ \t]*$/.test(child.text)) {
+                        child.type = "paragraph";
+                        child.tokens = parser.Lexer.lexInline(child.text, parser.defaults);
+                    }
+                }
+            },
+            renderer: {
+                html(html, block) {
+                    if (!block) return false;
+                    return '<md-raw-slot data-index="' + (rawBlocks.push(html) - 1) + '"></md-raw-slot>';
+                }
+            },
+            extensions: [{
             name: "teachingMath", level: "inline",
             start(text) { return text.search(/[\\$]/); },
-            tokenizer(text) {
+            tokenizer(text, tokens) {
                 if (text[0] !== "\\" && text[0] !== "$") return;
                 const token = mathAt(text.slice(0, 8192));
-                if (token) return {...token, type: "teachingMath"};
+                if (!token) return;
+                if (exportCompatibility && token.raw.startsWith("$$")) {
+                    const before = tokens.map(previous => previous.raw).join("").split("\n").at(-1);
+                    const after = text.slice(token.raw.length).split("\n", 1)[0];
+                    if (before.trim() || after.trim()) token.display = false;
+                }
+                return {...token, type: "teachingMath"};
             },
             renderer(token) {
                 if (deferMath) {

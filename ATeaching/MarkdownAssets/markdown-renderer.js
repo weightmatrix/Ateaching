@@ -614,7 +614,7 @@
         // A marker-only line needs a space too. Fenced code above bypasses this rule.
         if (/^ {0,3}#{1,6}$/.test(markdown)) return '<p>' + escapeHTML(markdown) + '</p>';
         if (window.marked && typeof window.marked.parse === 'function') {
-            return window.markdownContent.parse(markdown, false);
+            return window.markdownContent.parse(markdown, false, false, ensureRoot().dataset.exportCompatibility === "true");
         }
         return renderBasicMarkdown(markdown);
     }
