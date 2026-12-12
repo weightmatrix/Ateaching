@@ -64,9 +64,8 @@ enum MarkdownExportRenderer {
     ) async throws -> Data {
         recordStage?("构建 Web 页面")
         let configuration = WKWebViewConfiguration()
-        configuration.setURLSchemeHandler(
-            MarkdownLocalImageLoader(directory: baseURL, compressesForExport: lightweight), forURLScheme: "ateaching-md-image"
-        )
+        let imageLoader = MarkdownLocalImageLoader(directory: baseURL, compressesForExport: lightweight)
+        configuration.setURLSchemeHandler(imageLoader, forURLScheme: "ateaching-md-image")
         let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 960, height: 1400), configuration: configuration)
         let loader = MarkdownExportWebViewLoader()
         webView.navigationDelegate = loader
@@ -125,7 +124,9 @@ enum MarkdownExportRenderer {
         recordStage?(assetsReady ? "测量页面和识别渐变" : "资源等待超时，测量页面和识别渐变")
         let contentSize = try await webView.evaluateJavaScript(pdfContentSizeScript)
         if lightweight {
-            return try await renderCompactPDF(from: webView, contentSize: contentSize, recordStage: recordStage)
+            return try await renderCompactPDF(
+                from: webView, contentSize: contentSize, exportJPEGs: imageLoader.exportJPEGs, recordStage: recordStage
+            )
         }
         let pdf = pdfConfiguration(for: webView, contentSize: contentSize)
         let hasGradientHighlight = try await webView.evaluateJavaScript("""
@@ -139,9 +140,16 @@ enum MarkdownExportRenderer {
         return try await webView.pdf(configuration: pdf)
     }
 
+    private struct LessonPDFImage: Sendable {
+        let url: String
+        let rect: CGRect
+        let clip: CGRect
+        let radius: CGFloat
+    }
+
     @MainActor
     private static func renderCompactPDF(
-        from webView: WKWebView, contentSize: Any?, recordStage: ((String) -> Void)?
+        from webView: WKWebView, contentSize: Any?, exportJPEGs: [String: Data], recordStage: ((String) -> Void)?
     ) async throws -> Data {
         let size = contentSize as? [String: NSNumber]
         let width = CGFloat(size?["width"]?.doubleValue ?? 960)
@@ -157,6 +165,8 @@ enum MarkdownExportRenderer {
         guard let breaks = result as? [Double], breaks.count >= 2 else {
             throw CocoaError(.fileReadCorruptFile)
         }
+        let images = try await lessonPDFImages(in: webView, exportJPEGs: exportJPEGs)
+        recordStage?("原生写入压缩题图（\(images.count) 处）")
         let heights = zip(breaks, breaks.dropFirst()).map { CGFloat($1 - $0) }
         var batches: [(data: Data, heights: [CGFloat])] = []
         var first = 0
@@ -181,6 +191,13 @@ enum MarkdownExportRenderer {
                   let context = CGContext(consumer: consumer, mediaBox: &mediaBox, nil) else {
                 throw CocoaError(.fileWriteUnknown)
             }
+            let compressedImages = exportJPEGs.compactMapValues { data in
+                CGDataProvider(data: data as CFData).flatMap {
+                    CGImage(jpegDataProviderSource: $0, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+                }
+            }
+            var sourceTop: CGFloat = 0
+            var nextImage = 0
             for batch in captured {
                 guard let provider = CGDataProvider(data: batch.data as CFData),
                       let document = CGPDFDocument(provider),
@@ -198,13 +215,76 @@ enum MarkdownExportRenderer {
                     context.scaleBy(x: scale, y: scale)
                     context.drawPDFPage(page)
                     context.restoreGState()
+                    let sourceBottom = sourceTop + height
+                    while nextImage < images.count, images[nextImage].clip.maxY <= sourceTop { nextImage += 1 }
+                    for image in images.dropFirst(nextImage) {
+                        if image.clip.minY >= sourceBottom { break }
+                        guard let compressed = compressedImages[image.url] else { throw CocoaError(.fileReadCorruptFile) }
+                        func onPaper(_ rect: CGRect) -> CGRect {
+                            CGRect(x: margin + rect.minX * scale, y: upperEdge - (rect.maxY - sourceTop) * scale,
+                                   width: rect.width * scale, height: rect.height * scale)
+                        }
+                        context.saveGState()
+                        context.clip(to: CGRect(x: margin, y: upperEdge - height * scale,
+                                                width: paper.width - 2 * margin, height: height * scale))
+                        let clip = onPaper(image.clip)
+                        context.addPath(CGPath(roundedRect: clip, cornerWidth: image.radius * scale,
+                                               cornerHeight: image.radius * scale, transform: nil))
+                        context.clip()
+                        context.draw(compressed, in: onPaper(image.rect))
+                        context.restoreGState()
+                    }
                     context.endPDFPage()
                     offset += height
+                    sourceTop = sourceBottom
                 }
             }
             context.closePDF()
             return output as Data
         }.value
+    }
+
+    @MainActor
+    private static func lessonPDFImages(in webView: WKWebView, exportJPEGs: [String: Data]) async throws -> [LessonPDFImage] {
+        guard !exportJPEGs.isEmpty else { return [] }
+        let result = try await webView.callAsyncJavaScript("""
+            const urls = new Set(exportURLs);
+            const px = value => parseFloat(value) || 0;
+            const results = [];
+            for (const image of document.querySelectorAll('#md-root img')) {
+                const url = image.currentSrc || image.src;
+                if (!urls.has(url) || !image.complete || !image.naturalWidth) continue;
+                const style = getComputedStyle(image);
+                if (style.visibility !== 'visible' || style.opacity !== '1' || style.transform !== 'none'
+                    || style.objectFit !== 'contain' || style.objectPosition !== '50% 50%'
+                    || image.closest('a, [style*="transform"]')) continue;
+                const box = image.getBoundingClientRect();
+                const left = px(style.borderLeftWidth) + px(style.paddingLeft);
+                const right = px(style.borderRightWidth) + px(style.paddingRight);
+                const top = px(style.borderTopWidth) + px(style.paddingTop);
+                const bottom = px(style.borderBottomWidth) + px(style.paddingBottom);
+                const w = box.width - left - right, h = box.height - top - bottom;
+                if (w <= 0 || h <= 0) continue;
+                const ratio = Math.min(w / image.naturalWidth, h / image.naturalHeight);
+                const iw = image.naturalWidth * ratio, ih = image.naturalHeight * ratio;
+                const x = box.left + left + window.scrollX, y = box.top + top + window.scrollY;
+                const radius = Math.max(0, px(style.borderTopLeftRadius) - px(style.borderLeftWidth));
+                results.push({url, rect: [x + (w - iw) / 2, y + (h - ih) / 2, iw, ih], clip: [x, y, w, h], radius});
+                // Freeze the box before swapping its bitmap for a transparent pixel. WebKit
+                // still draws the configured border and keeps the surrounding layout intact.
+                image.style.setProperty('width', (style.boxSizing === 'border-box' ? box.width : w) + 'px', 'important');
+                image.style.setProperty('height', (style.boxSizing === 'border-box' ? box.height : h) + 'px', 'important');
+                image.style.setProperty('content', 'url(data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7)', 'important');
+            }
+            return results;
+            """, arguments: ["exportURLs": Array(exportJPEGs.keys)], contentWorld: .page)
+        return (result as? [[String: Any]] ?? []).compactMap { entry -> LessonPDFImage? in
+            guard let url = entry["url"] as? String, let rect = entry["rect"] as? [Double], rect.count == 4,
+                  let clip = entry["clip"] as? [Double], clip.count == 4,
+                  let radius = entry["radius"] as? Double else { return nil }
+            return LessonPDFImage(url: url, rect: CGRect(x: rect[0], y: rect[1], width: rect[2], height: rect[3]),
+                                  clip: CGRect(x: clip[0], y: clip[1], width: clip[2], height: clip[3]), radius: radius)
+        }.sorted { $0.clip.minY < $1.clip.minY }
     }
 
     private static let lessonPageBreakScript = """

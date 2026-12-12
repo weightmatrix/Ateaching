@@ -1,10 +1,10 @@
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 
 #if os(macOS)
 import AppKit
 import CryptoKit
-import ImageIO
-import UniformTypeIdentifiers
 #endif
 
 struct NodeMarkdownImageInsertResult {
@@ -1292,15 +1292,17 @@ enum NodeMarkdownImageAssetService {
         }
     }
 
-    private static func compressedJPEGData(
-        sourceURL: URL,
-        maxPixel: CGFloat,
-        maxBytes: Int
-    ) -> Data? {
-        guard let imageSource = CGImageSourceCreateWithURL(sourceURL as CFURL, nil),
-              let originalImage = CGImageSourceCreateImageAtIndex(imageSource, 0, nil) else {
-            return nil
-        }
+    private static func compressedJPEGData(sourceURL: URL, maxPixel: CGFloat, maxBytes: Int) -> Data? {
+        guard let source = CGImageSourceCreateWithURL(sourceURL as CFURL, nil) else { return nil }
+        return NodeMarkdownJPEGCompression.encode(source, maxPixel: maxPixel, maxBytes: maxBytes)
+    }
+}
+#endif
+
+/// Shared by NodeMarkdown image import and the native picture layer in classroom PDF export.
+nonisolated enum NodeMarkdownJPEGCompression {
+    static func encode(_ imageSource: CGImageSource, maxPixel: CGFloat, maxBytes: Int) -> Data? {
+        guard let originalImage = CGImageSourceCreateImageAtIndex(imageSource, 0, nil) else { return nil }
 
         let longestEdge = CGFloat(max(originalImage.width, originalImage.height))
         let initialPixel = min(maxPixel, longestEdge)
@@ -1371,7 +1373,6 @@ enum NodeMarkdownImageAssetService {
         return data as Data
     }
 }
-#endif
 
 /// Session-local counts, rebuilt after any whole-document replacement/structural edit.
 /// Each node contributes at most one reference per physical path.

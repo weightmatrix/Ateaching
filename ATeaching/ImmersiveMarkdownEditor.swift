@@ -882,6 +882,7 @@ private final class ImmersiveMenuAction: NSObject {
 final class MarkdownLocalImageLoader: NSObject, WKURLSchemeHandler {
     private let directory: URL
     private let compressesForExport: Bool
+    private(set) var exportJPEGs: [String: Data] = [:]
     private var requests: [ObjectIdentifier: Task<Void, Never>] = [:]
 
     private let sharedImages: URL?
@@ -925,26 +926,38 @@ final class MarkdownLocalImageLoader: NSObject, WKURLSchemeHandler {
         let compressesForExport = self.compressesForExport
         let key = ObjectIdentifier(urlSchemeTask as AnyObject)
         requests[key] = Task { @MainActor [weak self] in
-            let payload = await Task.detached(priority: .utility) {
+            let (payload, exportJPEG) = await Task.detached(priority: .utility) { () -> ((Data, String)?, Data?) in
                 let image = Self.readImage(
                     rawPath: path,
                     path: path.removingPercentEncoding ?? path, directory: directory,
                     allowedRoots: [sharedImages, labRoot].compactMap { $0 },
                     lessonPlanRoot: lessonPlanRoot
                 )
-                guard compressesForExport, let image else { return image }
-                return Self.compactExportImage(image)
+                guard compressesForExport, let image else { return (image, nil) }
+                let deliveryImage = Self.compactExportImage(image)
+                return (deliveryImage, Self.nativeExportJPEG(for: deliveryImage))
             }.value
             guard !Task.isCancelled, let self, self.requests.removeValue(forKey: key) != nil else { return }
             guard let (data, type) = payload else {
                 urlSchemeTask.didFailWithError(URLError(.fileDoesNotExist))
                 return
             }
+            if let exportJPEG { self.exportJPEGs[request.absoluteString] = exportJPEG }
             urlSchemeTask.didReceive(URLResponse(url: request, mimeType: type,
                                                expectedContentLength: data.count, textEncodingName: nil))
             urlSchemeTask.didReceive(data)
             urlSchemeTask.didFinish()
         }
+    }
+
+    private nonisolated static func nativeExportJPEG(for image: (Data, String)) -> Data? {
+        // Keep transparent images on the Web renderer so their compositing stays intact.
+        guard image.1 == "image/jpeg",
+              let source = CGImageSourceCreateWithData(image.0 as CFData, nil) else { return nil }
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        guard (properties?[kCGImagePropertyOrientation] as? Int ?? 1) == 1 else { return nil }
+        if image.0.count <= 20_480 { return image.0 }
+        return NodeMarkdownJPEGCompression.encode(source, maxPixel: 640, maxBytes: 20_480) ?? image.0
     }
 
     private nonisolated static func compactExportImage(_ image: (Data, String)) -> (Data, String) {
