@@ -22,25 +22,13 @@ enum NodeMarkdownHTMLExporter {
         return Data(html.utf8)
     }
 
-    static func renderData(sourceFileURL: URL, embeddedPDFData pdfData: Data) -> Data {
+    nonisolated static func renderData(sourceFileURL: URL, embeddedPDFData pdfData: Data) -> Data {
         let title = htmlEscaped(sourceFileURL.deletingPathExtension().lastPathComponent)
         let encodedPDF = pdfData.base64EncodedString()
         return Data(documentHTML(title: title, pdfSource: "data:application/pdf;base64,\(encodedPDF)").utf8)
     }
 
-    nonisolated static func renderLinkedPDF(sourceFileURL: URL) -> Data {
-        let title = htmlEscaped(sourceFileURL.deletingPathExtension().lastPathComponent)
-        var allowed = CharacterSet.alphanumerics
-        allowed.insert(charactersIn: "-._~")
-        let name = sourceFileURL.lastPathComponent
-        let path = htmlEscaped(name.addingPercentEncoding(withAllowedCharacters: allowed) ?? name)
-        return Data(documentHTML(title: title, pdfSource: "./" + path, showsDownloadLink: true).utf8)
-    }
-
-    nonisolated private static func documentHTML(
-        title: String, pdfSource: String, showsDownloadLink: Bool = false
-    ) -> String {
-        let link = showsDownloadLink ? "<p><a href=\"\(pdfSource)\">打开随堂笔记 PDF</a></p>" : ""
+    nonisolated private static func documentHTML(title: String, pdfSource: String) -> String {
         return """
         <!doctype html>
         <html>
@@ -65,7 +53,6 @@ enum NodeMarkdownHTMLExporter {
         </style>
         </head>
         <body>
-        \(link)
         <embed
             class="pdf-export-frame"
             type="application/pdf"

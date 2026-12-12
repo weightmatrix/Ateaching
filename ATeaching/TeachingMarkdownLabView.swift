@@ -2431,7 +2431,7 @@ nonisolated enum TeachingMarkdownLabStorage {
                 sourceFileURL: notebookURL, destinationURL: target.pdf, pdfData: pdf
             )
             diagnostic.stage("写入 HTML")
-            let html = NodeMarkdownHTMLExporter.renderLinkedPDF(sourceFileURL: target.pdf)
+            let html = NodeMarkdownHTMLExporter.renderData(sourceFileURL: target.pdf, embeddedPDFData: pdf)
             try html.write(to: target.html, options: .atomic)
             diagnostic.note("HTML：\(html.count) 字节")
         }

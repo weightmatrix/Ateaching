@@ -81,7 +81,7 @@ enum MarkdownExportRenderer {
             #md-root { color: #242424 !important; overflow-wrap: anywhere; }
             #md-root :is(pre, pre code) { white-space: pre-wrap !important; }
             #md-root :is(img, svg, table, .katex-display) { max-inline-size: 100%; }
-            #md-root img { max-block-size: 1100px; object-fit: contain; }
+            #md-root :is(img, svg) { max-block-size: 1100px; object-fit: contain; }
             #md-root table { table-layout: fixed; }
             #md-root .katex-display { overflow-x: auto; }
             #md-root [data-md-layout] { color: #242424 !important; }
@@ -290,35 +290,122 @@ enum MarkdownExportRenderer {
     private static let lessonPageBreakScript = """
         const root = document.getElementById('md-root');
         const bottom = Math.min(height, Math.ceil(root.getBoundingClientRect().bottom + window.scrollY));
-        const bands = [];
-        const add = rect => {
-            if (rect.height > 0 && rect.width > 0) {
-                bands.push([Math.floor(rect.top + window.scrollY), Math.ceil(rect.bottom + window.scrollY)]);
-            }
-        };
-        root.querySelectorAll('img, svg, .katex, tr').forEach(element => add(element.getBoundingClientRect()));
+        const box = rect => [
+            Math.floor(rect.top + window.scrollY),
+            Math.ceil(rect.bottom + window.scrollY)
+        ];
+        const visible = rect => rect.width > 0 && rect.height > 0;
+        const measure = element => box(element.getBoundingClientRect());
+        const fits = ([top, end]) => end > top && end - top <= capacity;
+        const headings = 'h1, h2, h3, h4, h5, h6';
+        const objects = 'img, svg, .katex, tr';
+        const atoms = [];
+        const paragraphs = new Map();
+        const blocks = [];
+        const regions = [];
+        const regionStarts = new Map();
+        let previousSectionHeading = null;
+
+        // Match the older NodeMarkdown export: measure rendered rows, then
+        // fit whole units before considering a break between visual lines.
+        root.querySelectorAll(objects).forEach(element => {
+            const rect = element.getBoundingClientRect();
+            if (visible(rect)) atoms.push(box(rect));
+        });
         const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
         const range = document.createRange();
         for (let node; (node = walker.nextNode());) {
-            if (!node.textContent.trim() || node.parentElement.closest('.katex, svg, tr')) continue;
+            if (!node.textContent.trim() || node.parentElement.closest(objects)) continue;
+            const paragraph = node.parentElement.closest('p, li, blockquote, pre');
             range.selectNodeContents(node);
-            for (const rect of range.getClientRects()) add(rect);
+            for (const rect of range.getClientRects()) {
+                if (!visible(rect)) continue;
+                const line = box(rect);
+                atoms.push(line);
+                if (paragraph) {
+                    if (!paragraphs.has(paragraph)) paragraphs.set(paragraph, []);
+                    paragraphs.get(paragraph).push(line);
+                }
+            }
         }
-        bands.sort((a, b) => a[0] - b[0]);
-        const merged = [];
-        for (const band of bands) {
-            const previous = merged[merged.length - 1];
-            if (previous && band[0] < previous[1]) previous[1] = Math.max(previous[1], band[1]);
-            else merged.push(band);
+        const merge = (bands, sharedEdge = 0) => {
+            bands.sort((a, b) => a[0] - b[0]);
+            const merged = [];
+            for (const band of bands) {
+                const previous = merged[merged.length - 1];
+                if (previous && band[0] < previous[1] - sharedEdge) previous[1] = Math.max(previous[1], band[1]);
+                else merged.push(band.slice());
+            }
+            return merged;
+        };
+        const textRows = merge(atoms);
+        const firstEndingAfter = (bands, point) => {
+            let lo = 0, hi = bands.length;
+            while (lo < hi) {
+                const mid = (lo + hi) >>> 1;
+                if (bands[mid][1] <= point) lo = mid + 1;
+                else hi = mid;
+            }
+            return lo;
+        };
+
+        root.querySelectorAll('p, li, pre, blockquote, figure, table').forEach(element => {
+            const rect = measure(element);
+            if (fits(rect)) {
+                blocks.push(rect);
+            } else {
+                // Long paragraphs can flow across pages. Keep at least two
+                // lines together at each end when the line heights allow it.
+                const lines = merge(paragraphs.get(element) || []);
+                if (lines.length > 2) {
+                    blocks.push([lines[0][0], lines[1][1]], [lines.at(-2)[0], lines.at(-1)[1]]);
+                }
+            }
+        });
+        root.querySelectorAll(headings).forEach(element => {
+            const rect = measure(element);
+            const following = textRows[firstEndingAfter(textRows, rect[1])];
+            const group = following ? [rect[0], following[1]] : rect;
+            if (fits(group)) blocks.push(group);
+        });
+
+        for (const section of root.querySelectorAll(':scope > section[data-block-index]')) {
+            // The Web renderer paints a tint over consecutive sections.
+            // Its region key records the start/end flags at each level.
+            const key = section.dataset.lectureRegionKey;
+            const [levels, starts, ends] = key ? JSON.parse(key) : [[], [], []];
+            const layers = section.querySelectorAll(':scope > .md-web-lecture-layer');
+            levels.forEach((level, index) => {
+                const layer = layers[index];
+                if (!layer || !layer.style.borderInlineEnd) return;
+                const [top, end] = measure(layer);
+                if (starts[index]) regionStarts.set(level, previousSectionHeading?.[0] ?? top);
+                if (ends[index] && regionStarts.has(level)) {
+                    const start = regionStarts.get(level);
+                    regionStarts.delete(level);
+                    if (fits([start, end])) regions.push([start, end]);
+                }
+            });
+            const heading = section.matches(headings) ? section : section.querySelector(':scope > :is(' + headings + ')');
+            previousSectionHeading = heading ? measure(heading) : null;
         }
+
+        // The measured bounds are rounded outwards. Adjacent blocks may
+        // share one pixel without belonging to the same keep-together group.
+        const regionGroups = merge(regions, 1);
+        const blockGroups = merge(blocks.filter(fits), 1);
         const breaks = [0];
         let current = 0;
-        let index = 0;
+        const startOfCrossing = (bands, point) => {
+            const span = bands[firstEndingAfter(bands, point)];
+            return span && span[0] < point && span[0] > current + 1 ? span[0] : null;
+        };
         while (current < bottom) {
             let next = Math.min(current + capacity, bottom);
-            while (index < merged.length && merged[index][1] <= next) index++;
-            const crossing = merged[index];
-            if (crossing && crossing[0] < next && crossing[0] > current + 1 && next < bottom) next = crossing[0];
+            if (next < bottom) {
+                next = startOfCrossing(regionGroups, next) ?? startOfCrossing(blockGroups, next) ?? next;
+                next = startOfCrossing(textRows, next) ?? next;
+            }
             breaks.push(next);
             current = next;
         }
