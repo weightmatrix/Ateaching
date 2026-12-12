@@ -84,31 +84,10 @@ nonisolated enum LessonPlanStorage {
             throw LessonPlanError.unsupportedOperation
         }
         let validated = try validateName(name)
-        let finalName = validated.lowercased().hasSuffix(".csv") ? validated : "\(validated).csv"
-        let fileURL = lessonFolderURL.appendingPathComponent(finalName, isDirectory: false)
-        if fileManager.fileExists(atPath: fileURL.path) {
-            throw CocoaError(.fileWriteFileExists)
-        }
-
-        let now = Date()
-        let document = NodeMarkdownDocument(nodes: [
-            NodeMarkdownNode(
-                level: 1,
-                text: "",
-                sourceID: "",
-                sourceFile: "",
-                cache: NodeMarkdownCacheCodec.encode(mtime: now),
-                mtimeCache: now
-            )
-        ])
-        let meta = NodeMarkdownFileMeta(
-            id: UUID().uuidString,
-            title: (finalName as NSString).deletingPathExtension,
-            template: "nil",
-            createdAt: ISO8601DateFormatter().string(from: now),
-            type: "lessonplan"
-        )
-        try NodeMarkdownFileManager.write(document: document, meta: meta, to: fileURL)
+        let finalName = validated.lowercased().hasSuffix(".教案.md") ? validated : validated + ".教案.MD"
+        let fileURL = lessonFolderURL.appendingPathComponent(finalName)
+        let title = TeachingMarkdownFileName.stem(fileURL)
+        try Data("# \(title)\n\n".utf8).write(to: fileURL, options: .withoutOverwriting)
         return fileURL
     }
 
@@ -127,6 +106,10 @@ nonisolated enum LessonPlanStorage {
         let finalName: String
         if isDirectory.boolValue {
             finalName = validated
+        } else if itemURL.pathExtension.lowercased() == "md" {
+            let base = validated.lowercased().hasSuffix(".md")
+                ? TeachingMarkdownFileName.stem(URL(fileURLWithPath: validated)) : validated
+            finalName = base + TeachingMarkdownFileName.Kind.plan.rawValue
         } else {
             finalName = validated.lowercased().hasSuffix(".csv") ? validated : "\(validated).csv"
         }

@@ -745,7 +745,7 @@ nonisolated struct TeachingMarkdownLabDocument {
             var checked = Set<String>()
             for path in dirtyPaths where !checked.contains(path) {
                 let exact = chapters.filter { $0.sourcePath == path }
-                let matches = exact.isEmpty ? chapters.filter { "教案/\($0.url.lastPathComponent)" == path } : exact
+                let matches = exact.isEmpty ? chapters.filter { "教案/\(TeachingMarkdownFileName.legacyPlanFilename($0.url))" == path } : exact
                 guard matches.count == 1, let chapter = matches.first else { continue }
                 checked.insert(path)
                 let update = try Self(
@@ -754,7 +754,7 @@ nonisolated struct TeachingMarkdownLabDocument {
                 )
                 if !update.items.isEmpty { return update }
             }
-            let path = chapters.first { $0.url == defaultPlan }?.sourcePath ?? "教案/\(defaultPlan.lastPathComponent)"
+            let path = chapters.first { $0.url == defaultPlan }?.sourcePath ?? "教案/\(TeachingMarkdownFileName.legacyPlanFilename(defaultPlan))"
             guard !checked.contains(path) else { return nil }
             let update = try Self(
                 notebook: notebook, plan: readPlan(defaultPlan), notebookURL: notebookURL,
@@ -789,7 +789,7 @@ nonisolated struct TeachingMarkdownLabDocument {
             self.plan = plan
             self.notebookURL = notebookURL
             self.planURL = planURL
-            let path = linkedSourcePath ?? "教案/\(planURL.lastPathComponent)"
+            let path = linkedSourcePath ?? "教案/\(TeachingMarkdownFileName.legacyPlanFilename(planURL))"
             sourcePath = path
             let originals = TeachingMarkdownLabDocument.indexedPackages(plan.packages)
             items = try notebook.packages.enumerated().compactMap { index, package in
@@ -860,7 +860,7 @@ nonisolated struct TeachingMarkdownLabDocument {
             resolutions: [Int: ConflictResolution] = [:]
         ) throws -> (notebook: String, plan: String, targetPlan: String, updated: Int, inserted: Int) {
             let samePlan = targetPlanURL.standardizedFileURL == planURL.standardizedFileURL
-            let targetSourcePath = targetLinkedSourcePath ?? (samePlan ? sourcePath : "教案/\(targetPlanURL.lastPathComponent)")
+            let targetSourcePath = targetLinkedSourcePath ?? (samePlan ? sourcePath : "教案/\(TeachingMarkdownFileName.legacyPlanFilename(targetPlanURL))")
             let planText = NSMutableString(string: plan.source)
             let notebookText = NSMutableString(string: notebook.source)
             let originals = TeachingMarkdownLabDocument.indexedPackages(plan.packages)

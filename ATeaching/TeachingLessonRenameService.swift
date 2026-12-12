@@ -129,8 +129,13 @@ enum TeachingLessonRenameService {
         guard fileManager.fileExists(atPath: source.path, isDirectory: &isDirectory) else {
             throw CocoaError(.fileNoSuchFile)
         }
-        let oldRelative = relativePath(source, under: lessonRoot)
-        let newRelative = relativePath(destination, under: lessonRoot)
+        func linkedPath(_ url: URL) -> String {
+            let linked = isDirectory.boolValue ? url : url.deletingLastPathComponent()
+                .appendingPathComponent(TeachingMarkdownFileName.legacyPlanFilename(url))
+            return relativePath(linked, under: lessonRoot)
+        }
+        let oldRelative = linkedPath(source)
+        let newRelative = linkedPath(destination)
         if isDirectory.boolValue {
             return PathChange(
                 oldRelativePath: oldRelative,
@@ -271,8 +276,8 @@ enum TeachingLessonRenameService {
         fileManager: FileManager
     ) throws {
         if change.renamedLessonFolder == nil {
-            let sourceAssets = source.deletingPathExtension()
-            let destinationAssets = destination.deletingPathExtension()
+            let sourceAssets = source.deletingLastPathComponent().appendingPathComponent(TeachingMarkdownFileName.stem(source))
+            let destinationAssets = destination.deletingLastPathComponent().appendingPathComponent(TeachingMarkdownFileName.stem(destination))
             var isDirectory: ObjCBool = false
             if fileManager.fileExists(atPath: sourceAssets.path, isDirectory: &isDirectory), isDirectory.boolValue {
                 moves.append(Move(source: sourceAssets, destination: destinationAssets))

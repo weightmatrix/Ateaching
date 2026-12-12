@@ -64,6 +64,7 @@ struct SingleListDocumentEditorView: View {
         onClose: (() -> Void)? = nil,
         onSaveCourseExport: (() -> Void)? = nil
     ) {
+        let fileURL = ArchiveStorage.preferredSingleListDocument(fileURL)
         self.fileURL = fileURL
         self.externalExportImageToken = externalExportImageToken
         self.showsReflectionSiblingNavigation = showsReflectionSiblingNavigation
@@ -113,7 +114,7 @@ struct SingleListDocumentEditorView: View {
                     modalActionBar(onClose: onClose)
                 }
 
-                Text(meta.title.isEmpty ? currentFileURL.deletingPathExtension().lastPathComponent : meta.title)
+                Text(meta.title.isEmpty ? TeachingMarkdownFileName.stem(currentFileURL) : meta.title)
                     .font(.custom(titleStyle.fontName, size: titleStyle.fontSize))
                     .foregroundStyle(colorFromHex(titleStyle.colorHex))
                     .lineLimit(2)
@@ -129,7 +130,7 @@ struct SingleListDocumentEditorView: View {
                         } label: {
                             Image(systemName: "chevron.left")
                         }
-                        .appGlassButtonStyle()
+                        .buttonStyle(SingleListFloatingButtonStyle())
                         .disabled(reflectionSiblingFiles.count < 2)
 
                         Button {
@@ -137,7 +138,7 @@ struct SingleListDocumentEditorView: View {
                         } label: {
                             Image(systemName: "chevron.right")
                         }
-                        .appGlassButtonStyle()
+                        .buttonStyle(SingleListFloatingButtonStyle())
                         .disabled(reflectionSiblingFiles.count < 2)
 
                         Spacer()
@@ -147,7 +148,7 @@ struct SingleListDocumentEditorView: View {
                         } label: {
                             Label("导出", systemImage: "square.and.arrow.up.on.square")
                         }
-                        .appGlassButtonStyle()
+                        .buttonStyle(SingleListFloatingButtonStyle())
                     }
                     .padding(.horizontal, editorHorizontalPadding)
                     .padding(.bottom, 8)
@@ -222,7 +223,7 @@ struct SingleListDocumentEditorView: View {
                     Button { showSearchPopover.toggle() } label: {
                         Image(systemName: "magnifyingglass")
                     }
-                    .appGlassButtonStyle()
+                    .buttonStyle(SingleListFloatingButtonStyle())
                     .help("搜索")
                     .popover(isPresented: $showSearchPopover) {
                         searchPanel
@@ -233,7 +234,7 @@ struct SingleListDocumentEditorView: View {
                     Button { toggleScheme() } label: {
                         Image(systemName: "circle.lefthalf.filled")
                     }
-                    .appGlassButtonStyle()
+                    .buttonStyle(SingleListFloatingButtonStyle())
                     .help("深浅色")
                 }
 
@@ -241,7 +242,7 @@ struct SingleListDocumentEditorView: View {
                     Button { showTOCPopover.toggle() } label: {
                         Image(systemName: "list.bullet.rectangle")
                     }
-                    .appGlassButtonStyle()
+                    .buttonStyle(SingleListFloatingButtonStyle())
                     .help("TOC")
                     .popover(isPresented: $showTOCPopover) {
                         tocPanel
@@ -252,7 +253,7 @@ struct SingleListDocumentEditorView: View {
                     Button { exportAsImage() } label: {
                         Image(systemName: "square.and.arrow.up.on.square")
                     }
-                    .appGlassButtonStyle(.prominent)
+                    .buttonStyle(SingleListFloatingButtonStyle(prominent: true))
                     .help("导出图片")
                 }
 
@@ -260,7 +261,7 @@ struct SingleListDocumentEditorView: View {
                     Button { saveAfterCommittingEditor() } label: {
                         Image(systemName: saveIconName)
                     }
-                    .appGlassButtonStyle(.prominent)
+                    .buttonStyle(SingleListFloatingButtonStyle(prominent: true))
                     .help("保存")
                     .keyboardShortcut("s", modifiers: .command)
                 }
@@ -325,7 +326,7 @@ struct SingleListDocumentEditorView: View {
                 } label: {
                     Label("关闭", systemImage: "xmark")
                 }
-                .appGlassButtonStyle()
+                .buttonStyle(SingleListFloatingButtonStyle())
 
                 if let onRequestToggleStudentInfo {
                     Button(action: onRequestToggleStudentInfo) {
@@ -334,7 +335,7 @@ struct SingleListDocumentEditorView: View {
                             systemImage: studentInfoToggleTitle == "课反" ? "doc.text" : "person.text.rectangle"
                         )
                     }
-                    .appGlassButtonStyle()
+                    .buttonStyle(SingleListFloatingButtonStyle())
                     .disabled(studentInfoToggleDisabled)
                 }
 
@@ -344,7 +345,7 @@ struct SingleListDocumentEditorView: View {
                     } label: {
                         Label("上一个", systemImage: "chevron.left")
                     }
-                    .appGlassButtonStyle()
+                    .buttonStyle(SingleListFloatingButtonStyle())
                     .disabled(reflectionSiblingFiles.count < 2)
 
                     Button {
@@ -352,7 +353,7 @@ struct SingleListDocumentEditorView: View {
                     } label: {
                         Label("下一个", systemImage: "chevron.right")
                     }
-                    .appGlassButtonStyle()
+                    .buttonStyle(SingleListFloatingButtonStyle())
                     .disabled(reflectionSiblingFiles.count < 2)
                 }
 
@@ -362,7 +363,7 @@ struct SingleListDocumentEditorView: View {
                     } label: {
                         Label("回收", systemImage: "trash")
                     }
-                    .appGlassButtonStyle()
+                    .buttonStyle(SingleListFloatingButtonStyle())
                     .disabled(isLoading)
                 }
 
@@ -371,7 +372,7 @@ struct SingleListDocumentEditorView: View {
                 Button { showSearchPopover.toggle() } label: {
                     Image(systemName: "magnifyingglass")
                 }
-                .appGlassButtonStyle()
+                .buttonStyle(SingleListFloatingButtonStyle())
                 .help("搜索")
                 .popover(isPresented: $showSearchPopover) {
                     searchPanel
@@ -380,13 +381,13 @@ struct SingleListDocumentEditorView: View {
                 Button { toggleScheme() } label: {
                     Image(systemName: "circle.lefthalf.filled")
                 }
-                .appGlassButtonStyle()
+                .buttonStyle(SingleListFloatingButtonStyle())
                 .help("深浅色")
 
                 Button { showTOCPopover.toggle() } label: {
                     Image(systemName: "list.bullet.rectangle")
                 }
-                .appGlassButtonStyle()
+                .buttonStyle(SingleListFloatingButtonStyle())
                 .help("目录")
                 .popover(isPresented: $showTOCPopover) {
                     tocPanel
@@ -395,12 +396,12 @@ struct SingleListDocumentEditorView: View {
                 Button { exportAsImage() } label: {
                     Label("导出", systemImage: "square.and.arrow.up.on.square")
                 }
-                .appGlassButtonStyle(.prominent)
+                .buttonStyle(SingleListFloatingButtonStyle(prominent: true))
 
                 Button { saveAfterCommittingEditor() } label: {
                     Label("保存", systemImage: saveIconName)
                 }
-                .appGlassButtonStyle(.prominent)
+                .buttonStyle(SingleListFloatingButtonStyle(prominent: true))
                 .keyboardShortcut("s", modifiers: .command)
             }
             .padding(.horizontal, 14)
@@ -455,8 +456,8 @@ struct SingleListDocumentEditorView: View {
             let loaded = try ArchiveStorage.readSingleListDocument(fileURL: currentFileURL)
             rows = loaded.0
             meta = loaded.1
-            styleMap = ArchiveStorage.singleListTemplateStyleMap(templateID: meta.templateID)
-            titleStyle = ArchiveStorage.singleListTemplateTitleStyle(templateID: meta.templateID)
+            styleMap = meta.fieldStyles.merging(ArchiveStorage.singleListTemplateStyleMap(templateID: meta.templateID)) { _, current in current }
+            titleStyle = meta.titleStyle ?? ArchiveStorage.singleListTemplateTitleStyle(templateID: meta.templateID)
             activeEditingRowID = loaded.0.first?.id
             refreshReflectionSiblingFiles()
             saveState = .clean
@@ -474,7 +475,7 @@ struct SingleListDocumentEditorView: View {
         guard !isLoading, !didRecycleFile else { return false }
         do {
             saveState = .saving
-            let currentTitle = currentFileURL.deletingPathExtension().lastPathComponent
+            let currentTitle = TeachingMarkdownFileName.stem(currentFileURL)
             meta.title = currentTitle
             try ArchiveStorage.writeSingleListDocument(fileURL: currentFileURL, rows: rows, meta: meta)
             statusMessage = "已保存"
@@ -562,8 +563,7 @@ struct SingleListDocumentEditorView: View {
     }
 
     private func isReflectionFile(_ url: URL) -> Bool {
-        url.pathExtension.lowercased() == "csv"
-            && url.lastPathComponent.hasPrefix("上课信息_")
+        TeachingMarkdownFileName.isReflection(url)
     }
 
     private func refreshReflectionSiblingFiles() {
@@ -571,13 +571,14 @@ struct SingleListDocumentEditorView: View {
             reflectionSiblingFiles = []
             return
         }
-        reflectionSiblingFiles = ((try? FileManager.default.contentsOfDirectory(
+        let siblings = ((try? FileManager.default.contentsOfDirectory(
             at: currentFileURL.deletingLastPathComponent(),
             includingPropertiesForKeys: nil,
             options: [.skipsHiddenFiles]
         )) ?? [])
         .filter(isReflectionFile)
-        .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+        reflectionSiblingFiles = TeachingMarkdownFileName.preferredCopies(siblings, kind: .table, legacyExtension: "csv")
+            .sorted { TeachingMarkdownFileName.stem($0) < TeachingMarkdownFileName.stem($1) }
     }
 
     private func stepReflectionFile(delta: Int) {
@@ -732,7 +733,7 @@ struct SingleListDocumentEditorView: View {
         let exportView = SingleListExportSnapshotView(
             rows: rows,
             styleMap: styleMap,
-            title: meta.title.isEmpty ? currentFileURL.deletingPathExtension().lastPathComponent : meta.title,
+            title: meta.title.isEmpty ? TeachingMarkdownFileName.stem(currentFileURL) : meta.title,
             titleStyle: titleStyle
         )
         guard let data = TeachingTableImageExport.png(exportView, width: 1200) else {
@@ -743,7 +744,7 @@ struct SingleListDocumentEditorView: View {
     }
 
     private func sanitizedExportFilename() -> String {
-        let rawTitle = meta.title.isEmpty ? currentFileURL.deletingPathExtension().lastPathComponent : meta.title
+        let rawTitle = meta.title.isEmpty ? TeachingMarkdownFileName.stem(currentFileURL) : meta.title
         let fallback = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "单列表格" : rawTitle
         let invalidCharacters = CharacterSet(charactersIn: "/\\:?%*|\"<>")
         let sanitized = fallback.components(separatedBy: invalidCharacters).joined(separator: "-")
@@ -782,6 +783,22 @@ func colorFromHex(_ hex: String) -> Color {
     let g = Double((int >> 8) & 0xFF) / 255.0
     let b = Double(int & 0xFF) / 255.0
     return Color(red: r, green: g, blue: b)
+}
+
+private struct SingleListFloatingButtonStyle: ButtonStyle {
+    var prominent = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 11)
+        return configuration.label
+            .font(.system(size: 12, weight: .medium))
+            .padding(.horizontal, 9)
+            .frame(minHeight: 28)
+            .background(appHighlightBlue.opacity(prominent ? 0.20 : 0), in: shape)
+            .floatingLightGlass(in: shape)
+            .contentShape(shape)
+            .opacity(configuration.isPressed ? 0.72 : 1)
+    }
 }
 
 struct SingleListMarkdownContentEditor: View {
@@ -865,7 +882,7 @@ private struct SingleListFullMarkdownEditor: View {
             var source = MarkdownEditorSource()
             source.text = text
             return source
-        } set: { text = $0.text }
+        } set: { text = TeachingSingleListMarkdown.constrainedContent($0.text) }
     }
 
     private var style: MarkdownDocumentStyle {

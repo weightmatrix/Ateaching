@@ -185,8 +185,19 @@ private enum ATeachingLaunchBootstrapper {
         didBootstrap = true
         TeachingCloudSyncStatus.shared.start()
 
-        Task(priority: .utility) {
-            _ = try? ArchiveStorage.ensureArchiveRoot()
+        Task.detached(priority: .utility) {
+            do {
+                let root = try ArchiveStorage.ensureWorkspace()
+                let report = TeachingSingleListMigration.run(in: root)
+                if report.reflections + report.tables + report.templates + report.plans + report.notebooks > 0
+                    || !report.failures.isEmpty {
+                    let counts = "课反 \(report.reflections)，模板文档 \(report.tables)，模板 \(report.templates)，教案 \(report.plans)，随堂笔记 \(report.notebooks)。"
+                    try TeachingSingleListMigration.writeReport(counts + "\n\n" + report.failures.joined(separator: "\n"), root: root)
+                }
+            } catch {
+                try? TeachingSingleListMigration.writeReport(error.localizedDescription, root: nil)
+                TeachingDebugLogStore.append(error.localizedDescription, category: "Markdown 迁移", force: true)
+            }
         }
         MarkdownFontCatalog.shared.prewarmIfNeeded()
         TeachingBackupScheduler.shared.bootstrapIfNeeded()

@@ -40,7 +40,7 @@ struct SingleListTemplateEditorView: View {
             .padding(.horizontal, 18)
             .padding(.vertical, 8)
 
-            Text(meta.title.isEmpty ? fileURL.deletingPathExtension().lastPathComponent : meta.title)
+            Text(meta.title.isEmpty ? TeachingMarkdownFileName.stem(fileURL) : meta.title)
                 .font(.custom((meta.titleStyle ?? .titleDefault).fontName, size: (meta.titleStyle ?? .titleDefault).fontSize))
                 .foregroundStyle(colorFromConfigToken((meta.titleStyle ?? .titleDefault).colorHex))
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -141,7 +141,7 @@ struct SingleListTemplateEditorView: View {
     private func save() {
         guard !isLoading else { return }
         do {
-            meta.title = fileURL.deletingPathExtension().lastPathComponent
+            meta.title = TeachingMarkdownFileName.stem(fileURL)
             try ArchiveStorage.writeSingleListTemplate(fileURL: fileURL, rows: rows, meta: meta)
             let currentSchema = schemaSignature(rows)
             let updatedCount: Int

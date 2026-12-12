@@ -846,7 +846,7 @@ private struct TeachingNotebookMarkdownMigrationActionView: View {
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("将扫描全部学生目录下的「随堂笔记_*.csv」，生成同目录「随堂笔记·<学生名>.md」并保留原 CSV 文件不删。")
+            Text("将扫描全部学生目录下的「随堂笔记_*.csv」，生成同目录「随堂笔记·<学生名>.随堂.MD」并保留原 CSV 文件不删。")
         }
     }
 
@@ -1081,7 +1081,8 @@ nonisolated enum TeachingNodeToMarkdownMigrationService {
                     let relativeMD = replaceCSVExtensionWithMD(relativePath)
                     let destURL = targetRoot.appendingPathComponent(relativeMD, isDirectory: false)
                     try fm.createDirectory(at: destURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    try Data(converted.markdown.utf8).write(to: destURL, options: .atomic)
+                    guard !fm.fileExists(atPath: destURL.path) else { continue }
+                    try Data(converted.markdown.utf8).write(to: destURL, options: .withoutOverwriting)
                     if let folder = TeachingMarkdownLabStorage.lessonPlanFolder(for: destURL) {
                         touchedLessonFolders.insert(folder)
                     } else if let labDoc = try? TeachingMarkdownLabDocument(source: converted.markdown) {
@@ -1158,8 +1159,9 @@ nonisolated enum TeachingNodeToMarkdownMigrationService {
                         ? String(stem.dropFirst("随堂笔记_".count)).trimmingCharacters(in: .whitespacesAndNewlines)
                         : ""
                     let studentName = extractedName.isEmpty ? folder.lastPathComponent : extractedName
-                    let destURL = folder.appendingPathComponent("随堂笔记·\(studentName).md", isDirectory: false)
-                    try Data(converted.markdown.utf8).write(to: destURL, options: .atomic)
+                    let destURL = folder.appendingPathComponent("随堂笔记·\(studentName).随堂.MD", isDirectory: false)
+                    guard !fm.fileExists(atPath: destURL.path) else { continue }
+                    try Data(converted.markdown.utf8).write(to: destURL, options: .withoutOverwriting)
                     convertedStudentCount += 1
                     h3PackageCount += converted.h3Count
                 } catch {
@@ -1299,7 +1301,7 @@ nonisolated enum TeachingNodeToMarkdownMigrationService {
             }
 
             guard !sections.isEmpty else { continue }
-            let mergedURL = folder.appendingPathComponent("\(lessonName).md", isDirectory: false)
+            let mergedURL = folder.appendingPathComponent("\(lessonName).教案.MD", isDirectory: false)
             var mergedContent = sections.joined(separator: "\n\n") + "\n"
 
             // 合并图片：在 <教案文件夹>/<教案名>/Pic 下收集所有图片并改写引用路径
@@ -1553,7 +1555,7 @@ nonisolated enum TeachingNodeToMarkdownMigrationService {
     ) throws -> HighSchoolPhysicsFinalizeReport {
         let fm = FileManager.default
         let folder = lessonRoot.appendingPathComponent("高中物理", isDirectory: true)
-        let plan = folder.appendingPathComponent("高中物理.md")
+        let plan = folder.appendingPathComponent("高中物理.教案.MD")
         let assetFolder = folder.appendingPathComponent("高中物理", isDirectory: true)
         let options: FileManager.DirectoryEnumerationOptions = [.skipsHiddenFiles]
         let assetEntries = try fm.contentsOfDirectory(at: assetFolder, includingPropertiesForKeys: [.isDirectoryKey], options: options)
@@ -1675,7 +1677,7 @@ nonisolated enum TeachingNodeToMarkdownMigrationService {
             if let root = try? LessonPlanStorage.lessonPlanRootURL() {
                 let mergedInFolder = root
                     .appendingPathComponent(lessonName, isDirectory: true)
-                    .appendingPathComponent("\(lessonName).md", isDirectory: false)
+                    .appendingPathComponent("\(lessonName).教案.MD", isDirectory: false)
                 if FileManager.default.fileExists(atPath: mergedInFolder.path) {
                     return "教案/\(lessonName).md"
                 }

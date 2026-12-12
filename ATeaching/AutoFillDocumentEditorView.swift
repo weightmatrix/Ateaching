@@ -14,7 +14,7 @@ struct AutoFillDocumentEditorView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Text(meta.title.isEmpty ? fileURL.deletingPathExtension().lastPathComponent : meta.title)
+            Text(meta.title.isEmpty ? TeachingMarkdownFileName.stem(fileURL) : meta.title)
                 .font(.custom(titleStyle.fontName, size: titleStyle.fontSize))
                 .foregroundStyle(autoFillColorFromHex(titleStyle.colorHex))
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -97,8 +97,8 @@ struct AutoFillDocumentEditorView: View {
             let loaded = try ArchiveStorage.readAutoFillDocument(fileURL: fileURL)
             rows = loaded.0
             meta = loaded.1
-            styleMap = ArchiveStorage.singleListTemplateStyleMap(templateID: meta.templateID)
-            titleStyle = ArchiveStorage.singleListTemplateTitleStyle(templateID: meta.templateID)
+            styleMap = meta.fieldStyles.merging(ArchiveStorage.singleListTemplateStyleMap(templateID: meta.templateID)) { _, current in current }
+            titleStyle = meta.titleStyle ?? ArchiveStorage.singleListTemplateTitleStyle(templateID: meta.templateID)
             isLoading = false
         } catch {
             statusMessage = error.localizedDescription
@@ -109,7 +109,7 @@ struct AutoFillDocumentEditorView: View {
     private func save() {
         guard !isLoading else { return }
         do {
-            meta.title = fileURL.deletingPathExtension().lastPathComponent
+            meta.title = TeachingMarkdownFileName.stem(fileURL)
             try ArchiveStorage.writeAutoFillDocument(fileURL: fileURL, rows: rows, meta: meta)
             statusMessage = "已保存"
         } catch {

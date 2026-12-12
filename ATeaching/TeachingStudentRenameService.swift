@@ -331,7 +331,10 @@ enum TeachingStudentRenameService {
             at: folder,
             includingPropertiesForKeys: [.isRegularFileKey],
             options: [.skipsHiddenFiles]
-        ).filter { $0.pathExtension.lowercased() == "csv" }
+        ).filter {
+            $0.pathExtension.lowercased() == "csv" || TeachingMarkdownFileName.isKind($0, .table) ||
+                TeachingMarkdownFileName.isKind($0, .notebook)
+        }
 
         for source in files {
             let fileName = source.lastPathComponent
@@ -341,8 +344,12 @@ enum TeachingStudentRenameService {
 
             if fileName == "随堂笔记_\(oldName).CSV" {
                 destinationName = "随堂笔记_\(newName).CSV"
-            } else if fileName == "学生信息_\(oldName).CSV" {
-                destinationName = "学生信息_\(newName).CSV"
+            } else if TeachingMarkdownFileName.isKind(source, .notebook),
+                      TeachingMarkdownFileName.stem(source) == "随堂笔记·\(oldName)" {
+                destinationName = "随堂笔记·\(newName)" + TeachingMarkdownFileName.Kind.notebook.rawValue
+            } else if TeachingMarkdownFileName.stem(source) == "学生信息_\(oldName)" {
+                let suffix = String(fileName.dropFirst(TeachingMarkdownFileName.stem(source).count))
+                destinationName = "学生信息_\(newName)" + suffix
                 nameKeyID = studentNameKeyID
                 legacyNameKeys = ["姓名", "学生姓名", "name", "studentname"]
             } else if fileName.hasPrefix("上课信息_\(oldName)_") {
@@ -364,8 +371,9 @@ enum TeachingStudentRenameService {
                 legacyNameKeys = ["姓名", "学生姓名", "name", "studentname"]
             }
 
-            if destinationName != nil || shouldUpdateStudentInfo || shouldUpdateClassInfo {
-                let title = destinationName.map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent }
+            if !TeachingMarkdownFileName.isKind(source, .notebook),
+               destinationName != nil || shouldUpdateStudentInfo || shouldUpdateClassInfo {
+                let title = destinationName.map { TeachingMarkdownFileName.stem(URL(fileURLWithPath: $0)) }
                 let rewrite = try makeCSVRewrite(
                     url: source,
                     newTitle: title,
@@ -395,6 +403,18 @@ enum TeachingStudentRenameService {
         let originalData = try Data(contentsOf: url)
         guard let text = String(data: originalData, encoding: .utf8) else {
             throw RenameError.unreadableCSV(url.path)
+        }
+        if TeachingMarkdownFileName.isKind(url, .table) {
+            let (header, originalFields) = try TeachingSingleListMarkdown.read(text)
+            var fields = originalFields
+            let index = fields.firstIndex { $0.0.id == nameKeyID }
+                ?? fields.firstIndex { legacyNameKeys.contains($0.0.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    .folding(options: [.caseInsensitive, .widthInsensitive], locale: .current).lowercased()) }
+            if let index { fields[index].1 = newName }
+            let updated = try TeachingSingleListMarkdown.render(
+                title: newTitle ?? TeachingMarkdownFileName.stem(url), header: header, fields: fields
+            )
+            return FileRewrite(url: url, originalData: originalData, updatedData: Data(updated.utf8))
         }
         var rows = ArchiveStorage.parseCSVRowsForMigration(text)
 

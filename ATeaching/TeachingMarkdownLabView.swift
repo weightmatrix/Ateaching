@@ -60,7 +60,7 @@ struct TeachingMarkdownLabView: View {
                             set: { lessonPlan = $0 }
                         )) {
                             ForEach(availableLessonPlans, id: \.self) { url in
-                                Text(url.deletingPathExtension().lastPathComponent).tag(url)
+                                Text(TeachingMarkdownFileName.stem(url)).tag(url)
                             }
                         }
                         .labelsHidden()
@@ -224,19 +224,22 @@ struct TeachingMarkdownLabView: View {
             set: { if !$0 { classInfoSheetURL = nil } }
         )) {
             if let url = classInfoSheetURL {
-                VStack(spacing: 0) {
-                    HStack {
-                        Text(url.deletingPathExtension().lastPathComponent)
-                            .font(.headline)
-                        Spacer()
-                        Button("完成") { classInfoSheetURL = nil }
+                if TeachingMarkdownFileName.isKind(url, .table) {
+                    SingleListDocumentEditorView(fileURL: url, onClose: { classInfoSheetURL = nil })
+                        .frame(minWidth: 520, minHeight: 420)
+                } else {
+                    VStack(spacing: 0) {
+                        HStack {
+                            Text(TeachingMarkdownFileName.stem(url)).font(.headline)
+                            Spacer()
+                            Button("完成") { classInfoSheetURL = nil }
+                        }
+                        .padding()
+                        Divider()
+                        MarkdownEditorView(fileURL: url, isEmbedded: true).id(url)
                     }
-                    .padding()
-                    Divider()
-                    MarkdownEditorView(fileURL: url, isEmbedded: true)
-                        .id(url)
+                    .frame(minWidth: 520, minHeight: 420)
                 }
-                .frame(minWidth: 520, minHeight: 420)
             }
         }
         .alert("试验课堂操作失败", isPresented: Binding(
@@ -417,7 +420,7 @@ struct TeachingMarkdownLabView: View {
             availableLessonPlans = try TeachingMarkdownLabStorage.lessonPlans()
             lessonPlan = created
             showingLessonPlan = true
-            updateStatus = "已新建教案「\(created.deletingPathExtension().lastPathComponent)」。"
+            updateStatus = "已新建教案「\(TeachingMarkdownFileName.stem(created))」。"
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -432,7 +435,7 @@ struct TeachingMarkdownLabView: View {
             var parts = ["完成清单 \(result.completedCount) 项"]
             if result.updatedCount > 0 { parts.append("同步 \(result.updatedCount) 题") }
             if result.removedCount > 0 { parts.append("清理已删母本 \(result.removedCount) 题") }
-            if result.classInfoCreated { parts.append("已建当日上课信息") }
+            if result.classInfoCreated { parts.append("已建当日课反") }
             updateStatus = "开课就绪：" + parts.joined(separator: "，") + "。"
         } catch {
             errorMessage = error.localizedDescription
@@ -521,7 +524,7 @@ struct TeachingMarkdownLabView: View {
                 plan = try TeachingMarkdownLabStorage.lessonPlan()
             }
             lessonPlan = plan
-            let sourcePath = "教案/\(plan.lastPathComponent)"
+            let sourcePath = "教案/\(TeachingMarkdownFileName.legacyPlanFilename(plan))"
             let (document, completed) = try await Task.detached(priority: .userInitiated) {
                 let data = try TeachingCloudFileAccess.read(plan)
                 guard let source = String(data: data, encoding: .utf8) else {
@@ -565,7 +568,7 @@ struct TeachingMarkdownLabView: View {
                 student: student
             )
             updateStatus = relativeToPackage == nil
-                ? "已将题目移至「\(toPlan.deletingPathExtension().lastPathComponent)」并同步清单。"
+                ? "已将题目移至「\(TeachingMarkdownFileName.stem(toPlan))」并同步清单。"
                 : "已调整教案题目顺序并同步清单。"
             Task { await chooseLessonPackages(for: notebook, plan: fromPlan) }
         } catch {
@@ -667,7 +670,7 @@ struct TeachingMarkdownLabView: View {
                 if let student {
                     try TeachingMarkdownLabStorage.syncStudentCompletionChecklist(for: student, planURL: targetPlanURL)
                 }
-                updateStatus = "已回写 \(result.updated) 题，新入库 \(result.inserted) 题至「\(targetPlanURL.deletingPathExtension().lastPathComponent)」。"
+                updateStatus = "已回写 \(result.updated) 题，新入库 \(result.inserted) 题至「\(TeachingMarkdownFileName.stem(targetPlanURL))」。"
             }
         }, reloadAfterSave: true)
     }
@@ -869,7 +872,7 @@ private struct TeachingMarkdownLabUpdatePicker: View {
                     if availablePlans.count > 1 {
                         Picker("目标教案", selection: $targetPlanURL) {
                             ForEach(availablePlans, id: \.self) { url in
-                                Text(url.deletingPathExtension().lastPathComponent).tag(url)
+                                Text(TeachingMarkdownFileName.stem(url)).tag(url)
                             }
                         }
                     }
@@ -1185,15 +1188,15 @@ private struct TeachingMarkdownLabLessonPicker: View {
                                 onSelectPlan(url)
                             } label: {
                                 if url == currentPlan {
-                                    Label(url.deletingPathExtension().lastPathComponent, systemImage: "checkmark")
+                                    Label(TeachingMarkdownFileName.stem(url), systemImage: "checkmark")
                                 } else {
-                                    Text(url.deletingPathExtension().lastPathComponent)
+                                    Text(TeachingMarkdownFileName.stem(url))
                                 }
                             }
                         }
                     } label: {
                         HStack(spacing: 5) {
-                            Text(currentPlan.deletingPathExtension().lastPathComponent)
+                            Text(TeachingMarkdownFileName.stem(currentPlan))
                                 .font(.system(size: 13, weight: .medium))
                                 .lineLimit(1)
                             Image(systemName: "chevron.up.chevron.down")
@@ -1209,7 +1212,7 @@ private struct TeachingMarkdownLabLessonPicker: View {
                     .menuStyle(.borderlessButton)
                     .fixedSize()
                 } else {
-                    Text(currentPlan.deletingPathExtension().lastPathComponent)
+                    Text(TeachingMarkdownFileName.stem(currentPlan))
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 10)
@@ -1383,11 +1386,11 @@ private struct TeachingMarkdownLabLessonPicker: View {
                                             ForEach(otherPlans, id: \.self) { plan in
                                                 let headings = (try? TeachingMarkdownLabStorage.readDocument(plan).sectionHeadings) ?? []
                                                 if headings.isEmpty {
-                                                    Button(plan.deletingPathExtension().lastPathComponent) {
+                                                    Button(TeachingMarkdownFileName.stem(plan)) {
                                                         onMovePackage(uuid, plan, nil)
                                                     }
                                                 } else {
-                                                    Menu(plan.deletingPathExtension().lastPathComponent) {
+                                                    Menu(TeachingMarkdownFileName.stem(plan)) {
                                                         Button("教案末尾") {
                                                             onMovePackage(uuid, plan, nil)
                                                         }
@@ -1524,7 +1527,7 @@ nonisolated enum TeachingMarkdownLabStorage {
         let plans = try lessonPlans()
         var planIDsByPath: [String: Set<UUID>] = [:]
         for planURL in plans {
-            let path = "教案/\(planURL.lastPathComponent)"
+            let path = "教案/\(TeachingMarkdownFileName.legacyPlanFilename(planURL))"
             if let doc = try? readDocument(planURL) {
                 planIDsByPath[path] = Set(doc.packages.compactMap(\.id))
             }
@@ -1583,7 +1586,7 @@ nonisolated enum TeachingMarkdownLabStorage {
         let plans = try lessonPlans()
         var planIDsByPath: [String: Set<UUID>] = [:]
         for planURL in plans {
-            let path = "教案/\(planURL.lastPathComponent)"
+            let path = "教案/\(TeachingMarkdownFileName.legacyPlanFilename(planURL))"
             if let doc = try? readDocument(planURL) {
                 planIDsByPath[path] = Set(doc.packages.compactMap(\.id))
                 _ = try? syncLessonPlanChecklistTemplate(document: doc, planURL: planURL)
@@ -1695,7 +1698,7 @@ nonisolated enum TeachingMarkdownLabStorage {
 
     static func lessonPlans() throws -> [URL] {
         let folder = try directory("教案")
-        let defaultURL = folder.appendingPathComponent("示例教案.md")
+        let defaultURL = folder.appendingPathComponent("示例教案.教案.MD")
         if !FileManager.default.fileExists(atPath: defaultURL.path) {
             let sample = """
             # 示例教案
@@ -1736,7 +1739,7 @@ nonisolated enum TeachingMarkdownLabStorage {
             : trimmed
         let baseName = sanitizeExportFilename(stripped.isEmpty ? "新教案" : stripped)
         let finalBase = baseName.isEmpty ? "新教案" : baseName
-        let url = folder.appendingPathComponent("\(finalBase).md")
+        let url = folder.appendingPathComponent("\(finalBase).教案.MD")
         if !FileManager.default.fileExists(atPath: url.path) {
             let initial = "# \(finalBase)\n\n## 第一章\n\n"
             try Data(initial.utf8).write(to: url, options: .withoutOverwriting)
@@ -1820,8 +1823,8 @@ nonisolated enum TeachingMarkdownLabStorage {
         if !samePlan {
             let notebookURL = try notebook(for: student)
             let notebookDoc = try readDocument(notebookURL)
-            let fromPath = "教案/\(fromPlan.lastPathComponent)"
-            let toPath = "教案/\(toPlan.lastPathComponent)"
+            let fromPath = "教案/\(TeachingMarkdownFileName.legacyPlanFilename(fromPlan))"
+            let toPath = "教案/\(TeachingMarkdownFileName.legacyPlanFilename(toPlan))"
             let relinked = try notebookDoc.relinkingSource(id: sourceID, fromPath: fromPath, toPath: toPath)
             if relinked != notebookDoc.source {
                 try writeAssignedIDs(Data(relinked.utf8), replacing: Data(notebookDoc.source.utf8), in: notebookURL)
@@ -1838,7 +1841,7 @@ nonisolated enum TeachingMarkdownLabStorage {
     }
 
     static func lessonPlan() throws -> URL {
-        let url = try directory("教案").appendingPathComponent("测试教案.md")
+        let url = try directory("教案").appendingPathComponent("测试教案.教案.MD")
         if !FileManager.default.fileExists(atPath: url.path) {
             let sample = """
             # 测试教案
@@ -1866,8 +1869,9 @@ nonisolated enum TeachingMarkdownLabStorage {
 
     static func notebook(for student: Int) throws -> URL {
         let folder = try directory("随堂笔记/学生\(student)")
-        let url = folder.appendingPathComponent("随堂笔记·学生\(student).md")
-        let legacy = folder.appendingPathComponent("随堂笔记.md")
+        let url = folder.appendingPathComponent("随堂笔记·学生\(student).随堂.MD")
+        let namedLegacy = folder.appendingPathComponent("随堂笔记·学生\(student).md")
+        let legacy = FileManager.default.fileExists(atPath: namedLegacy.path) ? namedLegacy : folder.appendingPathComponent("随堂笔记.md")
         if !FileManager.default.fileExists(atPath: url.path) {
             if FileManager.default.fileExists(atPath: legacy.path) {
                 try? FileManager.default.moveItem(at: legacy, to: url)
@@ -1900,7 +1904,7 @@ nonisolated enum TeachingMarkdownLabStorage {
         if let folder = lessonPlanFolder(for: chapterURL) {
             return folder.lastPathComponent
         }
-        return chapterURL.deletingPathExtension().lastPathComponent
+        return TeachingMarkdownFileName.stem(chapterURL)
     }
 
     static func updateDirtyLinkedPackages(
@@ -1918,14 +1922,14 @@ nonisolated enum TeachingMarkdownLabStorage {
         let grouped = Dictionary(grouping: dirtyLinks, by: \.path)
         try grouped.forEach { path, links in
             let exact = plans.filter { sourcePath(for: $0) == path }
-            let matches = exact.isEmpty ? plans.filter { "教案/\($0.lastPathComponent)" == path } : exact
+            let matches = exact.isEmpty ? plans.filter { "教案/\(TeachingMarkdownFileName.legacyPlanFilename($0))" == path } : exact
             guard matches.count == 1 else { throw TeachingMarkdownLabDocument.DocumentError.missingPackage(links[0].id) }
         }
         var synchronized = baseline
         var count = 0
         for (path, links) in grouped.sorted(by: { $0.key < $1.key }) {
             guard let plan = plans.first(where: { sourcePath(for: $0) == path }) ??
-                    plans.first(where: { "教案/\($0.lastPathComponent)" == path }) else { continue }
+                    plans.first(where: { "教案/\(TeachingMarkdownFileName.legacyPlanFilename($0))" == path }) else { continue }
             let notebookDocument = try readDocument(notebook)
             let update = try TeachingMarkdownLabDocument.Update(
                 notebook: notebookDocument, plan: readDocument(plan), notebookURL: notebook,
@@ -1945,13 +1949,13 @@ nonisolated enum TeachingMarkdownLabStorage {
 
     static func sourcePath(for chapterURL: URL) -> String {
         if let folder = lessonPlanFolder(for: chapterURL) {
-            let stem = chapterURL.deletingPathExtension().lastPathComponent
+            let stem = TeachingMarkdownFileName.stem(chapterURL)
             if stem == folder.lastPathComponent {
-                return "教案/\(chapterURL.lastPathComponent)"
+                return "教案/\(TeachingMarkdownFileName.legacyPlanFilename(chapterURL))"
             }
-            return "教案/\(folder.lastPathComponent)/\(chapterURL.lastPathComponent)"
+            return "教案/\(folder.lastPathComponent)/\(TeachingMarkdownFileName.legacyPlanFilename(chapterURL))"
         }
-        return "教案/\(chapterURL.lastPathComponent)"
+        return "教案/\(TeachingMarkdownFileName.legacyPlanFilename(chapterURL))"
     }
 
     static func chapterFiles(in lessonFolderURL: URL) -> [URL] {
@@ -2034,7 +2038,7 @@ nonisolated enum TeachingMarkdownLabStorage {
         let existingMeta = (try? ArchiveStorage.readChecklistDocument(fileURL: templateURL))?.1
         let meta = existingMeta ?? ChecklistDocumentMeta(
             id: UUID().uuidString,
-            title: "\(planURL.deletingPathExtension().lastPathComponent)·完成清单模板",
+            title: "\(TeachingMarkdownFileName.stem(planURL))·完成清单模板",
             templateID: planURL.lastPathComponent,
             createdAt: ISO8601DateFormatter().string(from: Date()),
             type: "workbook"
@@ -2140,7 +2144,7 @@ nonisolated enum TeachingMarkdownLabStorage {
             let existingMeta = (try? ArchiveStorage.readChecklistDocument(fileURL: targetChecklistURL))?.1
             checklistMeta = existingMeta ?? ChecklistDocumentMeta(
                 id: UUID().uuidString,
-                title: "\(session.originalPlanURL.deletingPathExtension().lastPathComponent)·完成清单模板",
+                title: "\(TeachingMarkdownFileName.stem(session.originalPlanURL))·完成清单模板",
                 templateID: session.originalPlanURL.lastPathComponent,
                 createdAt: ISO8601DateFormatter().string(from: Date()),
                 type: "workbook"
@@ -2250,7 +2254,7 @@ nonisolated enum TeachingMarkdownLabStorage {
         return result.joined(separator: "\n")
     }
 
-    /// 下课时将随堂笔记中未入库的新包自动收集到「系统/教案/上课收集/上课收集.md」。
+    /// 下课时将随堂笔记中未入库的新包自动收集到「系统/教案/上课收集/上课收集.教案.MD」。
     @discardableResult
     static func collectUnupdatedNewPackages(
         in notebookURL: URL,
@@ -2264,7 +2268,7 @@ nonisolated enum TeachingMarkdownLabStorage {
             .appendingPathComponent(ArchiveStorage.systemFolderName, isDirectory: true)
             .appendingPathComponent(ArchiveStorage.teachingPlanFolderName, isDirectory: true)
             .appendingPathComponent("上课收集", isDirectory: true)
-        let collectionURL = collectionFolder.appendingPathComponent("上课收集.md")
+        let collectionURL = collectionFolder.appendingPathComponent("上课收集.教案.MD")
         let effectiveDefault = fallbackPlan ?? collectionURL
         let context = ClassroomUpdateContext(plans: plans, defaultPlan: effectiveDefault, baseline: baseline)
         guard let update = try context.prepare(notebook: notebookDoc, at: notebookURL) else { return 0 }
@@ -2306,38 +2310,42 @@ nonisolated enum TeachingMarkdownLabStorage {
         formatter.dateFormat = "yyyy-MM-dd"
         formatter.timeZone = TimeZone(identifier: "Asia/Shanghai")
         let stamp = formatter.string(from: date)
-        return folder.appendingPathComponent("上课信息·\(stamp).md")
+        return folder.appendingPathComponent("上课信息·\(stamp).表格.MD")
     }
 
     @discardableResult
     static func ensureTodayClassInfo(for student: Int, on date: Date = Date()) throws -> URL {
-        let classInfoURL = try todayClassInfoURL(for: student, on: date)
-        if !FileManager.default.fileExists(atPath: classInfoURL.path) {
-            let stamp = classInfoURL.deletingPathExtension().lastPathComponent.replacingOccurrences(of: "上课信息·", with: "")
-            let header = "# 学生\(student) 上课信息（\(stamp)）\n\n- 课程内容：\n"
-            do {
-                try Data(header.utf8).write(to: classInfoURL, options: .withoutOverwriting)
-            } catch CocoaError.fileWriteFileExists {
-                // Already created.
-            }
+        let url = try todayClassInfoURL(for: student, on: date)
+        guard !FileManager.default.fileExists(atPath: url.path) else { return url }
+        let directory = url.deletingLastPathComponent()
+        let stem = TeachingMarkdownFileName.stem(url)
+        let legacy = directory.appendingPathComponent(stem + ".md")
+        if FileManager.default.fileExists(atPath: legacy.path) {
+            try TeachingSingleListMigration.copyLegacyReflection(legacy, to: url)
+        } else {
+            let rows = [SingleListDocumentRow(id: UUID().uuidString, keyName: "课程内容", content: "")]
+            let meta = SingleListDocumentMeta(id: UUID().uuidString, title: stem, templateID: "",
+                                              createdAt: ISO8601DateFormatter().string(from: date), type: "singlelist")
+            try ArchiveStorage.writeSingleListDocument(fileURL: url, rows: rows, meta: meta)
         }
-        return classInfoURL
+        return url
     }
 
     static func appendTitlesToTodayClassInfo(_ titles: [String], for student: Int) throws {
         guard !titles.isEmpty else { return }
         let url = try ensureTodayClassInfo(for: student)
-        var content = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
-        let additions = titles.map { "  - \($0)" }.joined(separator: "\n")
-        if !content.hasSuffix("\n") { content += "\n" }
-        content += additions + "\n"
-        try Data(content.utf8).write(to: url, options: .atomic)
+        let (existingRows, meta) = try ArchiveStorage.readSingleListDocument(fileURL: url)
+        var rows = existingRows
+        guard let index = rows.firstIndex(where: { $0.keyName == "课程内容" }) else { return }
+        if !rows[index].content.isEmpty, !rows[index].content.hasSuffix("\n") { rows[index].content += "\n" }
+        rows[index].content += titles.map { "- \($0)" }.joined(separator: "\n") + "\n"
+        try ArchiveStorage.writeSingleListDocument(fileURL: url, rows: rows, meta: meta)
     }
 
     static func syncStudentCompletionChecklist(for student: Int, planURL explicitPlanURL: URL? = nil) throws {
         let notebookURL = try notebook(for: student)
         let planURL = try explicitPlanURL ?? lessonPlan()
-        let sourcePath = "教案/\(planURL.lastPathComponent)"
+        let sourcePath = "教案/\(TeachingMarkdownFileName.legacyPlanFilename(planURL))"
         let planDoc = try readDocument(planURL)
         let notebookDoc = try readDocument(notebookURL)
         let templateRows = try syncLessonPlanChecklistTemplate(document: planDoc, planURL: planURL)
@@ -2429,7 +2437,7 @@ nonisolated enum TeachingMarkdownLabStorage {
         }
         diagnostic.stage("解析按天拆分")
         let sections = await Task.detached(priority: .utility) {
-            classroomPDFSections(source, defaultTitle: notebookURL.deletingPathExtension().lastPathComponent)
+            classroomPDFSections(source, defaultTitle: TeachingMarkdownFileName.stem(notebookURL))
         }.value
         diagnostic.note("按天份数：\(sections.count)")
         var files: [TeachingNotebookExportFile] = []
@@ -2523,11 +2531,11 @@ nonisolated enum TeachingMarkdownLabStorage {
         let baseURL = notebookURL.deletingLastPathComponent()
         let pdfData = try await MarkdownExportRenderer.renderLessonPDF(source: source, style: style, baseURL: baseURL)
         guard pdfData.starts(with: Data("%PDF-".utf8)) else { throw CocoaError(.fileWriteUnknown) }
-        let pdfURL = notebookURL.deletingPathExtension().appendingPathExtension("pdf")
+        let pdfURL = notebookURL.deletingLastPathComponent().appendingPathComponent(TeachingMarkdownFileName.stem(notebookURL) + ".pdf")
         try pdfData.write(to: pdfURL, options: .atomic)
 
         let html = MarkdownExportRenderer.renderedHTML(source: source, style: style, preferredScheme: .light)
-        let htmlURL = notebookURL.deletingPathExtension().appendingPathExtension("html")
+        let htmlURL = notebookURL.deletingLastPathComponent().appendingPathComponent(TeachingMarkdownFileName.stem(notebookURL) + ".html")
         try Data(html.utf8).write(to: htmlURL, options: .atomic)
 
         let sections = splitMarkdownByH1(source)
@@ -2597,7 +2605,7 @@ nonisolated enum TeachingMarkdownLabStorage {
     ) throws -> (notebook: URL, updatedCount: Int, removedCount: Int, completedCount: Int, classInfoCreated: Bool) {
         let notebookURL = try notebook(for: student)
         let planURL = try lessonPlan()
-        let sourcePath = "教案/\(planURL.lastPathComponent)"
+        let sourcePath = "教案/\(TeachingMarkdownFileName.legacyPlanFilename(planURL))"
         let planDoc = try readDocument(planURL)
         let notebookDoc = try readDocument(notebookURL)
 
@@ -2635,19 +2643,8 @@ nonisolated enum TeachingMarkdownLabStorage {
         )
         try ArchiveStorage.writeChecklistDocument(fileURL: checklistURL, rows: completionRows, meta: meta)
 
-        var classInfoCreated = false
-        if createClassInfo {
-            let classInfoURL = try todayClassInfoURL(for: student)
-            if !FileManager.default.fileExists(atPath: classInfoURL.path) {
-                let header = "# 学生\(student) 上课信息（\(classInfoURL.deletingPathExtension().lastPathComponent.replacingOccurrences(of: "上课信息·", with: ""))）\n\n- 课程内容：\n"
-                do {
-                    try Data(header.utf8).write(to: classInfoURL, options: .withoutOverwriting)
-                    classInfoCreated = true
-                } catch CocoaError.fileWriteFileExists {
-                    classInfoCreated = false
-                }
-            }
-        }
+        let classInfoCreated = try createClassInfo && !FileManager.default.fileExists(atPath: todayClassInfoURL(for: student).path)
+        if createClassInfo { try ensureTodayClassInfo(for: student) }
 
         try ensureTodayDateHeading(in: notebookURL)
         return (notebookURL, updatedCount, removedCount, completedUUIDs.count, classInfoCreated)
@@ -2847,7 +2844,7 @@ extension TeachingMarkdownLabStorage {
 
     nonisolated static func notebook(in folder: URL, studentName: String) throws -> URL {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let url = folder.appendingPathComponent("随堂笔记·\(studentName).md")
+        let url = try TeachingSingleListMigration.adoptNotebookIfNeeded(in: folder, studentName: studentName)
         if !FileManager.default.fileExists(atPath: url.path) {
             do {
                 try Data("# \(studentName) 随堂笔记\n\n".utf8).write(to: url, options: .withoutOverwriting)
@@ -2864,40 +2861,6 @@ extension TeachingMarkdownLabStorage {
             return folder.appendingPathComponent("教案_\(lessonName)_完成情况_\(studentName).csv")
         }
         return folder.appendingPathComponent("完成情况清单·\(studentName).csv")
-    }
-
-    static func todayClassInfoURL(in folder: URL, on date: Date = Date()) -> URL {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd"
-        formatter.timeZone = TimeZone(identifier: "Asia/Shanghai")
-        let stamp = formatter.string(from: date)
-        return folder.appendingPathComponent("上课信息·\(stamp).md")
-    }
-
-    @discardableResult
-    static func ensureTodayClassInfo(in folder: URL, studentName: String, on date: Date = Date()) throws -> URL {
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let classInfoURL = todayClassInfoURL(in: folder, on: date)
-        if !FileManager.default.fileExists(atPath: classInfoURL.path) {
-            let stamp = classInfoURL.deletingPathExtension().lastPathComponent.replacingOccurrences(of: "上课信息·", with: "")
-            let header = "# \(studentName) 上课信息（\(stamp)）\n\n- 课程内容：\n"
-            do {
-                try Data(header.utf8).write(to: classInfoURL, options: .withoutOverwriting)
-            } catch CocoaError.fileWriteFileExists {
-                // Already created.
-            }
-        }
-        return classInfoURL
-    }
-
-    static func appendTitlesToTodayClassInfo(_ titles: [String], in folder: URL, studentName: String) throws {
-        guard !titles.isEmpty else { return }
-        let url = try ensureTodayClassInfo(in: folder, studentName: studentName)
-        var content = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
-        let additions = titles.map { "  - \($0)" }.joined(separator: "\n")
-        if !content.hasSuffix("\n") { content += "\n" }
-        content += additions + "\n"
-        try Data(content.utf8).write(to: url, options: .atomic)
     }
 
     nonisolated static func syncStudentCompletionChecklist(in folder: URL, studentName: String, planURL: URL) throws {
@@ -2931,9 +2894,8 @@ extension TeachingMarkdownLabStorage {
     static func prepareForTeaching(
         in folder: URL,
         studentName: String,
-        planURL: URL,
-        createClassInfo: Bool = true
-    ) throws -> (notebook: URL, updatedCount: Int, removedCount: Int, completedCount: Int, classInfoCreated: Bool) {
+        planURL: URL
+    ) throws -> (notebook: URL, updatedCount: Int, removedCount: Int, completedCount: Int) {
         let notebookURL = try notebook(in: folder, studentName: studentName)
         let sourcePath = TeachingMarkdownLabStorage.sourcePath(for: planURL)
         let planDoc = try readDocument(planURL)
@@ -2974,23 +2936,8 @@ extension TeachingMarkdownLabStorage {
         )
         try ArchiveStorage.writeChecklistDocument(fileURL: checklistURL, rows: completionRows, meta: meta)
 
-        var classInfoCreated = false
-        if createClassInfo {
-            let classInfoURL = todayClassInfoURL(in: folder)
-            if !FileManager.default.fileExists(atPath: classInfoURL.path) {
-                let stamp = classInfoURL.deletingPathExtension().lastPathComponent.replacingOccurrences(of: "上课信息·", with: "")
-                let header = "# \(studentName) 上课信息（\(stamp)）\n\n- 课程内容：\n"
-                do {
-                    try Data(header.utf8).write(to: classInfoURL, options: .withoutOverwriting)
-                    classInfoCreated = true
-                } catch CocoaError.fileWriteFileExists {
-                    classInfoCreated = false
-                }
-            }
-        }
-
         try ensureTodayDateHeading(in: notebookURL)
-        return (notebookURL, updatedCount, removedCount, completedUUIDs.count, classInfoCreated)
+        return (notebookURL, updatedCount, removedCount, completedUUIDs.count)
     }
 
     static func studentFiles(in folder: URL) throws -> [URL] {
@@ -3011,7 +2958,7 @@ extension TeachingMarkdownLabStorage {
         let notebookDoc = try readDocument(notebookURL)
         var planIDsByPath: [String: Set<UUID>] = [:]
         for planURL in plans {
-            let path = "教案/\(planURL.lastPathComponent)"
+            let path = "教案/\(TeachingMarkdownFileName.legacyPlanFilename(planURL))"
             if let doc = try? readDocument(planURL) {
                 planIDsByPath[path] = Set(doc.packages.compactMap(\.id))
             }
@@ -3069,7 +3016,7 @@ extension TeachingMarkdownLabStorage {
         let notebookDoc = try readDocument(notebookURL)
         var planIDsByPath: [String: Set<UUID>] = [:]
         for planURL in plans {
-            let path = "教案/\(planURL.lastPathComponent)"
+            let path = "教案/\(TeachingMarkdownFileName.legacyPlanFilename(planURL))"
             if let doc = try? readDocument(planURL) {
                 planIDsByPath[path] = Set(doc.packages.compactMap(\.id))
                 _ = try? syncLessonPlanChecklistTemplate(document: doc, planURL: planURL)
@@ -3176,8 +3123,8 @@ extension TeachingMarkdownLabStorage {
         if !samePlan {
             let notebookURL = try notebook(in: studentFolder, studentName: studentName)
             let notebookDoc = try readDocument(notebookURL)
-            let fromPath = "教案/\(fromPlan.lastPathComponent)"
-            let toPath = "教案/\(toPlan.lastPathComponent)"
+            let fromPath = "教案/\(TeachingMarkdownFileName.legacyPlanFilename(fromPlan))"
+            let toPath = "教案/\(TeachingMarkdownFileName.legacyPlanFilename(toPlan))"
             let relinked = try notebookDoc.relinkingSource(id: sourceID, fromPath: fromPath, toPath: toPath)
             if relinked != notebookDoc.source {
                 try writeAssignedIDs(Data(relinked.utf8), replacing: Data(notebookDoc.source.utf8), in: notebookURL)
@@ -3627,7 +3574,7 @@ struct TeachingMarkdownCourseView: View {
             if let url = previewFileURL {
                 VStack(spacing: 0) {
                     HStack {
-                        Text(url.deletingPathExtension().lastPathComponent).font(.headline)
+                        Text(TeachingMarkdownFileName.stem(url)).font(.headline)
                         Spacer()
                         Button("完成") { previewFileURL = nil }
                     }
@@ -3764,8 +3711,7 @@ struct TeachingMarkdownCourseView: View {
                 try TeachingMarkdownLabStorage.prepareForTeaching(
                     in: folder,
                     studentName: student.name,
-                    planURL: activePlan,
-                    createClassInfo: false
+                    planURL: activePlan
                 )
             }
             try Task.checkCancellation()
@@ -3773,14 +3719,15 @@ struct TeachingMarkdownCourseView: View {
                 updateStatus = "已有课堂或笔记打开，请先退出当前会话。"
                 return
             }
-            reflectionDate = createClassInfo ? Date() : nil
-            if let reflectionDate {
+            let classDate = createClassInfo ? Date() : nil
+            if let reflectionDate = classDate {
                 nextClassReminder = try? TeachingCourseWorkflowService.previousClassReminder(
                     student: student, before: reflectionDate
                 )
-                _ = try? TeachingCourseWorkflowService.classInfoFileURL(student: student, on: reflectionDate)
+                _ = try TeachingCourseWorkflowService.classInfoFileURL(student: student, on: reflectionDate)
                 TeachingReflectionTrackingStore.start(student.id, at: reflectionDate)
             }
+            reflectionDate = classDate
             notebookEdit = nil
             if let initialDoc = try? TeachingMarkdownLabStorage.readDocument(result.notebook) {
                 sessionPackageBaseline = TeachingMarkdownLabDocument.Update.packageBaseline(for: initialDoc)
@@ -3812,7 +3759,7 @@ struct TeachingMarkdownCourseView: View {
             var parts = ["完成清单 \(result.completedCount) 项"]
             if result.updatedCount > 0 { parts.append("同步 \(result.updatedCount) 题") }
             if result.removedCount > 0 { parts.append("清理已删母本 \(result.removedCount) 题") }
-            if result.classInfoCreated { parts.append("已建当日上课信息") }
+            if createClassInfo { parts.append("已准备当日课反") }
             updateStatus = (createClassInfo ? "开课就绪：" : "已刷新并打开随堂笔记：") + parts.joined(separator: "，") + "。"
         } catch is CancellationError {
             return
@@ -3877,7 +3824,7 @@ struct TeachingMarkdownCourseView: View {
                     )
                 }
                 updateStatus = relativeToPackage == nil
-                    ? "已将题目移至「\(toPlan.deletingPathExtension().lastPathComponent)」并同步清单。"
+                    ? "已将题目移至「\(TeachingMarkdownFileName.stem(toPlan))」并同步清单。"
                     : "已调整教案题目顺序并同步清单。"
                 await chooseLessonPackages(for: notebook, plan: fromPlan)
             } catch {
@@ -4096,7 +4043,7 @@ struct TeachingMarkdownCourseView: View {
                     studentName: student.name,
                     planURL: targetPlanURL
                 )
-                updateStatus = "已回写 \(result.updated) 题，新入库 \(result.inserted) 题至「\(targetPlanURL.deletingPathExtension().lastPathComponent)」。"
+                updateStatus = "已回写 \(result.updated) 题，新入库 \(result.inserted) 题至「\(TeachingMarkdownFileName.stem(targetPlanURL))」。"
             }
         }, reloadAfterSave: true)
     }
@@ -4279,17 +4226,17 @@ struct TeachingMarkdownCourseView: View {
         let metaType = (ArchiveStorage.readMetaType(fileURL: entry.url) ?? "").lowercased()
         let fileName = entry.url.lastPathComponent
 
-        if fileExtension == "md" {
+        if fileExtension == "md", !TeachingMarkdownFileName.isKind(entry.url, .table) {
             markdownNavigationTarget = MarkdownNavigationTarget(id: entry.url.path)
             return
         }
 
-        if fileExtension == "csv", metaType == "singlelist" || fileName.contains("上课信息") {
+        if metaType == "singlelist" || TeachingMarkdownFileName.isReflection(entry.url) {
             singleListNavigationTarget = SingleListNavigationTarget(id: entry.url.path)
             return
         }
 
-        if fileExtension == "csv", metaType == "autosinglelist" {
+        if metaType == "autosinglelist" {
             autoFillNavigationTarget = AutoFillNavigationTarget(id: entry.url.path)
             return
         }

@@ -58,6 +58,7 @@ nonisolated struct ArchiveEntry: Identifiable, Hashable {
         if path.contains("/系统/模板/") {
             return .template
         }
+        if TeachingMarkdownFileName.isKind(url, .table) { return .table }
         if ext == "md" {
             return .markdown
         }
@@ -215,7 +216,7 @@ nonisolated struct SingleListRowConfig: Codable, Hashable {
 }
 
 // MARK: - 单列模板行模型 - v1 - 对应四列UUID/KeyName/Config/Content
-struct SingleListTemplateRow: Identifiable, Hashable {
+nonisolated struct SingleListTemplateRow: Identifiable, Hashable {
     var id: String
     var keyName: String
     var config: SingleListRowConfig
@@ -223,19 +224,21 @@ struct SingleListTemplateRow: Identifiable, Hashable {
 }
 
 // MARK: - 单列表格行模型 - v1 - 对应UUID/词条名/内容三列业务文件
-struct SingleListDocumentRow: Identifiable, Hashable {
+nonisolated struct SingleListDocumentRow: Identifiable, Hashable {
     var id: String
     var keyName: String
     var content: String
 }
 
 // MARK: - 单列表格元信息模型 - v1 - 映射singlelist文件尾部META信息
-struct SingleListDocumentMeta: Hashable {
+nonisolated struct SingleListDocumentMeta: Hashable {
     var id: String
     var title: String
     var templateID: String
     var createdAt: String
     var type: String
+    var titleStyle: SingleListTextStyle? = nil
+    var fieldStyles: [String: SingleListRowConfig] = [:]
 }
 
 // MARK: - 清单模板行模型 - v1 - 对应六列UUID/Task/Level/Status/SourceFile/SourceID
@@ -258,7 +261,7 @@ struct ChecklistDocumentMeta: Hashable {
 }
 
 // MARK: - 模板元信息模型 - v1 - 映射META四行元数据
-struct TemplateMeta: Hashable {
+nonisolated struct TemplateMeta: Hashable {
     var id: String
     var title: String
     var type: String
@@ -278,15 +281,15 @@ nonisolated enum ArchiveStorage {
 
     // MARK: - 档案新建文件类型 - v1 - 定义档案页新建文件的四种业务类型
     enum ArchiveNewFileType: CaseIterable, Hashable {
-        case singleListTable
+        case templateDocument
         case autoFill
         case checklist
         case markdown
 
         var displayName: String {
             switch self {
-            case .singleListTable:
-                return "单列表格"
+            case .templateDocument:
+                return "从模板新建"
             case .autoFill:
                 return "自动填写"
             case .checklist:
@@ -298,7 +301,9 @@ nonisolated enum ArchiveStorage {
 
         var defaultExtension: String {
             switch self {
-            case .singleListTable, .autoFill, .checklist:
+            case .templateDocument, .autoFill:
+                return "表格.MD"
+            case .checklist:
                 return "csv"
             case .markdown:
                 return "md"
@@ -307,7 +312,7 @@ nonisolated enum ArchiveStorage {
 
         var iconName: String {
             switch self {
-            case .singleListTable:
+            case .templateDocument:
                 return "tablecells"
             case .autoFill:
                 return "wand.and.stars"
@@ -320,7 +325,7 @@ nonisolated enum ArchiveStorage {
 
         var initialContent: String {
             switch self {
-            case .singleListTable:
+            case .templateDocument:
                 return "UUID,KeyName,Config,Content\n"
             case .autoFill:
                 return "Key,Value,Rule\n"
@@ -407,12 +412,24 @@ nonisolated enum ArchiveStorage {
             options: [.skipsHiddenFiles]
         )
 
-        return urls
+        let tableNames = Set(urls.filter { TeachingMarkdownFileName.isKind($0, .table) }.map(TeachingMarkdownFileName.stem))
+        let templateNames = Set(urls.filter { TeachingMarkdownFileName.isKind($0, .template) }.map(TeachingMarkdownFileName.stem))
+        return urls.filter { url in
+            let stem = TeachingMarkdownFileName.stem(url)
+            if url.pathExtension.lowercased() == "md", !TeachingMarkdownFileName.isKind(url, .table),
+               stem.hasPrefix("上课信息·"), tableNames.contains(stem) { return false }
+            guard url.pathExtension.lowercased() == "csv" else { return true }
+            guard tableNames.contains(stem) || templateNames.contains(stem) else { return true }
+            let type = readMetaType(fileURL: url)?.lowercased()
+            return type != "singlelist" && type != "autosinglelist" && type != "templatesinglelist"
+        }
             .map { url in
                 let values = try? url.resourceValues(forKeys: [.isDirectoryKey])
                 let isDirectory = values?.isDirectory == true
                 let metaType: String?
-                if isDirectory || url.pathExtension.lowercased() != "csv" {
+                if isDirectory || (url.pathExtension.lowercased() != "csv"
+                    && !TeachingMarkdownFileName.isKind(url, .table)
+                    && !TeachingMarkdownFileName.isKind(url, .template)) {
                     metaType = nil
                 } else {
                     metaType = readMetaType(fileURL: url)
@@ -468,7 +485,7 @@ nonisolated enum ArchiveStorage {
         fileManager: FileManager = .default
     ) throws -> URL {
         let validatedName = try validateName(fileName)
-        let finalName = validatedName.lowercased().hasSuffix(".csv") ? validatedName : "\(validatedName).csv"
+        let finalName = validatedName.lowercased().hasSuffix(".表格.md") ? validatedName : "\(validatedName).表格.MD"
         let fileURL = directoryURL.appendingPathComponent(finalName, isDirectory: false)
         if fileManager.fileExists(atPath: fileURL.path) {
             throw CocoaError(.fileWriteFileExists)
@@ -481,7 +498,7 @@ nonisolated enum ArchiveStorage {
         let formatter = ISO8601DateFormatter()
         let meta = SingleListDocumentMeta(
             id: UUID().uuidString,
-            title: (finalName as NSString).deletingPathExtension,
+            title: TeachingMarkdownFileName.stem(fileURL),
             templateID: templateData.1.id,
             createdAt: formatter.string(from: Date()),
             type: "singlelist"
@@ -496,7 +513,7 @@ nonisolated enum ArchiveStorage {
         fileManager: FileManager = .default
     ) throws -> URL {
         let validatedName = try validateName(fileName)
-        let finalName = validatedName.lowercased().hasSuffix(".csv") ? validatedName : "\(validatedName).csv"
+        let finalName = validatedName.lowercased().hasSuffix(".表格.md") ? validatedName : "\(validatedName).表格.MD"
         let directoryURL = try autoFillDirectoryURL(fileManager: fileManager)
         let fileURL = directoryURL.appendingPathComponent(finalName, isDirectory: false)
         if fileManager.fileExists(atPath: fileURL.path) {
@@ -510,7 +527,7 @@ nonisolated enum ArchiveStorage {
         let formatter = ISO8601DateFormatter()
         let meta = SingleListDocumentMeta(
             id: UUID().uuidString,
-            title: (finalName as NSString).deletingPathExtension,
+            title: TeachingMarkdownFileName.stem(fileURL),
             templateID: templateData.1.id,
             createdAt: formatter.string(from: Date()),
             type: "autosinglelist"
@@ -557,11 +574,35 @@ nonisolated enum ArchiveStorage {
 
     @MainActor
     static func renameItem(at itemURL: URL, to newName: String, fileManager: FileManager = .default) throws {
-        let validatedName = try validateName(newName)
+        var validatedName = try validateName(newName)
+        let kind = TeachingMarkdownFileName.Kind.allCases.first { TeachingMarkdownFileName.isKind(itemURL, $0) }
+        if let kind, !validatedName.lowercased().hasSuffix(kind.rawValue.lowercased()) {
+            if validatedName.lowercased().hasSuffix(".md") { validatedName = String(validatedName.dropLast(3)) }
+            validatedName += kind.rawValue
+        }
         let targetURL = itemURL.deletingLastPathComponent().appendingPathComponent(validatedName, isDirectory: false)
         guard itemURL.standardizedFileURL.path != targetURL.standardizedFileURL.path else { return }
         if TeachingLessonRenameService.handles(itemURL: itemURL, fileManager: fileManager) {
             try TeachingLessonRenameService.rename(itemURL: itemURL, to: validatedName, fileManager: fileManager)
+        } else if kind == .table || kind == .template {
+            let (header, fields) = try TeachingSingleListMarkdown.read(String(contentsOf: itemURL, encoding: .utf8))
+            let updated = try TeachingSingleListMarkdown.render(title: TeachingMarkdownFileName.stem(targetURL), header: header, fields: fields)
+            let legacyCopies = try TeachingMarkdownFileName.legacyCopies(of: itemURL, in: fileManager)
+            let moves = [(itemURL, targetURL)] + legacyCopies.map { source in
+                (source, source.deletingLastPathComponent().appendingPathComponent(
+                    TeachingMarkdownFileName.stem(targetURL) + "." + source.pathExtension))
+            }
+            var completed: [(URL, URL)] = []
+            do {
+                for (source, destination) in moves {
+                    try fileManager.moveItem(at: source, to: destination)
+                    completed.append((source, destination))
+                }
+                try updated.write(to: targetURL, atomically: true, encoding: .utf8)
+            } catch {
+                for (source, destination) in completed.reversed() { try fileManager.moveItem(at: destination, to: source) }
+                throw error
+            }
         } else {
             try fileManager.moveItem(at: itemURL, to: targetURL)
         }
@@ -621,7 +662,8 @@ nonisolated enum ArchiveStorage {
     static func loadTemplateEntries(category: TemplateCategory, fileManager: FileManager = .default) throws -> [ArchiveEntry] {
         let folder = try templateDirectoryURL(for: category, fileManager: fileManager)
         return try loadEntries(in: folder, fileManager: fileManager)
-            .filter { !$0.isDirectory && $0.url.pathExtension.lowercased() == "csv" }
+            .filter { !$0.isDirectory && ($0.url.pathExtension.lowercased() == "csv" ||
+                category == .singleList && TeachingMarkdownFileName.isKind($0.url, .template)) }
     }
 
     static func autoFillDirectoryURL(fileManager: FileManager = .default) throws -> URL {
@@ -636,7 +678,8 @@ nonisolated enum ArchiveStorage {
     static func loadAutoFillEntries(fileManager: FileManager = .default) throws -> [ArchiveEntry] {
         let folder = try autoFillDirectoryURL(fileManager: fileManager)
         return try loadEntries(in: folder, fileManager: fileManager)
-            .filter { !$0.isDirectory && $0.url.pathExtension.lowercased() == "csv" }
+            .filter { !$0.isDirectory && ($0.url.pathExtension.lowercased() == "csv" ||
+                TeachingMarkdownFileName.isKind($0.url, .table)) }
     }
 
     static func createTemplate(
@@ -647,9 +690,10 @@ nonisolated enum ArchiveStorage {
     ) throws -> URL {
         let validatedName = try validateName(name)
         let folder = try templateDirectoryURL(for: category, fileManager: fileManager)
-        let fileName = validatedName.lowercased().hasSuffix(".csv") ? validatedName : "\(validatedName).csv"
+        let suffix = category == .singleList ? ".表格模板.MD" : ".csv"
+        let fileName = validatedName.lowercased().hasSuffix(suffix.lowercased()) ? validatedName : validatedName + suffix
         let url = folder.appendingPathComponent(fileName, isDirectory: false)
-        let title = (fileName as NSString).deletingPathExtension
+        let title = TeachingMarkdownFileName.stem(url)
         let checklistMetaType = checklistMetaTypeOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
         let metaType: String
         switch category {
@@ -673,6 +717,14 @@ nonisolated enum ArchiveStorage {
 
     static func readSingleListTemplate(fileURL: URL) throws -> ([SingleListTemplateRow], TemplateMeta) {
         let text = try String(contentsOf: fileURL, encoding: .utf8)
+        if TeachingMarkdownFileName.isKind(fileURL, .template) {
+            let (header, fields) = try TeachingSingleListMarkdown.read(text)
+            let rows = fields.map { field, content in
+                SingleListTemplateRow(id: field.id, keyName: field.name, config: field.style ?? .default, content: content)
+            }
+            return (rows, TemplateMeta(id: header.id, title: TeachingMarkdownFileName.stem(fileURL),
+                                       type: header.type, keyCount: rows.count, titleStyle: header.titleStyle))
+        }
         let parsed = parseTemplateCSV(text)
         guard parsed.header.count >= 4 else { throw StorageError.invalidTemplateFormat }
 
@@ -689,6 +741,15 @@ nonisolated enum ArchiveStorage {
     }
 
     static func writeSingleListTemplate(fileURL: URL, rows: [SingleListTemplateRow], meta: TemplateMeta) throws {
+        if TeachingMarkdownFileName.isKind(fileURL, .template) {
+            let header = TeachingSingleListMarkdown.Header(
+                id: meta.id, templateID: "", createdAt: "", type: TemplateCategory.singleList.metaType, titleStyle: meta.titleStyle
+            )
+            let source = try TeachingSingleListMarkdown.render(title: TeachingMarkdownFileName.stem(fileURL), header: header,
+                fields: rows.map { (.init(id: $0.id, name: $0.keyName, style: $0.config), $0.content) })
+            try source.write(to: fileURL, atomically: true, encoding: .utf8)
+            return
+        }
         let header = ["UUID", "KeyName", "Config", "Content"]
         let records = rows.map { row in
             [row.id, row.keyName, encodeSingleListConfig(row.config), row.content]
@@ -717,6 +778,14 @@ nonisolated enum ArchiveStorage {
         defaultType: String
     ) throws -> ([SingleListDocumentRow], SingleListDocumentMeta) {
         let text = try String(contentsOf: fileURL, encoding: .utf8)
+        if TeachingMarkdownFileName.isKind(fileURL, .table) {
+            let (header, fields) = try TeachingSingleListMarkdown.read(text)
+            let rows = fields.map { field, content in SingleListDocumentRow(id: field.id, keyName: field.name, content: content) }
+            let styles = Dictionary(uniqueKeysWithValues: fields.compactMap { field, _ in field.style.map { (field.id, $0) } })
+            return (rows, SingleListDocumentMeta(id: header.id, title: TeachingMarkdownFileName.stem(fileURL),
+                templateID: header.templateID, createdAt: header.createdAt, type: header.type,
+                titleStyle: header.titleStyle, fieldStyles: styles))
+        }
         let parsedRows = parseCSVRows(text)
         guard !parsedRows.isEmpty else {
             throw StorageError.invalidTemplateFormat
@@ -776,6 +845,15 @@ nonisolated enum ArchiveStorage {
         meta: SingleListDocumentMeta,
         forcedType: String
     ) throws {
+        if TeachingMarkdownFileName.isKind(fileURL, .table) {
+            let styles = meta.fieldStyles.merging(singleListTemplateStyleMap(templateID: meta.templateID)) { _, current in current }
+            let header = TeachingSingleListMarkdown.Header(id: meta.id, templateID: meta.templateID, createdAt: meta.createdAt,
+                type: forcedType, titleStyle: meta.titleStyle ?? singleListTemplateTitleStyle(templateID: meta.templateID))
+            let source = try TeachingSingleListMarkdown.render(title: TeachingMarkdownFileName.stem(fileURL), header: header,
+                fields: rows.map { (.init(id: $0.id, name: $0.keyName, style: styles[$0.id] ?? .default), $0.content) })
+            try source.write(to: fileURL, atomically: true, encoding: .utf8)
+            return
+        }
         let header = ["UUID", "词条名", "内容"]
         let records = rows.map { row in [row.id, row.keyName, row.content] }
 
@@ -900,6 +978,9 @@ nonisolated enum ArchiveStorage {
             }
         }
         guard let text else { return nil }
+        if TeachingMarkdownFileName.isKind(fileURL, .table) || TeachingMarkdownFileName.isKind(fileURL, .template) {
+            return TeachingSingleListMarkdown.header(in: text)?.type
+        }
         for row in parseCSVRows(text) {
             if row.count > 1, row[0] == "[META_TYPE]" {
                 return row[1]
@@ -1056,7 +1137,7 @@ nonisolated enum ArchiveStorage {
                     inQuotes = true
                 case ",":
                     appendField()
-                case "\n":
+                case "\n", "\r\n":
                     appendRow()
                 case "\r":
                     break

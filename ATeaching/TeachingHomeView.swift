@@ -1323,16 +1323,20 @@ struct TeachingHomeView: View {
                 .appendingPathComponent("学生", isDirectory: true)
                 .appendingPathComponent(student.name, isDirectory: true)
             let notebook = studentFolder.appendingPathComponent("随堂笔记_\(student.name).CSV", isDirectory: false)
-            let studentInfo = studentFolder.appendingPathComponent("学生信息_\(student.name).CSV", isDirectory: false)
+            let studentInfo = ArchiveStorage.preferredSingleListDocument(
+                studentFolder.appendingPathComponent("学生信息_\(student.name).表格.MD")
+            )
             let entries = (try? FileManager.default.contentsOfDirectory(
                 at: studentFolder,
                 includingPropertiesForKeys: nil,
                 options: [.skipsHiddenFiles]
             )) ?? []
             let hasClassInfo = entries.contains {
-                $0.lastPathComponent.hasPrefix("上课信息_\(student.name)_") && $0.pathExtension.lowercased() == "csv"
+                TeachingMarkdownFileName.isReflection($0) && $0.lastPathComponent.hasPrefix("上课信息_\(student.name)_")
             }
-            return FileManager.default.fileExists(atPath: notebook.path)
+            let markdownNotebook = studentFolder.appendingPathComponent("随堂笔记·\(student.name).随堂.MD")
+            return (FileManager.default.fileExists(atPath: notebook.path)
+                    || FileManager.default.fileExists(atPath: markdownNotebook.path))
                 && FileManager.default.fileExists(atPath: studentInfo.path)
                 && hasClassInfo
         } catch {
@@ -1435,7 +1439,8 @@ enum TeachingReflectionTrackingStore {
         update { tasks in
             guard let task = tasks[student.id], !task.isComplete, task.startedAt <= requestedAt,
                   let expected = try? TeachingCourseWorkflowService.expectedClassInfoFileURL(student: student, on: task.startedAt),
-                  expected.resolvingSymlinksInPath() == url.resolvingSymlinksInPath() else { return }
+                  TeachingMarkdownFileName.replacingSuffix(of: url, with: .table).resolvingSymlinksInPath()
+                    == expected.resolvingSymlinksInPath() else { return }
             tasks[student.id]?.isComplete = true
         }
     }

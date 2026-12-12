@@ -3,7 +3,7 @@ import Markdown
 
 /// Shared CommonMark/GFM semantic results. Source text remains authoritative and is never formatted on save.
 nonisolated enum NormalMarkdownSyntax {
-    struct HeadingInfo: Sendable { let level: Int; let title: String; let offset: Int }
+    struct HeadingInfo: Sendable { let level: Int; let title: String; let offset: Int; let length: Int }
     struct Span: Sendable { enum Kind: Sendable, Equatable { case code, strong, emphasis, link }; let range: NSRange; let kind: Kind }
     struct Block: Sendable { let source: String; let preview: String; let startLine: Int }
     struct Unit: Sendable {
@@ -62,7 +62,7 @@ nonisolated enum NormalMarkdownSyntax {
             var index = lowerBound(headings.count) { headings[$0].offset < range.location }
             while index < headings.count, headings[index].offset < NSMaxRange(range) {
                 let h = headings[index]
-                local.headings.append(.init(level: h.level, title: h.title, offset: h.offset - range.location))
+                local.headings.append(.init(level: h.level, title: h.title, offset: h.offset - range.location, length: h.length))
                 index += 1
             }
             index = lowerBound(spanMaxEnds.count) { spanMaxEnds[$0] <= range.location }
@@ -181,7 +181,7 @@ nonisolated enum NormalMarkdownSyntax {
             if let heading = node as? Heading, let r = range(node) {
                 let markerLine = lines[max(0, min((heading.range?.lowerBound.line ?? 1) - 1, lines.count - 1))]
                 if markerLine.range(of: #"^ {0,3}#{1,6}\r?$"#, options: .regularExpression) == nil {
-                    result.headings.append(.init(level: heading.level, title: heading.plainText, offset: r.location))
+                    result.headings.append(.init(level: heading.level, title: heading.plainText, offset: r.location, length: r.length))
                 }
             }
             if let r = range(node) {
@@ -386,8 +386,8 @@ nonisolated enum NormalMarkdownSyntax {
         result.parsedUTF16 = parserWork
         result.reusedUnits = previous.units.count - 1
         result.headings = previous.headings.filter { !NSLocationInRange($0.offset, unit.range) }.map {
-            HeadingInfo(level: $0.level, title: $0.title, offset: $0.offset >= oldEnd ? $0.offset + delta : $0.offset)
-        } + local.headings.map { HeadingInfo(level: $0.level, title: $0.title, offset: $0.offset + unit.range.location) }
+            HeadingInfo(level: $0.level, title: $0.title, offset: $0.offset >= oldEnd ? $0.offset + delta : $0.offset, length: $0.length)
+        } + local.headings.map { HeadingInfo(level: $0.level, title: $0.title, offset: $0.offset + unit.range.location, length: $0.length) }
         func shifted(_ range: NSRange) -> NSRange {
             NSRange(location: range.location >= oldEnd ? range.location + delta : range.location, length: range.length)
         }

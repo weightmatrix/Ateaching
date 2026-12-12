@@ -100,11 +100,12 @@ nonisolated enum FrequentDocumentUsage {
         let fm = FileManager.default
         return pinned.compactMap { relativePath in
             let storedURL = root.appendingPathComponent(relativePath)
-            let url = snapshotByPath[relativePath]?.absolutePath.map { URL(fileURLWithPath: $0) } ?? storedURL
+            let recorded = snapshotByPath[relativePath]?.absolutePath.map { URL(fileURLWithPath: $0) } ?? storedURL
+            let url = preferredArchiveURL(recorded)
             guard !ArchiveStorage.isStudentArchiveItem(storedURL, archiveRoot: archiveRoot),
                   !ArchiveStorage.isStudentArchiveItem(url, archiveRoot: archiveRoot),
                   fm.fileExists(atPath: url.path) else { return nil }
-            let title = url.deletingPathExtension().lastPathComponent
+            let title = TeachingMarkdownFileName.stem(url)
             return (title: title.isEmpty ? url.lastPathComponent : title, url: url)
         }
     }
@@ -205,10 +206,18 @@ nonisolated enum FrequentDocumentUsage {
             let resolvedURL = try? URL(resolvingBookmarkData: bookmark, options: .withoutUI, bookmarkDataIsStale: &stale)
             timing?.bookmarks += started.duration(to: .now)
             guard let url = resolvedURL else { return nil }
-            return makeItem(url, in: root, studentNames: studentNames, bookmark: stale ? nil : bookmark, timing: timing)
+            let preferred = preferredArchiveURL(url)
+            return makeItem(preferred, in: root, studentNames: studentNames,
+                            bookmark: stale || preferred != url ? nil : bookmark, timing: timing)
         }
         // Old snapshots contain an absolute path from the recording device. Rebuild it locally.
-        return makeItem(root.appendingPathComponent(item.relativePath), in: root, studentNames: studentNames, timing: timing)
+        return makeItem(preferredArchiveURL(root.appendingPathComponent(item.relativePath)), in: root, studentNames: studentNames, timing: timing)
+    }
+
+    private static func preferredArchiveURL(_ url: URL) -> URL {
+        guard url.pathExtension.lowercased() == "csv" else { return url }
+        let candidate = TeachingMarkdownFileName.replacingSuffix(of: url, with: .table)
+        return FileManager.default.fileExists(atPath: candidate.path) ? candidate : url
     }
 
     private static func storeSnapshot(_ items: [FrequentDocumentSnapshotItem]) {
@@ -308,7 +317,9 @@ nonisolated enum FrequentDocumentUsage {
         guard exists else { return nil }
 
         switch url.pathExtension.lowercased() {
-        case "md", "nodemarkdown", "nmd":
+        case "md":
+            return (relative, TeachingMarkdownFileName.isKind(url, .table) ? readMetaType(url, timing: timing) : nil)
+        case "nodemarkdown", "nmd":
             return (relative, nil)
         case "csv":
             guard let type = readMetaType(url, timing: timing),
@@ -494,7 +505,7 @@ struct FrequentDocumentsView: View {
         }
         .sheet(item: $renameTarget) { item in
             FileRenameSheet(
-                currentName: item.url.deletingPathExtension().lastPathComponent,
+                currentName: TeachingMarkdownFileName.stem(item.url),
                 message: "文件后缀会自动保留。"
             ) { name in
                 try renameDocument(item, to: name)
@@ -553,7 +564,7 @@ struct FrequentDocumentsView: View {
         }
 
         let url = item.url
-        guard name != url.deletingPathExtension().lastPathComponent else { return }
+        guard name != TeachingMarkdownFileName.stem(url) else { return }
         let newName = url.pathExtension.isEmpty ? name : name + "." + url.pathExtension
         try ArchiveStorage.renameItem(at: url, to: newName)
     }
@@ -582,7 +593,7 @@ struct FrequentDocumentsView: View {
         #if os(macOS)
         let url = item.url
         switch url.pathExtension.lowercased() {
-        case "md":
+        case "md" where !TeachingMarkdownFileName.isKind(url, .table):
             ExternalMarkdownWindowPresenter.presentSingleMarkdownWindow(fileURL: url)
             return
         case "nodemarkdown", "nmd":
@@ -639,9 +650,9 @@ private struct FrequentDocumentDestination: View {
 
     @ViewBuilder var body: some View {
         let url = item.url
-        let type = url.pathExtension.lowercased() == "md" ? nil
-            : (item.metaType ?? ArchiveStorage.readMetaType(fileURL: url))?.lowercased()
-        if url.pathExtension.lowercased() == "md" {
+        let isPlainMarkdown = url.pathExtension.lowercased() == "md" && !TeachingMarkdownFileName.isKind(url, .table)
+        let type = isPlainMarkdown ? nil : (item.metaType ?? ArchiveStorage.readMetaType(fileURL: url))?.lowercased()
+        if isPlainMarkdown {
             MarkdownEditorView(fileURL: url)
         } else if type == "singlelist" {
             SingleListDocumentEditorView(fileURL: url)

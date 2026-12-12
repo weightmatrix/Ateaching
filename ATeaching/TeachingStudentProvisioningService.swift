@@ -85,7 +85,11 @@ nonisolated enum TeachingStudentProvisioningService {
         settings: EffectiveSettings,
         fileManager: FileManager
     ) throws {
-        let fileURL = studentFolder.appendingPathComponent("学生信息_\(studentName).CSV", isDirectory: false)
+        let fileURL = studentFolder.appendingPathComponent("学生信息_\(studentName).表格.MD", isDirectory: false)
+        let legacy = fileURL.deletingLastPathComponent().appendingPathComponent(TeachingMarkdownFileName.stem(fileURL) + ".CSV")
+        if !fileManager.fileExists(atPath: fileURL.path), fileManager.fileExists(atPath: legacy.path) {
+            try ArchiveStorage.upgradeSingleListFile(legacy, to: fileURL)
+        }
         if fileManager.fileExists(atPath: fileURL.path) {
             try repairSingleListTemplateIfNeeded(
                 targetFileURL: fileURL,
@@ -117,7 +121,11 @@ nonisolated enum TeachingStudentProvisioningService {
         fileManager: FileManager
     ) throws {
         let dateText = compactDate()
-        let fileURL = studentFolder.appendingPathComponent("上课信息_\(studentName)_\(dateText).CSV", isDirectory: false)
+        let fileURL = studentFolder.appendingPathComponent("上课信息_\(studentName)_\(dateText).表格.MD", isDirectory: false)
+        let legacy = fileURL.deletingLastPathComponent().appendingPathComponent(TeachingMarkdownFileName.stem(fileURL) + ".CSV")
+        if !fileManager.fileExists(atPath: fileURL.path), fileManager.fileExists(atPath: legacy.path) {
+            try ArchiveStorage.upgradeSingleListFile(legacy, to: fileURL)
+        }
         if fileManager.fileExists(atPath: fileURL.path) {
             try repairSingleListTemplateIfNeeded(
                 targetFileURL: fileURL,

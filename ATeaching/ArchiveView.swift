@@ -1230,7 +1230,7 @@ struct ArchiveView: View {
         FrequentDocumentUsage.record(entry.url)
 
         let fileExtension = entry.url.pathExtension.lowercased()
-        if fileExtension == "md" {
+        if fileExtension == "md", !TeachingMarkdownFileName.isKind(entry.url, .table) {
             #if os(macOS)
             ExternalMarkdownWindowPresenter.presentSingleMarkdownWindow(fileURL: entry.url)
             #else
@@ -1240,7 +1240,7 @@ struct ArchiveView: View {
         }
 
         let metaType = (entry.metaType ?? ArchiveStorage.readMetaType(fileURL: entry.url) ?? "").lowercased()
-        if fileExtension == "csv", metaType == "singlelist" {
+        if metaType == "singlelist" {
             #if os(macOS)
             openWindow(id: ArchiveTableWindowDocument.sceneID, value: ArchiveTableWindowDocument(url: entry.url, kind: .singleList))
             #else
@@ -1249,7 +1249,7 @@ struct ArchiveView: View {
             return
         }
 
-        if fileExtension == "csv", metaType == "autosinglelist" {
+        if metaType == "autosinglelist" {
             autoFillNavigationTarget = AutoFillNavigationTarget(id: entry.url.path)
             return
         }
@@ -1301,7 +1301,7 @@ struct ArchiveView: View {
         guard let currentDirectoryURL else { return }
         Task(priority: .userInitiated) {
             do {
-                if request.type == .singleListTable {
+                if request.type == .templateDocument {
                     guard let templateURL = request.templateFileURL else { return }
                     let url = try ArchiveStorage.createSingleListDocument(
                         named: request.fileName,

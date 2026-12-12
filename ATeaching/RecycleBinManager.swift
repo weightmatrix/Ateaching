@@ -37,22 +37,24 @@ enum RecycleBinManager {
     nonisolated static func moveToRecycleBin(itemURL: URL, fileManager: FileManager = .default) throws {
         let context = try prepareContext(fileManager: fileManager)
 
-        guard let relativePath = relativePath(of: itemURL, from: context.rootURL) else {
-            throw ArchiveStorage.StorageError.invalidName
-        }
-
-        let storedName = uniqueStoredName(for: itemURL.lastPathComponent, in: context.recycleBinURL, fileManager: fileManager)
-        let destinationURL = context.recycleBinURL.appendingPathComponent(storedName, isDirectory: false)
-
         var records = try loadRecords(from: context.csvURL)
-        records.removeAll { $0.storedName == storedName }
-        records.append(Record(storedName: storedName, originalRelativePath: relativePath, deletedAt: Date()))
-
-        try fileManager.moveItem(at: itemURL, to: destinationURL)
+        let itemURLs = [itemURL] + (try TeachingMarkdownFileName.legacyCopies(of: itemURL, in: fileManager))
+        var moves: [(source: URL, destination: URL)] = []
         do {
+            for sourceURL in itemURLs {
+                guard let relativePath = relativePath(of: sourceURL, from: context.rootURL) else {
+                    throw ArchiveStorage.StorageError.invalidName
+                }
+                let storedName = uniqueStoredName(for: sourceURL.lastPathComponent, in: context.recycleBinURL, fileManager: fileManager)
+                let destinationURL = context.recycleBinURL.appendingPathComponent(storedName, isDirectory: false)
+                try fileManager.moveItem(at: sourceURL, to: destinationURL)
+                moves.append((sourceURL, destinationURL))
+                records.removeAll { $0.storedName == storedName }
+                records.append(Record(storedName: storedName, originalRelativePath: relativePath, deletedAt: Date()))
+            }
             try saveRecords(records, to: context.csvURL)
         } catch {
-            try fileManager.moveItem(at: destinationURL, to: itemURL)
+            for move in moves.reversed() { try fileManager.moveItem(at: move.destination, to: move.source) }
             throw error
         }
     }

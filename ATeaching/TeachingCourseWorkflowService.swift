@@ -1676,15 +1676,11 @@ nonisolated enum TeachingCourseWorkflowService {
             includingPropertiesForKeys: nil,
             options: [.skipsHiddenFiles]
         )
-        return urls
-            .filter { url in
-                guard url.pathExtension.lowercased() == "csv" else { return false }
-                let fileName = url.deletingPathExtension().lastPathComponent
-                guard fileName.hasPrefix(prefix) else { return false }
-                let dateToken = fileName.dropFirst(prefix.count)
-                return dateToken.count == 6 && dateToken.allSatisfy(\.isNumber)
-            }
-            .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedDescending }
+        let reflections = urls.filter {
+            TeachingMarkdownFileName.stem($0).hasPrefix(prefix) && TeachingMarkdownFileName.reflectionDate($0) != nil
+        }
+        return TeachingMarkdownFileName.preferredCopies(reflections, kind: .table, legacyExtension: "csv")
+            .sorted { TeachingMarkdownFileName.stem($0) > TeachingMarkdownFileName.stem($1) }
     }
 
     struct ClassReminder {
@@ -1696,14 +1692,14 @@ nonisolated enum TeachingCourseWorkflowService {
         guard let key = try resolveEffectiveSettings(student: student).classInfoReminderKeyID else { return nil }
         let today = classInfoDateToken(for: date)
         let files = try classInfoFileURLs(student: student)
-        let sameDay = files.first { $0.deletingPathExtension().lastPathComponent.hasSuffix("_" + today) }
-        let previous = files.first { String($0.deletingPathExtension().lastPathComponent.suffix(6)) < today }
+        let sameDay = files.first { TeachingMarkdownFileName.reflectionDate($0) == today }
+        let previous = files.first { (TeachingMarkdownFileName.reflectionDate($0) ?? "") < today }
         for file in [sameDay, previous].compactMap({ $0 }) {
             let rows = try ArchiveStorage.readSingleListDocument(fileURL: file).0
             guard let message = rows.first(where: { $0.id == key })?
                 .content.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty else { continue }
             let fingerprint = TeachingCloudFileAccess.digest(Data(
-                "\(file.lastPathComponent.suffix(10))\n\(key)\n\(message)".utf8
+                "\((TeachingMarkdownFileName.reflectionDate(file) ?? "") + ".CSV")\n\(key)\n\(message)".utf8
             ))
             let storageKey = "teaching.classReminder.\(student.id.uuidString)"
             if UserDefaults.standard.string(forKey: storageKey) == fingerprint { return nil }
@@ -1717,7 +1713,7 @@ nonisolated enum TeachingCourseWorkflowService {
     }
 
     static func studentInfoFileURL(student: TeachingStudentItem) throws -> URL {
-        try studentFolderURL(for: student).appendingPathComponent("学生信息_\(student.name).CSV", isDirectory: false)
+        try ArchiveStorage.preferredSingleListDocument(studentFolderURL(for: student).appendingPathComponent("学生信息_\(student.name).表格.MD"))
     }
 
     /// 排课页按课程日期打开课反。文件不存在时复用学生统一模板建立对应日期的上课信息表。
@@ -1731,12 +1727,12 @@ nonisolated enum TeachingCourseWorkflowService {
             effectiveSettings: effectiveSettings,
             date: dateToken
         )
-        return studentFolder.appendingPathComponent("上课信息_\(student.name)_\(dateToken).CSV", isDirectory: false)
+        return studentFolder.appendingPathComponent("上课信息_\(student.name)_\(dateToken).表格.MD", isDirectory: false)
     }
 
     static func expectedClassInfoFileURL(student: TeachingStudentItem, on date: Date) throws -> URL {
         try studentFolderURL(for: student).appendingPathComponent(
-            "上课信息_\(student.name)_\(classInfoDateToken(for: date)).CSV", isDirectory: false
+            "上课信息_\(student.name)_\(classInfoDateToken(for: date)).表格.MD", isDirectory: false
         )
     }
 
@@ -2794,11 +2790,16 @@ nonisolated enum TeachingCourseWorkflowService {
         effectiveSettings: TeachingStudentProfileSettings,
         date: String
     ) throws -> Bool {
-        let fileURL = studentFolder.appendingPathComponent("上课信息_\(student.name)_\(date).CSV", isDirectory: false)
+        let fileURL = studentFolder.appendingPathComponent("上课信息_\(student.name)_\(date).表格.MD", isDirectory: false)
         if FileManager.default.fileExists(atPath: fileURL.path) {
             return false
         }
 
+        let legacyURL = fileURL.deletingLastPathComponent().appendingPathComponent(TeachingMarkdownFileName.stem(fileURL) + ".CSV")
+        if FileManager.default.fileExists(atPath: legacyURL.path) {
+            try ArchiveStorage.upgradeSingleListFile(legacyURL, to: fileURL)
+            return false
+        }
         var rows: [SingleListDocumentRow] = []
         var templateID = ""
         if let classTemplateID = effectiveSettings.classInfoTemplateID,

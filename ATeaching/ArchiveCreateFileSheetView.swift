@@ -15,7 +15,7 @@ struct ArchiveCreateFileSheetView: View {
         let templateID: String
     }
 
-    @State private var selectedType: ArchiveStorage.ArchiveNewFileType = .singleListTable
+    @State private var selectedType: ArchiveStorage.ArchiveNewFileType = .templateDocument
     @State private var fileName = ""
     @State private var templateOptions: [TemplateOption] = []
     @State private var selectedTemplateURL: URL?
@@ -161,7 +161,7 @@ struct ArchiveCreateFileSheetView: View {
 private extension ArchiveStorage.ArchiveNewFileType {
     var requiresTemplateSelection: Bool {
         switch self {
-        case .singleListTable, .autoFill, .checklist:
+        case .templateDocument, .autoFill, .checklist:
             return true
         case .markdown:
             return false
@@ -170,7 +170,7 @@ private extension ArchiveStorage.ArchiveNewFileType {
 
     var templateCategory: TemplateCategory? {
         switch self {
-        case .singleListTable, .autoFill:
+        case .templateDocument, .autoFill:
             return .singleList
         case .checklist:
             return .checklist

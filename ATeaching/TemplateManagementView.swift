@@ -154,7 +154,7 @@ struct TemplateManagementView: View {
                 createTemplate()
             }
         } message: {
-            Text("将在“\(selectedCategory.displayName)”目录创建CSV模板。")
+            Text("将在“\(selectedCategory.displayName)”目录创建模板。")
         }
         .safeAreaInset(edge: .bottom) {
             if isMultiSelecting {
@@ -294,11 +294,16 @@ struct TemplateManagementView: View {
 
     private func deleteSelected() {
         let targets = selectedEntryIDs
+        let category = selectedCategory
         guard !targets.isEmpty else { return }
         Task {
             do {
                 for url in targets {
-                    try ArchiveStorage.deleteItem(at: url)
+                    if category == .singleList {
+                        try RecycleBinManager.moveToRecycleBin(itemURL: url)
+                    } else {
+                        try ArchiveStorage.deleteItem(at: url)
+                    }
                 }
                 selectedEntryIDs.removeAll()
                 isMultiSelecting = false

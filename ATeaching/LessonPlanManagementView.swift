@@ -351,11 +351,7 @@ struct LessonPlanManagementView: View {
                 let fileURL = try LessonPlanStorage.createChapterFile(named: name, in: currentDirectoryURL)
                 recordRecentLessonFolder(currentDirectoryURL.lastPathComponent)
                 refreshCurrentDirectory()
-                #if os(macOS)
-                openWindow(id: "nodemarkdown-editor", value: fileURL.path)
-                #else
-                nodeNavigationTarget = NodeNavigationTarget(id: fileURL.path)
-                #endif
+                openEntry(ArchiveEntry(url: fileURL, isDirectory: false, metaType: nil))
             } catch {
                 statusMessage = error.localizedDescription
             }
@@ -366,7 +362,7 @@ struct LessonPlanManagementView: View {
         renameTarget = entry
         renameName = entry.isDirectory
             ? entry.name
-            : entry.url.deletingPathExtension().lastPathComponent
+            : TeachingMarkdownFileName.stem(entry.url)
         showRenameInput = true
     }
 

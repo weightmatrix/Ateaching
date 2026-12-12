@@ -2657,19 +2657,16 @@ struct NodeMarkdownEditorView: View {
         do {
             reflectionShowStudentInfo = false
             let studentFolder = fileURL.deletingLastPathComponent()
-            reflectionFiles = try FileManager.default.contentsOfDirectory(
+            let documents = try FileManager.default.contentsOfDirectory(
                 at: studentFolder,
                 includingPropertiesForKeys: nil,
                 options: [.skipsHiddenFiles]
             )
-            .filter {
-                $0.pathExtension.lowercased() == "csv"
-                    && $0.lastPathComponent.hasPrefix("上课信息_")
-            }
-            .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
-            let todaySuffix = "_\(Self.reflectionDateToken()).CSV"
+            .filter(TeachingMarkdownFileName.isReflection)
+            reflectionFiles = TeachingMarkdownFileName.preferredCopies(documents, kind: .table, legacyExtension: "csv")
+                .sorted { TeachingMarkdownFileName.stem($0) < TeachingMarkdownFileName.stem($1) }
             reflectionIndex = reflectionFiles.firstIndex {
-                $0.lastPathComponent.hasSuffix(todaySuffix)
+                TeachingMarkdownFileName.reflectionDate($0) == Self.reflectionDateToken()
             } ?? max(0, reflectionFiles.count - 1)
             guard reflectionFiles.indices.contains(reflectionIndex) else {
                 statusMessage = "未找到当天课反文件。"
@@ -2684,7 +2681,9 @@ struct NodeMarkdownEditorView: View {
     private var studentInfoReflectionURL: URL? {
         let studentFolder = fileURL.deletingLastPathComponent()
         let studentName = studentFolder.lastPathComponent
-        let direct = studentFolder.appendingPathComponent("学生信息_\(studentName).CSV", isDirectory: false)
+        let direct = ArchiveStorage.preferredSingleListDocument(
+            studentFolder.appendingPathComponent("学生信息_\(studentName).表格.MD")
+        )
         if FileManager.default.fileExists(atPath: direct.path) {
             return direct
         }
@@ -2694,7 +2693,7 @@ struct NodeMarkdownEditorView: View {
             options: [.skipsHiddenFiles]
         )
         .first(where: {
-            $0.pathExtension.lowercased() == "csv"
+            (TeachingMarkdownFileName.isKind($0, .table) || $0.pathExtension.lowercased() == "csv")
                 && $0.lastPathComponent.hasPrefix("学生信息_")
         })
     }
