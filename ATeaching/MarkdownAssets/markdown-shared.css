@@ -49,6 +49,18 @@
   margin-block: 0;
   margin-inline-start: var(--md-indent, 0px);
 }
+#md-root[data-lecture-layout="true"] [data-md-layout] { text-align: var(--md-row-align, start); }
+#md-root[data-lecture-layout="true"] :is(p, h1, h2, h3, h4, h5, h6).md-image-only {
+  margin-inline-start: var(--md-image-centered-inset, var(--md-indent, 0px));
+}
+#md-root[data-lecture-layout="true"] li.md-image-only {
+  padding-inline-start: var(--md-image-centered-inset, calc(var(--md-marker-indent, 0px) +
+    var(--md-marker-width, 0px) + var(--md-web-region-inset, 0px)));
+}
+#md-root[data-lecture-layout="true"] li > p.md-image-only {
+  margin-inline-start: calc(var(--md-image-center-offset, 0) *
+    (var(--md-marker-indent, 0px) + var(--md-marker-width, 0px) + var(--md-web-region-inset, 0px)));
+}
 #md-root th { font-weight: var(--heading-weight); }
 :is(#md-root [data-md-layout], .cm-editor .md-level-layout) {
   position: relative;

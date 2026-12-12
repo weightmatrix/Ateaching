@@ -70,6 +70,17 @@ struct TeachingStudentMappingSectionsView<T: TeachingStudentMappingSettings>: Vi
             }
             .pickerStyle(.menu)
             .disabled(settings.classInfoTemplateID == nil || classInfoTimeKeyOptions.isEmpty)
+
+            Picker("下节提醒", selection: TeachingStudentSelectionBindings.optionalString(
+                settings: $settings, keyPath: \.classInfoReminderKeyID
+            )) {
+                Text("未选择").tag(Optional<String>.none)
+                ForEach(classInfoReminderKeyOptions) { option in
+                    Text(option.title).tag(Optional(option.id))
+                }
+            }
+            .pickerStyle(.menu)
+            .disabled(settings.classInfoTemplateID == nil || classInfoReminderKeyOptions.isEmpty)
         }
 
         Section(titles.lessonPlanAndSync) {
@@ -146,6 +157,10 @@ struct TeachingStudentMappingSectionsView<T: TeachingStudentMappingSettings>: Vi
             $0.id != settings.classInfoNameKeyID &&
             $0.id != settings.classInfoContentKeyID
         }
+    }
+
+    private var classInfoReminderKeyOptions: [TeachingTemplateRowOption] {
+        classInfoTimeKeyOptions.filter { $0.id != settings.classInfoTimeKeyID }
     }
 
     private var selectedLessonPlanSummary: String {

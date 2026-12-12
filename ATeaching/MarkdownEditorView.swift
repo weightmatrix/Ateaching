@@ -370,6 +370,7 @@ struct MarkdownLevelLayout: Codable, Hashable {
     var after: Double = 0
     var lineHeight: Double = 1.62
     var indentStep: Double = 0
+    var alignment: MarkdownLectureLayout.ImageAppearance.Alignment?
 }
 
 enum MarkdownNumberingFormat: String, Codable, CaseIterable, Identifiable {
@@ -775,6 +776,10 @@ extension MarkdownDocumentStyle {
         }
         if let image = lecture.imageAppearance {
             properties["--md-image-align"] = image.alignment.rawValue
+            if image.alignment == .center {
+                properties["--md-image-centered-inset"] = "0px"
+                properties["--md-image-center-offset"] = "-1"
+            }
             properties["--md-image-radius"] = "\(min(48, max(0, image.radius)))px"
             if image.borderEnabled {
                 properties["--md-image-border"] = "\(min(12, max(0.5, image.borderWidth)))px solid "
@@ -860,6 +865,7 @@ extension MarkdownDocumentStyle {
             properties[key + "after"] = "\(layout.after)px"
             properties[key + "height"] = "\(layout.lineHeight)"
             properties[key + "indent"] = "\(layout.indentStep)px"
+            if showsLessonHeadingBands { properties[key + "align"] = (layout.alignment ?? .left).rawValue }
             guard let roleType else { continue }
             let role = renderedRole(roleType)
             properties[key + "band"] = role.backgroundBand == true ? "\"\"" : "none"
@@ -1061,7 +1067,7 @@ struct MarkdownDocumentStyleRecord: Codable, Hashable {
                     ? storedIndent : cumulativeIndent
                 value.immersiveLayouts[index] = MarkdownLevelLayout(
                     before: min(60, max(0, layout.before)), after: min(60, max(0, layout.after)),
-                    lineHeight: min(3, max(0.5, migratedHeight)), indentStep: indent
+                    lineHeight: min(3, max(0.5, migratedHeight)), indentStep: indent, alignment: layout.alignment
                 )
             }
         } else if value.progressivelyIndentHeadings {
@@ -4681,6 +4687,7 @@ struct MarkdownStyleSettingsView: View {
             if expanded {
                 MarkdownStyleRowView(
                     style: styleBinding(for: role), layout: layout,
+                    showsAlignment: courseAppearance != nil,
                     defaultBand: documentStyle.roleHasBand(role),
                     defaultBold: MarkdownStyleRole.headings.contains(role),
                     fontName: fontName, paletteItems: paletteItems,
@@ -4703,6 +4710,7 @@ struct MarkdownStyleSettingsView: View {
 private struct MarkdownStyleRowView: View {
     @Binding var style: MarkdownRoleStyle
     @Binding var layout: MarkdownLevelLayout
+    let showsAlignment: Bool
     let defaultBand: Bool
     let defaultBold: Bool
     let fontName: String
@@ -4714,6 +4722,16 @@ private struct MarkdownStyleRowView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if showsAlignment {
+                Picker("对齐方式", selection: Binding(
+                    get: { layout.alignment ?? .left },
+                    set: { layout.alignment = $0 }
+                )) {
+                    ForEach(MarkdownLectureLayout.ImageAppearance.Alignment.allCases) { alignment in
+                        Text(alignment.label).tag(alignment)
+                    }
+                }
+            }
             LabeledContent("字体") {
                 Button(action: onTapFont) {
                     Label(fontName, systemImage: "chevron.up.chevron.down")
@@ -7458,6 +7476,7 @@ func markdownWebBootstrapHTML(
           --md-after: var(--layout-\(level)-after, 0px);
           --md-height: var(--layout-\(level)-height, 1.62);
           --md-indent: var(--layout-\(level)-indent, 0px);
+          --md-row-align: var(--layout-\(level)-align, start);
           --md-band: var(--layout-\(level)-band, none);
           --md-weight: var(--layout-\(level)-weight, 400);
           --md-decoration: var(--layout-\(level)-decoration, none);

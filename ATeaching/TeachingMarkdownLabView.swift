@@ -3196,6 +3196,7 @@ struct TeachingMarkdownCourseView: View {
     @State private var pendingUpdate: CourseUpdatePresentation?
     @State private var previewFileURL: URL?
     @State private var reflectionDate: Date?
+    @State private var nextClassReminder: TeachingCourseWorkflowService.ClassReminder?
     @State private var reflectionCSVURL: URL?
     @State private var studentInfoCSVURL: URL?
     @State private var reflectionShowStudentInfo = false
@@ -3636,6 +3637,19 @@ struct TeachingMarkdownCourseView: View {
         } message: {
             Text("输入新的文件名（保留扩展名）。")
         }
+        .alert("下节提醒", isPresented: Binding(
+            get: { nextClassReminder != nil },
+            set: { if !$0 { nextClassReminder = nil } }
+        )) {
+            Button("知道了") {
+                if let nextClassReminder {
+                    TeachingCourseWorkflowService.acknowledgeClassReminder(nextClassReminder, studentID: student.id)
+                }
+                nextClassReminder = nil
+            }
+        } message: {
+            Text(nextClassReminder?.message ?? "")
+        }
         .alert("操作失败", isPresented: Binding(
             get: { errorMessage != nil },
             set: { if !$0 { errorMessage = nil } }
@@ -3723,6 +3737,9 @@ struct TeachingMarkdownCourseView: View {
             }
             reflectionDate = createClassInfo ? Date() : nil
             if let reflectionDate {
+                nextClassReminder = try? TeachingCourseWorkflowService.previousClassReminder(
+                    student: student, before: reflectionDate
+                )
                 _ = try? TeachingCourseWorkflowService.classInfoFileURL(student: student, on: reflectionDate)
                 TeachingReflectionTrackingStore.start(student.id, at: reflectionDate)
             }

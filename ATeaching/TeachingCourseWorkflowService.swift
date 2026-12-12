@@ -1687,6 +1687,35 @@ nonisolated enum TeachingCourseWorkflowService {
             .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedDescending }
     }
 
+    struct ClassReminder {
+        let message: String
+        let fingerprint: String
+    }
+
+    static func previousClassReminder(student: TeachingStudentItem, before date: Date) throws -> ClassReminder? {
+        guard let key = try resolveEffectiveSettings(student: student).classInfoReminderKeyID else { return nil }
+        let today = classInfoDateToken(for: date)
+        let files = try classInfoFileURLs(student: student)
+        let sameDay = files.first { $0.deletingPathExtension().lastPathComponent.hasSuffix("_" + today) }
+        let previous = files.first { String($0.deletingPathExtension().lastPathComponent.suffix(6)) < today }
+        for file in [sameDay, previous].compactMap({ $0 }) {
+            let rows = try ArchiveStorage.readSingleListDocument(fileURL: file).0
+            guard let message = rows.first(where: { $0.id == key })?
+                .content.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty else { continue }
+            let fingerprint = TeachingCloudFileAccess.digest(Data(
+                "\(file.lastPathComponent.suffix(10))\n\(key)\n\(message)".utf8
+            ))
+            let storageKey = "teaching.classReminder.\(student.id.uuidString)"
+            if UserDefaults.standard.string(forKey: storageKey) == fingerprint { return nil }
+            return ClassReminder(message: message, fingerprint: fingerprint)
+        }
+        return nil
+    }
+
+    static func acknowledgeClassReminder(_ reminder: ClassReminder, studentID: UUID) {
+        UserDefaults.standard.set(reminder.fingerprint, forKey: "teaching.classReminder.\(studentID.uuidString)")
+    }
+
     static func studentInfoFileURL(student: TeachingStudentItem) throws -> URL {
         try studentFolderURL(for: student).appendingPathComponent("学生信息_\(student.name).CSV", isDirectory: false)
     }
@@ -2920,6 +2949,7 @@ nonisolated enum TeachingCourseWorkflowService {
             classInfoTemplateID: override?.classInfoTemplateID ?? defaults.classInfoTemplateID,
             classInfoNameKeyID: override?.classInfoNameKeyID ?? defaults.classInfoNameKeyID,
             classInfoContentKeyID: override?.classInfoContentKeyID ?? defaults.classInfoContentKeyID,
+            classInfoReminderKeyID: override?.classInfoReminderKeyID ?? defaults.classInfoReminderKeyID,
             classInfoTimeKeyID: override?.classInfoTimeKeyID ?? defaults.classInfoTimeKeyID,
             lessonPlanFolderIDs: override?.lessonPlanFolderIDs.isEmpty == false ? (override?.lessonPlanFolderIDs ?? []) : defaults.lessonPlanFolderIDs,
             workbookFileID: student.scheduleProfile?.workbookFileID == ""

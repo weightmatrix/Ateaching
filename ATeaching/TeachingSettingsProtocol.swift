@@ -227,6 +227,7 @@ nonisolated struct TeachingStudentSystemSettings: Codable, Equatable {
     var classInfoTemplateID: String?
     var classInfoNameKeyID: String?
     var classInfoContentKeyID: String?
+    var classInfoReminderKeyID: String?
     var classInfoTimeKeyID: String?
     var lessonPlanFolderIDs: [String]
     var workbookFileID: String?
@@ -240,6 +241,7 @@ nonisolated struct TeachingStudentSystemSettings: Codable, Equatable {
         classInfoTemplateID: String? = nil,
         classInfoNameKeyID: String? = nil,
         classInfoContentKeyID: String? = nil,
+        classInfoReminderKeyID: String? = nil,
         classInfoTimeKeyID: String? = nil,
         lessonPlanFolderIDs: [String] = [],
         workbookFileID: String? = nil,
@@ -252,6 +254,7 @@ nonisolated struct TeachingStudentSystemSettings: Codable, Equatable {
         self.classInfoTemplateID = classInfoTemplateID
         self.classInfoNameKeyID = classInfoNameKeyID
         self.classInfoContentKeyID = classInfoContentKeyID
+        self.classInfoReminderKeyID = classInfoReminderKeyID
         self.classInfoTimeKeyID = classInfoTimeKeyID
         self.lessonPlanFolderIDs = lessonPlanFolderIDs
         self.workbookFileID = workbookFileID
@@ -266,6 +269,7 @@ nonisolated struct TeachingStudentSystemSettings: Codable, Equatable {
         case classInfoTemplateID
         case classInfoNameKeyID
         case classInfoContentKeyID
+        case classInfoReminderKeyID
         case classInfoTimeKeyID
         case lessonPlanFolderIDs
         case workbookFileID
@@ -281,6 +285,7 @@ nonisolated struct TeachingStudentSystemSettings: Codable, Equatable {
         classInfoTemplateID = try container.decodeIfPresent(String.self, forKey: .classInfoTemplateID)
         classInfoNameKeyID = try container.decodeIfPresent(String.self, forKey: .classInfoNameKeyID)
         classInfoContentKeyID = try container.decodeIfPresent(String.self, forKey: .classInfoContentKeyID)
+        classInfoReminderKeyID = try container.decodeIfPresent(String.self, forKey: .classInfoReminderKeyID)
         classInfoTimeKeyID = try container.decodeIfPresent(String.self, forKey: .classInfoTimeKeyID)
         lessonPlanFolderIDs = try container.decodeIfPresent([String].self, forKey: .lessonPlanFolderIDs) ?? []
         workbookFileID = try container.decodeIfPresent(String.self, forKey: .workbookFileID)
@@ -296,6 +301,7 @@ nonisolated struct TeachingStudentSystemSettings: Codable, Equatable {
             classInfoTemplateID: classInfoTemplateID?.trimmedNilIfEmpty(),
             classInfoNameKeyID: classInfoNameKeyID?.trimmedNilIfEmpty(),
             classInfoContentKeyID: classInfoContentKeyID?.trimmedNilIfEmpty(),
+            classInfoReminderKeyID: classInfoReminderKeyID?.trimmedNilIfEmpty(),
             classInfoTimeKeyID: classInfoTimeKeyID?.trimmedNilIfEmpty(),
             lessonPlanFolderIDs: lessonPlanFolderIDs
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -315,7 +321,7 @@ nonisolated struct TeachingStudentSystemSettings: Codable, Equatable {
 
     func validationIssues(prefix: String) -> [String] {
         var issues: [String] = []
-        let keys = [classInfoNameKeyID, classInfoContentKeyID, classInfoTimeKeyID].compactMap { $0?.trimmedNilIfEmpty() }
+        let keys = [classInfoNameKeyID, classInfoContentKeyID, classInfoTimeKeyID, classInfoReminderKeyID].compactMap { $0?.trimmedNilIfEmpty() }
         if Set(keys).count != keys.count {
             issues.append("\(prefix) classInfo key ids duplicated")
         }
@@ -360,6 +366,7 @@ nonisolated struct TeachingStudentProfileSettings: Codable, Equatable {
     var classInfoTemplateID: String?
     var classInfoNameKeyID: String?
     var classInfoContentKeyID: String?
+    var classInfoReminderKeyID: String?
     var classInfoTimeKeyID: String?
     var lessonPlanFolderIDs: [String]
     var workbookFileID: String?
@@ -372,6 +379,7 @@ nonisolated struct TeachingStudentProfileSettings: Codable, Equatable {
         classInfoTemplateID: String? = nil,
         classInfoNameKeyID: String? = nil,
         classInfoContentKeyID: String? = nil,
+        classInfoReminderKeyID: String? = nil,
         classInfoTimeKeyID: String? = nil,
         lessonPlanFolderIDs: [String] = [],
         workbookFileID: String? = nil,
@@ -383,6 +391,7 @@ nonisolated struct TeachingStudentProfileSettings: Codable, Equatable {
         self.classInfoTemplateID = classInfoTemplateID
         self.classInfoNameKeyID = classInfoNameKeyID
         self.classInfoContentKeyID = classInfoContentKeyID
+        self.classInfoReminderKeyID = classInfoReminderKeyID
         self.classInfoTimeKeyID = classInfoTimeKeyID
         self.lessonPlanFolderIDs = lessonPlanFolderIDs
         self.workbookFileID = workbookFileID
@@ -396,6 +405,7 @@ nonisolated struct TeachingStudentProfileSettings: Codable, Equatable {
         case classInfoTemplateID
         case classInfoNameKeyID
         case classInfoContentKeyID
+        case classInfoReminderKeyID
         case classInfoTimeKeyID
         case lessonPlanFolderIDs
         case workbookFileID
@@ -410,6 +420,7 @@ nonisolated struct TeachingStudentProfileSettings: Codable, Equatable {
         classInfoTemplateID = try container.decodeIfPresent(String.self, forKey: .classInfoTemplateID)
         classInfoNameKeyID = try container.decodeIfPresent(String.self, forKey: .classInfoNameKeyID)
         classInfoContentKeyID = try container.decodeIfPresent(String.self, forKey: .classInfoContentKeyID)
+        classInfoReminderKeyID = try container.decodeIfPresent(String.self, forKey: .classInfoReminderKeyID)
         classInfoTimeKeyID = try container.decodeIfPresent(String.self, forKey: .classInfoTimeKeyID)
         lessonPlanFolderIDs = try container.decodeIfPresent([String].self, forKey: .lessonPlanFolderIDs) ?? []
         workbookFileID = try container.decodeIfPresent(String.self, forKey: .workbookFileID)
@@ -424,6 +435,7 @@ nonisolated struct TeachingStudentProfileSettings: Codable, Equatable {
             classInfoTemplateID: classInfoTemplateID?.trimmedNilIfEmpty(),
             classInfoNameKeyID: classInfoNameKeyID?.trimmedNilIfEmpty(),
             classInfoContentKeyID: classInfoContentKeyID?.trimmedNilIfEmpty(),
+            classInfoReminderKeyID: classInfoReminderKeyID?.trimmedNilIfEmpty(),
             classInfoTimeKeyID: classInfoTimeKeyID?.trimmedNilIfEmpty(),
             lessonPlanFolderIDs: lessonPlanFolderIDs
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -439,7 +451,7 @@ nonisolated struct TeachingStudentProfileSettings: Codable, Equatable {
 
     func validationIssues(prefix: String) -> [String] {
         var issues: [String] = []
-        let keys = [classInfoNameKeyID, classInfoContentKeyID, classInfoTimeKeyID].compactMap { $0?.trimmedNilIfEmpty() }
+        let keys = [classInfoNameKeyID, classInfoContentKeyID, classInfoTimeKeyID, classInfoReminderKeyID].compactMap { $0?.trimmedNilIfEmpty() }
         if Set(keys).count != keys.count {
             issues.append("\(prefix) classInfo key ids duplicated")
         }

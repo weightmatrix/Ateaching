@@ -38,6 +38,7 @@ protocol TeachingStudentMappingSettings {
     var classInfoNameKeyID: String? { get set }
     var classInfoContentKeyID: String? { get set }
     var classInfoTimeKeyID: String? { get set }
+    var classInfoReminderKeyID: String? { get set }
     var lessonPlanFolderIDs: [String] { get set }
     var workbookFileID: String? { get set }
     var syncBaseFolderPath: String? { get set }
@@ -135,6 +136,7 @@ enum TeachingStudentSelectionSupport {
             settings.classInfoNameKeyID = nil
             settings.classInfoContentKeyID = nil
             settings.classInfoTimeKeyID = nil
+            settings.classInfoReminderKeyID = nil
         } else {
             let validIDs = Set(classInfoRowOptions(for: settings.classInfoTemplateID, in: selectionData).map(\.id))
             if let selected = settings.classInfoNameKeyID, !validIDs.contains(selected) {
@@ -142,6 +144,11 @@ enum TeachingStudentSelectionSupport {
             }
             if let selected = settings.classInfoContentKeyID, !validIDs.contains(selected) {
                 settings.classInfoContentKeyID = nil
+            }
+            if let selected = settings.classInfoReminderKeyID,
+               !validIDs.contains(selected) || [settings.classInfoNameKeyID, settings.classInfoContentKeyID,
+                                               settings.classInfoTimeKeyID].contains(selected) {
+                settings.classInfoReminderKeyID = nil
             }
             if let selected = settings.classInfoTimeKeyID, !validIDs.contains(selected) {
                 settings.classInfoTimeKeyID = nil

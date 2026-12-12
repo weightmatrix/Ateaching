@@ -741,7 +741,7 @@ const preview = ViewPlugin.fromClass(class {
         const inset = "var(" + key + "indent,0px)"
         const style = "--md-configured-indent:" + (extraIndent ? "calc(" + inset + " + " + extraIndent + ")" : inset) +
           ";--md-height:var(" + key + "height,1.62)" +
-          (classroomHierarchy ? ";--lecture-row-number:var(--lecture-num-" + rowLevel + ")" : "") +
+          (classroomHierarchy ? ";--lecture-row-number:var(--lecture-num-" + rowLevel + ");--md-row-align:var(" + key + "align,start)" : "") +
           ";--md-band:var(" + key + "band,none);--md-weight:var(" + key + "weight," + (level <= 6 ? "650" : "400") + ")" +
           ";--md-decoration:var(" + key + "decoration,none);--md-level-highlight:var(" + key + "highlight,transparent)" +
           (number === first ? ";--md-before:var(" + key + "before,0px)" : "") +
@@ -757,14 +757,18 @@ const preview = ViewPlugin.fromClass(class {
         }
       }
     }
+    const classroomMarkerWidth = label => {
+      const units = Array.from(label).reduce((sum, char) => sum + (/[\u2e80-\uffff]/u.test(char) ? 1 : .60), 0)
+      return "calc(" + units + " * var(--lecture-number-size,1em))"
+    }
     const paintedListMarkers = new Set()
     const drawClassroomListMarker = (line, end, label, ordered) => {
       if (paintedListMarkers.has(line.from)) return
       paintedListMarkers.add(line.from)
-      const width = label ? Math.max(3, label.length + 1) * 0.65 : 0
+      const width = classroomMarkerWidth(label)
       const attributes = {
         "data-classroom-marker": label,
-        style: "--list-hang:" + width + "em;--list-marker-width:" + width + "em;--list-indent:0ch"
+        style: "--list-hang:" + width + ";--list-marker-width:" + width + ";--list-indent:0ch"
       }
       lineClass(line.from, "md-list")
       result.push(Decoration.line({
@@ -854,8 +858,9 @@ const preview = ViewPlugin.fromClass(class {
               const ordinal = template && levelPrefixUsesOrdinal(template) && list && item
                 ? listPrefixOrdinal(state, list, item) : 1
               const label = template ? levelPrefixLabel(template, ordinal) : head ? listMarker(state, head) : "•"
-              const width = label && !item?.getChild("Task") ? Math.max(3, label.length + 1) * .65 : 0
-              return [level, width + "em"]
+              const width = label && !item?.getChild("Task")
+                ? "calc(" + classroomMarkerWidth(label) + " + var(--lecture-number-spacing,.45em))" : ""
+              return [level, width]
             }
             return [level]
           }
@@ -909,7 +914,7 @@ const preview = ViewPlugin.fromClass(class {
             if (parent.name === "Blockquote") quoted = true
           }
           if (!quoted) {
-            if (classroomHierarchy && imageOnly) {
+            if (classroomHierarchy && imageOnly && !classroomListPrefix(state.doc.lineAt(from).text)) {
               layoutAfterPreviousContent(from, to, visible)
             }
             const level = depth > 0

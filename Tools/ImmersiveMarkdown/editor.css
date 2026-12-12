@@ -208,10 +208,22 @@ html:not(.md-editor-indicator-off, .md-editor-indicator-wash) .cm-editor .md-cla
 
 .cm-editor .md-list { tab-size: 4; }
 .cm-editor .md-list-hanging { padding-inline-start: calc(12px + var(--md-indent, 0px) + var(--list-hang)); text-indent: calc(-1 * var(--list-hang)); }
+.md-lecture-editor .cm-editor .md-level-layout {
+  text-align: var(--md-row-align, start);
+}
+.md-lecture-editor .cm-editor .md-image-only {
+  padding-inline-start: calc(12px + var(--md-image-centered-inset,
+    var(--md-image-row-inset, var(--md-indent, 0px))));
+  text-indent: 0;
+}
 .md-lecture-editor .cm-editor .md-classroom-list-marker {
   position: relative;
-  padding-inline-start: calc(12px + var(--md-indent, 0px) + var(--lecture-row-inset, 0px) + var(--list-hang) + var(--lecture-list-gap, 0px));
+  padding-inline-start: calc(12px + var(--md-indent, 0px) + var(--lecture-row-inset, 0px) + var(--list-hang) + var(--lecture-list-gap, .45em));
   text-indent: 0;
+}
+.md-lecture-editor .cm-editor .md-classroom-list-marker.md-image-only {
+  --md-image-row-inset: calc(var(--md-indent, 0px) + var(--lecture-row-inset, 0px) + var(--list-hang) + var(--lecture-list-gap, .45em));
+  padding-inline-start: calc(12px + var(--md-image-centered-inset, var(--md-image-row-inset)));
 }
 /* Keep numbering out of ::after, which also draws the shared row background band. */
 .md-lecture-editor .cm-editor .md-classroom-list-label {

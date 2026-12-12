@@ -406,6 +406,7 @@
         var listNumbers = new Map();
         var prefixNumbers = new Map();
         var prefixes = configuredPrefixes();
+        var lectureLayout = ensureRoot().dataset.lectureLayout === 'true';
         node.querySelectorAll('h1,h2,h3,h4,h5,h6,p,blockquote,li,pre,.md-preserved-numbered').forEach(function (block) {
             var tag = block.localName;
             if (/^h[1-6]$/.test(tag)) block.dataset.mdLayout = tag[1];
@@ -433,7 +434,13 @@
                     label = window.markdownContent.levelPrefixLabel(prefixes[Number(block.dataset.mdLayout) - 1], ordinal);
                 }
                 block.dataset.mdMarker = task ? '' : label;
-                block.style.setProperty('--md-marker-width', (task || !label ? 0 : Math.max(3, label.length + 1) * .65) + 'em');
+                var markerWidth = Array.from(block.dataset.mdMarker).reduce(
+                    (sum, char) => sum + (/[\u2e80-\uffff]/u.test(char) ? 1 : .60), 0
+                );
+                block.style.setProperty('--md-marker-width', task || !label ? '0px'
+                    : lectureLayout
+                        ? 'calc(' + markerWidth + ' * var(--lecture-number-size, 1em) + var(--lecture-number-spacing, .45em))'
+                        : Math.max(3, label.length + 1) * .65 + 'em');
                 block.style.setProperty('--md-marker-indent', 'calc(var(--md-indent, 0px) + ' + (Math.max(0, depth - 1) * 2) + 'ch)');
             } else if (!block.closest('li,blockquote')) block.dataset.mdLayout = '13';
         });
