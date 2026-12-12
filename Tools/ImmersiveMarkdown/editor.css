@@ -142,6 +142,7 @@ html:not(.md-editor-indicator-off, .md-editor-indicator-wash) .cm-editor .md-cla
     var(--editing-dot) 2px, transparent 2.6px);
 }
 .md-editor-indicator-wash .cm-editor .md-classroom-active-line {
+  border-radius: 15px;
   background-image: linear-gradient(to right, var(--editing-wash), transparent 85%);
 }
 .cm-editor .md-heading span:not(.md-link, .md-underline, .md-code) { text-decoration: none; color: inherit; }

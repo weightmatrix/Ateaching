@@ -3262,6 +3262,7 @@ struct TeachingMarkdownCourseView: View {
                     sourceEdit: notebookEdit,
                     isLessonLab: true,
                     deletesLessonPackageOnHeadingRemoval: true,
+                    allowsClassroomMotherDeletion: reflectionDate != nil,
                     courseAppearance: courseAppearance,
                     onSaveLessonPackages: { saveDirtyLessonPackages(notebook) },
                     lessonUpdateContext: currentPlanURL.map {

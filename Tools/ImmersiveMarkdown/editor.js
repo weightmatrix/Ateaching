@@ -1358,6 +1358,7 @@ let epoch = 0
 let lastScrollLine
 let lastScrollInset
 let openingViewport
+let revealGeneration = 0
 let menuSelection
 let insertionToken = 0
 
@@ -1857,7 +1858,7 @@ window.immersive = {
     structuredLecture.setMode(classroomHierarchy ? lecturePresentation : undefined, start, lessonInk.blocksEditing())
     const openedEditor = editor
     requestAnimationFrame(() => {
-      if (editor !== openedEditor) return
+      if (editor !== openedEditor || !openingViewport) return
       if (structuredLecture.isReading && (line > 0 || inset !== 0)) {
         structuredLecture.restoreViewport(start, inset)
       }
@@ -1930,6 +1931,8 @@ window.immersive = {
   reveal(offset, start, end) {
     if (!editor) return
     const anchor = Math.min(Math.max(0, offset), editor.state.doc.length)
+    const generation = ++revealGeneration
+    openingViewport = undefined
     if (structuredLecture.reveal(anchor, start, end)) return
     clickDiagnostics?.reveal(anchor)
     const effects = [updateSearch.of([start, end]), EditorView.scrollIntoView(anchor, {y: "center"})]
@@ -1938,6 +1941,15 @@ window.immersive = {
       selection: {anchor},
       effects
     })
+    const revealedEditor = editor
+    const revealedDocument = editor.state.doc
+    // A fold or estimated line height can move the target after the first measurement.
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (editor !== revealedEditor || generation !== revealGeneration ||
+          editor.state.doc !== revealedDocument || editor.state.selection.main.head !== anchor ||
+          structuredLecture.isReading) return
+      editor.dispatch({effects: EditorView.scrollIntoView(anchor, {y: "center"})})
+    }))
   },
   highlight(from, to) {
     if (!structuredLecture.highlight(from, to)) editor?.dispatch({effects: updateSearch.of([from, to])})

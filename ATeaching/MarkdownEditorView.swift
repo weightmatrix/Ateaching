@@ -1848,6 +1848,7 @@ struct MarkdownEditorView: View {
     private let isDocumentWindow: Bool
     private let isEmbedded: Bool
     private let isLessonLab: Bool
+    private let allowsClassroomMotherDeletion: Bool
     private let deletesLessonPackageOnHeadingRemoval: Bool
     private let courseAppearance: Binding<MarkdownCourseAppearance>?
     private let lessonTrailingActions: ((Bool) -> AnyView)?
@@ -1996,6 +1997,7 @@ struct MarkdownEditorView: View {
         sourceEdit: SourceEdit? = nil,
         isLessonLab: Bool = false,
         deletesLessonPackageOnHeadingRemoval: Bool = false,
+        allowsClassroomMotherDeletion: Bool = false,
         courseAppearance: Binding<MarkdownCourseAppearance>? = nil,
         onSaveLessonPackages: (() -> Void)? = nil,
         lessonUpdateContext: TeachingMarkdownLabStorage.ClassroomUpdateContext? = nil,
@@ -2008,6 +2010,7 @@ struct MarkdownEditorView: View {
         self.sourceEdit = sourceEdit
         self.isLessonLab = isLessonLab
         self.deletesLessonPackageOnHeadingRemoval = deletesLessonPackageOnHeadingRemoval
+        self.allowsClassroomMotherDeletion = isLessonLab && deletesLessonPackageOnHeadingRemoval && allowsClassroomMotherDeletion
         self.courseAppearance = courseAppearance
         self.lessonTrailingActions = lessonTrailingActions
         self.lessonUpdateContext = lessonUpdateContext
@@ -2225,7 +2228,7 @@ struct MarkdownEditorView: View {
             lessonPlanSourceReady: !isLessonPlanMother || lessonDocument != nil,
             protectedH3Lines: isLessonLab ? (lessonDocument?.protectedH3EditorLines(in: markdownSource.text) ?? []) : [],
             onProtectedH3EditBlocked: showProtectedH3EditBlockedToast,
-            onRequestMotherDeleteLine: requestClassroomMotherDeletion,
+            onRequestMotherDeleteLine: allowsClassroomMotherDeletion ? { requestClassroomMotherDeletion(at: $0) } : nil,
             onScroll: { viewportBridge.publish(source: .web, sourceLine: $0, epoch: epoch) }
         )
         .overlay(alignment: .top) {
@@ -2534,12 +2537,7 @@ struct MarkdownEditorView: View {
             guard !Task.isCancelled else { return }
             let syntax = await Task.detached(priority: .utility) { NormalMarkdownSyntax.parse(source) }.value
             guard !Task.isCancelled, markdownSource == snapshot else { return }
-            outlineSource = snapshot
-            let topLevelOffsets = Set(syntax.units.lazy.filter { $0.kind == .heading }.map { $0.range.location })
-            syntaxHeadings = syntax.headings.map {
-                MarkdownHeading(level: $0.level, title: $0.title, utf16Offset: $0.offset,
-                                isTopLevel: topLevelOffsets.contains($0.offset))
-            }
+            updateOutline(snapshot: snapshot, syntax: syntax)
         }
         .onChange(of: markdownSource) { previous, newSource in
             if isLessonLab, let lessonDocument, lessonDocument.packages.contains(where: { $0.id != nil }),
@@ -2982,10 +2980,10 @@ struct MarkdownEditorView: View {
     }
 
     private func requestClassroomMotherDeletion(at line: Int) {
-        guard isLessonLab, !isLessonPlanMother, let lessonDocument else { return }
+        guard allowsClassroomMotherDeletion, let lessonDocument else { return }
         textKit2CommitBridge.commitPendingText()
         do {
-            guard let link = try lessonDocument.linkedSource(atEditorLine: line, in: markdownText) else {
+            guard let link = try lessonDocument.linkedSource(atH3EditorLine: line, in: markdownText) else {
                 cloudFileError = "这个 H3 包未关联母本。"
                 return
             }
@@ -3219,9 +3217,22 @@ struct MarkdownEditorView: View {
         .help(documentSettingsTitle)
     }
 
+    private func updateOutline(snapshot: MarkdownEditorSource, syntax: NormalMarkdownSyntax.Snapshot) {
+        outlineSource = snapshot
+        let topLevelOffsets = Set(syntax.units.lazy.filter { $0.kind == .heading }.map { $0.range.location })
+        syntaxHeadings = syntax.headings.map {
+            MarkdownHeading(level: $0.level, title: $0.title, utf16Offset: $0.offset,
+                            isTopLevel: topLevelOffsets.contains($0.offset))
+        }
+    }
+
     private var tocButton: some View {
         Button {
             textKit2CommitBridge.commitPendingText()
+            let snapshot = markdownSource
+            if outlineSource != snapshot {
+                updateOutline(snapshot: snapshot, syntax: NormalMarkdownSyntax.parse(snapshot.text))
+            }
             showTOCPopover = true
         } label: {
             Image(systemName: "list.bullet.indent")
@@ -3234,21 +3245,44 @@ struct MarkdownEditorView: View {
     }
 
     private var outlinePanel: some View {
-        let deleteMother: ((MarkdownHeading) -> Void)? = isLessonLab && !isLessonPlanMother
+        let deleteMother: ((MarkdownHeading) -> Void)? = allowsClassroomMotherDeletion
             ? { heading in deleteMotherFromOutline(heading) } : nil
+        let linkedHeadings = allowsClassroomMotherDeletion && outlineSource == markdownSource
+            ? (try? lessonDocument?.linkedH3Headings(in: markdownText)) ?? [:] : [:]
+        let text = markdownText as NSString
+        let eligibleHeadings = headings.filter { heading in
+            guard heading.level == 3, heading.isTopLevel, heading.utf16Offset < text.length else { return false }
+            let start = text.lineRange(for: NSRange(location: heading.utf16Offset, length: 0)).location
+            return linkedHeadings[start] != nil
+        }
         let panel = MarkdownTOCPanelView(
             headings: headings,
             lessonStyle: usesLessonControls ? documentStyle : nil,
             maxLevel: tocDepthBinding,
             allowsReordering: !isLessonInkActive,
             onMove: { source, target in moveOutlineSection(source, relativeTo: target) },
+            motherDeleteHeadingIDs: Set(eligibleHeadings.map(\.id)),
             onDeleteMother: deleteMother,
             onSelect: { selected in
-                targetUTF16Offset = selected.utf16Offset
-                showTOCPopover = false
+                selectOutlineHeading(selected)
             }
         )
         return panel.frame(width: 280, height: 380).padding(12)
+    }
+
+    private func selectOutlineHeading(_ selected: MarkdownHeading) {
+        let snapshot = markdownSource
+        var destination = selected
+        if outlineSource != snapshot {
+            let previousMatches = syntaxHeadings.filter { $0.level == selected.level && $0.title == selected.title }
+            updateOutline(snapshot: snapshot, syntax: NormalMarkdownSyntax.parse(snapshot.text))
+            let currentMatches = syntaxHeadings.filter { $0.level == selected.level && $0.title == selected.title }
+            guard previousMatches.count == currentMatches.count,
+                  let index = previousMatches.firstIndex(of: selected) else { return }
+            destination = currentMatches[index]
+        }
+        showTOCPopover = false
+        targetUTF16Offset = destination.utf16Offset
     }
 
     private func deleteMotherFromOutline(_ heading: MarkdownHeading) {
@@ -5498,6 +5532,7 @@ struct MarkdownTOCPanelView: View {
     @Binding var maxLevel: Int
     let allowsReordering: Bool
     let onMove: (MarkdownHeading, MarkdownHeading) -> Void
+    let motherDeleteHeadingIDs: Set<MarkdownHeading.ID>
     var onDeleteMother: ((MarkdownHeading) -> Void)?
     let onSelect: (MarkdownHeading) -> Void
 
@@ -5591,7 +5626,7 @@ struct MarkdownTOCPanelView: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
-            if heading.level == 3, heading.isTopLevel, let onDeleteMother {
+            if motherDeleteHeadingIDs.contains(heading.id), let onDeleteMother {
                 Button("母本删除", systemImage: "trash", role: .destructive) { onDeleteMother(heading) }
             }
         }

@@ -798,9 +798,9 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 addItem("包剪切", action: "packageCut", enabled: pkg != nil)
                 addItem("包粘贴", action: "packagePaste", enabled: !(Self.lessonPackageClipboard ?? "").isEmpty)
                 addItem("包删除", action: "packageDelete", enabled: pkg != nil)
-                if !parent.isLessonPlanMother, let motherLine = data["motherLine"] as? Int,
+                if parent.onRequestMotherDeleteLine != nil, let motherLine = data["motherLine"] as? Int,
                    (try? parent.imageInsertionPolicy?.document?.linkedSource(
-                       atEditorLine: motherLine, in: editableSource as String
+                       atH3EditorLine: motherLine, in: editableSource as String
                    )) != nil {
                     addItem("母本删除", action: "motherDelete", enabled: true)
                 }

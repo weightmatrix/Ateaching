@@ -556,6 +556,21 @@ export function createStructuredLecture({createEditor, edit, moved, highlight, r
       if (!visible()) return false
       show(offset, {focus: true})
       this.highlight(from, to)
+      const leaf = atOffset(offset)
+      const document = root.state.doc
+      const local = leaf && offset - leaf.from
+      if (leaf) leaf.view.requestMeasure({
+        read(view) {
+          return view.coordsAtPos(local, 1)
+        },
+        write(rect, view) {
+          if (!rect || !visible() || root.state.doc !== document || !leaves.includes(leaf) ||
+              view.state.selection.main.head !== local) return
+          const bounds = panel.getBoundingClientRect()
+          panel.scrollTop += (rect.top + rect.bottom - bounds.top - bounds.bottom) / 2
+          moved(offset)
+        }
+      })
       moved(offset)
       return true
     },

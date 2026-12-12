@@ -111,16 +111,19 @@ nonisolated struct TeachingMarkdownLabDocument {
         return matches?.identities[packageIndex]?.id
     }
 
-    func linkedSource(atEditorLine line: Int, in text: String) throws -> Source? {
+    func linkedH3Headings(in text: String) throws -> [Int: Source] {
         let draft = try Self(source: text)
+        let matches = try matchIdentities(in: draft, text: text)
+        return Dictionary(uniqueKeysWithValues: draft.packages.indices.compactMap { index in
+            matches.identities[index]?.source.map { (draft.packages[index].headingLine.location, $0) }
+        })
+    }
+
+    func linkedSource(atH3EditorLine line: Int, in text: String) throws -> Source? {
         let lines = text.components(separatedBy: "\n")
         guard lines.indices.contains(line - 1) else { return nil }
         let offset = lines.prefix(line - 1).reduce(0) { $0 + $1.utf16.count + 1 }
-        guard let index = draft.packages.firstIndex(where: {
-            NSLocationInRange(offset, $0.range) ||
-                (offset == text.utf16.count && offset == NSMaxRange($0.range))
-        }) else { return nil }
-        return try matchIdentities(in: draft, text: text).identities[index]?.source
+        return try linkedH3Headings(in: text)[offset]
     }
 
     /// Reattach identities only when the heading or package can be matched unambiguously.
