@@ -2362,8 +2362,9 @@ nonisolated enum TeachingMarkdownLabStorage {
         let (existingRows, meta) = try ArchiveStorage.readSingleListDocument(fileURL: url)
         var rows = existingRows
         guard let index = rows.firstIndex(where: { $0.keyName == "课程内容" }) else { return }
-        if !rows[index].content.isEmpty, !rows[index].content.hasSuffix("\n") { rows[index].content += "\n" }
-        rows[index].content += titles.map { "- \($0)" }.joined(separator: "\n") + "\n"
+        rows[index].content = TeachingCourseWorkflowService.appendedClassInfoContent(
+            existing: rows[index].content, titles: titles
+        )
         try ArchiveStorage.writeSingleListDocument(fileURL: url, rows: rows, meta: meta)
     }
 

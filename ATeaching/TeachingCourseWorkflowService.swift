@@ -2824,11 +2824,6 @@ nonisolated enum TeachingCourseWorkflowService {
             if let key = effectiveSettings.classInfoTimeKeyID, rows[index].id == key {
                 rows[index].content = date
             }
-            if let key = effectiveSettings.classInfoContentKeyID,
-               rows[index].id == key,
-               rows[index].content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                rows[index].content = "上课"
-            }
         }
 
         let meta = SingleListDocumentMeta(
@@ -2891,54 +2886,33 @@ nonisolated enum TeachingCourseWorkflowService {
         }
     }
 
-    private static func appendedClassInfoContent(existing: String, titles: [String]) -> String {
+    static func appendedClassInfoContent(existing: String, titles: [String]) -> String {
         let heading = "详细内容："
         let trimmed = existing.trimmingCharacters(in: .whitespacesAndNewlines)
-        let base: String
-        if trimmed.isEmpty || trimmed == "上课" {
-            base = heading
-        } else if existing.contains(heading) {
-            base = existing.trimmingCharacters(in: .newlines)
-        } else {
-            base = existing.trimmingCharacters(in: .newlines) + "\n" + heading
+        var lines = trimmed.isEmpty || trimmed == "上课"
+            ? [] : existing.trimmingCharacters(in: .newlines).split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map(String.init)
+        if !lines.contains(where: { $0.trimmingCharacters(in: .whitespaces) == heading }) {
+            lines.append(heading)
         }
-
-        let nextNumber = nextClassInfoDetailNumber(in: base)
-        let additions = titles.enumerated().map { offset, title in
-            "\(nextNumber + offset).\(title) ；"
-        }.joined(separator: " ")
-        if nextNumber == 1 {
-            return base + "\n" + additions + "\n"
+        let headingIndex = lines.lastIndex { $0.trimmingCharacters(in: .whitespaces) == heading } ?? lines.count - 1
+        var lastNumber = 0
+        for index in (headingIndex + 1)..<lines.count {
+            guard lines[index].firstMatch(of: #/^[ \t]*([0-9]{1,9})\./#) != nil else { continue }
+            // Older versions appended several generated entries to the same line.
+            lines[index] = lines[index].replacingOccurrences(
+                of: #"；[ \t]+(?=[0-9]{1,9}\.)"#, with: "；\n", options: .regularExpression
+            )
+            for line in lines[index].split(separator: "\n") {
+                if let match = line.firstMatch(of: #/^[ \t]*([0-9]{1,9})\./#), let number = Int(match.1) {
+                    lastNumber = max(lastNumber, number)
+                }
+            }
         }
-        return appendClassInfoDetailsToExistingLine(base: base, additions: additions)
-    }
-
-    private static func appendClassInfoDetailsToExistingLine(base: String, additions: String) -> String {
-        var lines = base.components(separatedBy: "\n")
-        let detailLineIndex = lines.indices.reversed().first { index in
-            nextClassInfoDetailNumber(in: lines[index]) > 1
+        lines += titles.enumerated().map { offset, title in
+            let singleLineTitle = title.split(whereSeparator: \.isNewline).joined(separator: " ")
+            return "\(lastNumber + offset + 1). \(singleLineTitle)；"
         }
-        guard let detailLineIndex else {
-            return base + "\n" + additions
-        }
-
-        let currentLine = lines[detailLineIndex].trimmingCharacters(in: .whitespaces)
-        let separator = currentLine.isEmpty ? "" : " "
-        lines[detailLineIndex] = currentLine + separator + additions
         return lines.joined(separator: "\n") + "\n"
-    }
-
-    private static func nextClassInfoDetailNumber(in content: String) -> Int {
-        guard let regex = try? NSRegularExpression(pattern: #"(?m)(\d+)\."#) else { return 1 }
-        let nsContent = content as NSString
-        let matches = regex.matches(in: content, range: NSRange(location: 0, length: nsContent.length))
-        let maxNumber = matches.compactMap { match -> Int? in
-            guard match.numberOfRanges > 1 else { return nil }
-            let range = match.range(at: 1)
-            guard range.location != NSNotFound else { return nil }
-            return Int(nsContent.substring(with: range))
-        }.max() ?? 0
-        return maxNumber + 1
     }
 
     private static func resolveEffectiveSettings(student: TeachingStudentItem) throws -> TeachingStudentProfileSettings {
