@@ -273,6 +273,7 @@ html:not(.md-editor-indicator-off, .md-editor-indicator-wash) .cm-editor .md-cla
 .md-list-source::after { content: attr(data-list-space); grid-area: 1 / 2; visibility: hidden; }
 .md-list-source-space { grid-area: 1 / 2; inline-size: 0; }
 .md-list-source-symbol, .md-list-source-symbol * { color: var(--list-marker-color, #d9474b); }
+.md-singlelist-table .cm-editor :is(.md-list-marker, .md-list-source-symbol, .md-list-source-symbol *) { color: inherit; }
 .md-list-number { font-variant-numeric: tabular-nums; font-weight: 600; }
 .md-list-bullet { font-weight: 700; }
 .cm-editor .md-code-block { background: var(--shade); padding-inline: 10px; }
