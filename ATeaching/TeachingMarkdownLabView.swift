@@ -2199,7 +2199,7 @@ nonisolated enum TeachingMarkdownLabStorage {
         try? FileManager.default.removeItem(at: session.sessionDirectoryURL)
     }
 
-    /// 清理正文/标题/列表之间的纯空行（保留代码块和块级公式内部空行）。
+    /// 清理纯空行与无内容的 H4–H6，保留 H1–H3 结构及代码、块级公式内容。
     static func removingBlankLines(from text: String) -> String {
         var result = ""
         result.reserveCapacity(text.utf8.count)
@@ -2250,7 +2250,9 @@ nonisolated enum TeachingMarkdownLabStorage {
                     return
                 }
             }
-            if inFence || inMathBlock || !trimmed.isEmpty {
+            if inFence || inMathBlock {
+                result.append(contentsOf: text[lineRange])
+            } else if !trimmed.isEmpty && line.wholeMatch(of: #/ {0,3}#{4,6}(?:[ \t]+#+)?[ \t]*/#) == nil {
                 result.append(contentsOf: text[lineRange])
             }
         }
