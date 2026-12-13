@@ -109,12 +109,7 @@ struct NodeMarkdownTextKit2Editor: View {
             onBeginEditing: onBeginEditing
         )
         #else
-        let displayStyle = documentStyle.platformDisplayStyle
-        TextEditor(text: $text)
-            .font(.system(size: CGFloat(displayStyle.style(forLevel: 7).fontSize), design: .monospaced))
-            .onChange(of: text) { _, newValue in
-                onTextChange?(newValue)
-            }
+        NodeMarkdownMobileTextView(editor: self)
         #endif
     }
 }

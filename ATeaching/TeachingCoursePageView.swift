@@ -47,7 +47,6 @@ struct TeachingCoursePageView: View {
 
     private struct NodeMarkdownNavigationTarget: Identifiable, Hashable {
         let id: String
-        var isReadOnlyRendered = false
     }
 
     private struct CourseChecklistPickingTarget: Identifiable, Hashable {
@@ -199,18 +198,12 @@ struct TeachingCoursePageView: View {
             #if os(iOS)
             .fullScreenCover(item: $nodeMarkdownNavigationTarget) { target in
                 NavigationStack {
-                    NodeMarkdownEditorView(
-                        fileURL: URL(fileURLWithPath: target.id),
-                        isReadOnlyRendered: target.isReadOnlyRendered
-                    )
+                    NodeMarkdownEditorView(fileURL: URL(fileURLWithPath: target.id))
                 }
             }
             #else
             .navigationDestination(item: $nodeMarkdownNavigationTarget) { target in
-                NodeMarkdownEditorView(
-                    fileURL: URL(fileURLWithPath: target.id),
-                    isReadOnlyRendered: target.isReadOnlyRendered
-                )
+                NodeMarkdownEditorView(fileURL: URL(fileURLWithPath: target.id))
             }
             #endif
             .sheet(isPresented: $showLessonChecklistSheet) {
@@ -672,7 +665,7 @@ struct TeachingCoursePageView: View {
         }
     }
 
-    private func openNotebook(isReadOnlyRendered: Bool = false) {
+    private func openNotebook() {
         do {
             let archiveRoot = try ArchiveStorage.ensureArchiveRoot()
             let notebookURL = archiveRoot
@@ -686,10 +679,7 @@ struct TeachingCoursePageView: View {
             #if os(macOS)
             openWindow(id: "nodemarkdown-editor", value: notebookURL.path)
             #else
-            nodeMarkdownNavigationTarget = NodeMarkdownNavigationTarget(
-                id: notebookURL.path,
-                isReadOnlyRendered: isReadOnlyRendered
-            )
+            nodeMarkdownNavigationTarget = NodeMarkdownNavigationTarget(id: notebookURL.path)
             #endif
         } catch {
             modeStatusMessage = "打开随堂笔记失败：\(error.localizedDescription)"
@@ -717,11 +707,7 @@ struct TeachingCoursePageView: View {
                     if let notebookURL = try? notebookFileURLForStudent() {
                         startNotebookToolbarSession(kind: .teaching, notebookPath: notebookURL.path)
                     }
-                    #if os(iOS)
-                    openNotebook(isReadOnlyRendered: true)
-                    #else
                     openNotebook()
-                    #endif
                     schedulePendingUpdateRefresh(force: true)
                 }
             } catch {

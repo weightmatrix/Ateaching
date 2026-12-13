@@ -66,6 +66,7 @@ struct NodeMarkdownEditorView: View {
     var isDedicatedWindow = false
     @Environment(\.colorScheme) private var systemColorScheme
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     @State private var structuralBaseline: UUID?
     @State private var document = NodeMarkdownDocument() {
@@ -166,6 +167,7 @@ struct NodeMarkdownEditorView: View {
                 .ignoresSafeArea()
 
             editorSurface
+                .disabled(isNotebookWriteOperationInProgress || isClosingClassSessionWithSync || !diskLoadSucceeded)
             if isLoading {
                 ProgressView()
                     .padding(8)
@@ -193,6 +195,21 @@ struct NodeMarkdownEditorView: View {
             }
             ScreenCastStrokeOverlay(strokes: screenCastAnnotationHub.strokes)
         }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if horizontalSizeClass == .compact {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 8) {
+                        if isClassSessionEditor {
+                            classSessionToolbar
+                        }
+                        documentToolbar
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                }
+                .background(.bar)
+            }
+        }
         .navigationTitle(nodeWindowTitle)
         #if os(macOS)
         .background(WindowTitleSetter(title: nodeWindowTitle).frame(width: 0, height: 0))
@@ -209,34 +226,41 @@ struct NodeMarkdownEditorView: View {
             #if os(iOS)
             ToolbarItem(placement: .cancellationAction) {
                 Button("返回") {
-                    closeReadOnlyClassSessionIfNeeded()
+                    closeNotebookFromToolbar()
                 }
             }
             #endif
-            if isClassSessionEditor {
-                ToolbarItemGroup(placement: .navigation) {
-                    classSessionToolbar
-                }
-            }
-            ToolbarItemGroup(placement: .primaryAction) {
-                searchButton
-                colorSchemeButton
-                styleButton
-                tocButton
-                if !isReadOnlyRendered {
-                    Button {
-                        commitPendingDraftBeforeSyncIfNeeded()
-                        rowsSnapshot = NodeMarkdownHTMLBuilder.buildRows(document: document, style: settingsCenter.documentStyle)
-                        showsHTMLPreview = true
-                    } label: {
-                        Label("HTML 预览", systemImage: "eye")
+            if horizontalSizeClass != .compact {
+                if isClassSessionEditor {
+                    ToolbarItemGroup(placement: .navigation) {
+                        classSessionToolbar
                     }
-                    .appGlassControlChrome(.prominent)
-                    .help("HTML 预览")
-                    exportMenu
-                    saveButton
+                }
+                ToolbarItemGroup(placement: .primaryAction) {
+                    documentToolbar
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private var documentToolbar: some View {
+        searchButton
+        colorSchemeButton
+        styleButton
+        tocButton
+        if !isReadOnlyRendered {
+            Button {
+                commitPendingDraftBeforeSyncIfNeeded()
+                rowsSnapshot = NodeMarkdownHTMLBuilder.buildRows(document: document, style: settingsCenter.documentStyle)
+                showsHTMLPreview = true
+            } label: {
+                Label("HTML 预览", systemImage: "eye")
+            }
+            .appGlassControlChrome(.prominent)
+            .help("HTML 预览")
+            exportMenu
+            saveButton
         }
     }
 
@@ -742,10 +766,16 @@ struct NodeMarkdownEditorView: View {
         Group {
             if isReadOnlyRendered {
                 readOnlyRenderSurface
-            } else if NodeMarkdownFeatureFlags.textKit2EditorEnabled {
-                textKit2EditorSurface
             } else {
-                textKitEditorSurface
+                #if os(iOS)
+                textKit2EditorSurface
+                #else
+                if NodeMarkdownFeatureFlags.textKit2EditorEnabled {
+                    textKit2EditorSurface
+                } else {
+                    textKitEditorSurface
+                }
+                #endif
             }
         }
     }
@@ -828,7 +858,11 @@ struct NodeMarkdownEditorView: View {
                 saveToDisk()
             },
             onInputSessionStateChange: { isActive in
+                #if os(iOS)
+                enqueueEditorStateUpdate { isTextInputSessionActive = isActive }
+                #else
                 isTextInputSessionActive = isActive
+                #endif
             },
             onBeginEditing: {
                 finishSearchForEditing()
@@ -2041,7 +2075,7 @@ struct NodeMarkdownEditorView: View {
         return isLessonPlanEditor ? "📚·教案·\(name)" : "🧩·NodeMarkdown·\(name)"
     }
 
-    private func closeReadOnlyClassSessionIfNeeded() {
+    private func closeNotebookFromToolbar() {
         if isClassSessionEditor {
             closeClassSessionAfterSync(finishClass: false)
             return
@@ -2152,7 +2186,7 @@ struct NodeMarkdownEditorView: View {
             }
 
             Button {
-                closeReadOnlyClassSessionIfNeeded()
+                closeNotebookFromToolbar()
             } label: {
                 Label("关闭", systemImage: "xmark")
                     .teachingToolbarHitTarget()

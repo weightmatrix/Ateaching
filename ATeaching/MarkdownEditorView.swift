@@ -2285,12 +2285,18 @@ struct MarkdownEditorView: View {
     private var immersiveEditor: some View {
         #if os(macOS)
         let epoch = viewportBridge.modeEpoch
+        let initialLine = viewportBridge.sourceLine ?? 0
+        let onScroll: (Int) -> Void = { viewportBridge.publish(source: .web, sourceLine: $0, epoch: epoch) }
+        #else
+        let initialLine = 0
+        let onScroll: (Int) -> Void = { _ in }
+        #endif
         return ImmersiveMarkdownEditor(
             source: $markdownSource, targetOffset: $targetUTF16Offset,
             quickInputSettings: quickInputSettings, style: documentStyle,
             colorScheme: preferredScheme ?? currentColorScheme,
             activeSearchRange: activeSearchRange, commitBridge: textKit2CommitBridge,
-            documentURL: fileURL, initialLine: viewportBridge.sourceLine ?? 0,
+            documentURL: fileURL, initialLine: initialLine,
             lessonInk: lessonInk, onLessonInkEscape: stopLessonInk,
             isLessonLab: isLessonLab,
             isLessonPlanMother: isLessonPlanMother,
@@ -2299,7 +2305,7 @@ struct MarkdownEditorView: View {
             lessonDocument: isLessonLab ? lessonDocument : nil,
             onProtectedH3EditBlocked: showProtectedH3EditBlockedToast,
             onRequestMotherDeleteLine: allowsClassroomMotherDeletion ? { requestClassroomMotherDeletion(at: $0) } : nil,
-            onScroll: { viewportBridge.publish(source: .web, sourceLine: $0, epoch: epoch) }
+            onScroll: onScroll
         )
         .overlay(alignment: .top) {
             VStack(spacing: 8) {
@@ -2343,23 +2349,6 @@ struct MarkdownEditorView: View {
             }
             .padding(.top, 12)
         }
-        #else
-        return ImmersiveMarkdownEditor(
-            source: $markdownSource, targetOffset: $targetUTF16Offset,
-            quickInputSettings: quickInputSettings, style: documentStyle,
-            colorScheme: preferredScheme ?? currentColorScheme,
-            activeSearchRange: activeSearchRange, commitBridge: textKit2CommitBridge,
-            documentURL: fileURL, initialLine: 0,
-            lessonInk: lessonInk, onLessonInkEscape: stopLessonInk,
-            isLessonLab: isLessonLab,
-            isLessonPlanMother: isLessonPlanMother,
-            lessonPlanOpenID: isLessonPlanMother ? lessonPlanOpenID : nil,
-            lessonPlanSourceReady: !isLessonPlanMother || lessonDocument != nil,
-            lessonDocument: isLessonLab ? lessonDocument : nil,
-            onProtectedH3EditBlocked: showProtectedH3EditBlockedToast,
-            onScroll: { _ in }
-        )
-        #endif
     }
 
     private static func makeCommitBridge(fileURL: URL, requestedAt: TimeInterval?) -> MarkdownTextKit2CommitBridge {
@@ -2493,7 +2482,16 @@ struct MarkdownEditorView: View {
         .clipShape(RoundedRectangle(cornerRadius: effectiveCourseAppearance == nil ? 14 : 0))
         .padding([.horizontal, .bottom], effectiveCourseAppearance == nil ? 7 : 0)
         .safeAreaInset(edge: .top, spacing: 0) {
-            if courseAppearance != nil && !isLessonPlanMother && !floatingClassroomToolbar { lessonInkToolbar }
+            if usesInlineClassroomToolbar {
+                ScrollView(.horizontal) {
+                    floatingLessonToolbarRow
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                }
+                .background(.bar)
+            } else if courseAppearance != nil && !isLessonPlanMother && !floatingClassroomToolbar {
+                lessonInkToolbar
+            }
         }
         .background { editorBackdrop.ignoresSafeArea(.all) }
         .navigationTitle(documentTitle)
@@ -2818,10 +2816,12 @@ struct MarkdownEditorView: View {
             }
             #endif
             if usesLessonControls {
-                ToolbarItem(placement: .primaryAction) {
-                    lessonTopToolbar
+                if !usesInlineClassroomToolbar {
+                    ToolbarItem(placement: .primaryAction) {
+                        lessonTopToolbar
+                    }
+                    .sharedBackgroundVisibility(.hidden)
                 }
-                .sharedBackgroundVisibility(.hidden)
             } else if usesCompactToolbar {
                 ToolbarItemGroup(placement: .primaryAction) {
                     searchButton
@@ -2839,8 +2839,10 @@ struct MarkdownEditorView: View {
                 .sharedBackgroundVisibility(.hidden)
             }
         } else if usesLessonControls {
-            ToolbarItem(placement: .primaryAction) {
-                lessonTopToolbar
+            if !usesInlineClassroomToolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    lessonTopToolbar
+                }
             }
         } else {
             ToolbarItemGroup(placement: .primaryAction) {
@@ -2855,21 +2857,14 @@ struct MarkdownEditorView: View {
         }
     }
 
+    private var usesInlineClassroomToolbar: Bool {
+        usesCompactToolbar && courseAppearance != nil && !isLessonPlanMother
+    }
+
     @ViewBuilder
     private var lessonTopToolbar: some View {
         if floatingClassroomToolbar {
-            #if os(iOS)
-            if horizontalSizeClass == .compact {
-                ScrollView(.horizontal) { floatingLessonToolbarRow }
-                    .defaultScrollAnchor(.trailing)
-                    .scrollIndicators(.hidden)
-                    .frame(width: 270, height: 44)
-            } else {
-                floatingLessonToolbarRow
-            }
-            #else
             floatingLessonToolbarRow
-            #endif
         } else {
             lessonDocumentToolbar
         }
