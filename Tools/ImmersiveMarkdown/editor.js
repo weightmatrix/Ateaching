@@ -573,7 +573,7 @@ let lectureLayoutCache
 function lectureLayoutSections(source) {
   const tree = syntaxTree(source)
   if (lectureLayoutCache?.tree === tree && lectureLayoutCache.doc === source.doc &&
-      lectureLayoutCache.levels === lectureDecorationLevels) return lectureLayoutCache.sections
+      lectureLayoutCache.levels === lectureDecorationLevels) return lectureLayoutCache
   const sections = lectureSections(tree, source.doc)
   const layoutSections = []
   const enclosing = []
@@ -600,8 +600,20 @@ function lectureLayoutSections(source) {
     }
   }
   layoutSections.sort((a, b) => a.from - b.from)
-  lectureLayoutCache = {tree, doc: source.doc, levels: lectureDecorationLevels, sections: layoutSections}
-  return layoutSections
+  let latestEnd = -1
+  const ends = layoutSections.map(section => latestEnd = Math.max(latestEnd, section.to))
+  lectureLayoutCache = {tree, doc: source.doc, levels: lectureDecorationLevels, sections: layoutSections, ends}
+  return lectureLayoutCache
+}
+
+function firstVisibleLectureDecoration(ends, offset) {
+  let low = 0, high = ends.length
+  while (low < high) {
+    const middle = (low + high) >>> 1
+    if (ends[middle] < offset) low = middle + 1
+    else high = middle
+  }
+  return low
 }
 
 const headingPrefixCache = new WeakMap()
@@ -1262,13 +1274,14 @@ const preview = ViewPlugin.fromClass(class {
       // Card editors hold slices of the document, but areas may span several cards.
       const source = mosaic ? editor.state : state
       const offset = mosaic?.from() ?? 0
-      const layoutSections = lectureLayoutSections(source)
+      const {sections: layoutSections, ends} = lectureLayoutSections(source)
       const paintedRows = new Set()
       for (const visible of view.visibleRanges) {
-        let index = 0
+        const first = state.doc.lineAt(visible.from)
+        let index = firstVisibleLectureDecoration(ends, offset + first.from)
         let regions = []
         const end = state.doc.lineAt(visible.to).number
-        for (let row = state.doc.lineAt(visible.from).number; row <= end; row++) {
+        for (let row = first.number; row <= end; row++) {
           const line = state.doc.line(row)
           const from = offset + line.from, to = offset + line.to
           regions = regions.filter(region => region.to > from)

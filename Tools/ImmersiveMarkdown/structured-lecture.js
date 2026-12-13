@@ -409,11 +409,14 @@ export function createStructuredLecture({createEditor, edit, moved, highlight, r
       signature = key
       if (restoreFocus) focusLeaf(atOffset(offset), offset, true)
     }
-    picker.replaceChildren(...sections.map((section, index) => {
-      const option = element("option", "", section.title || "未命名")
-      option.value = String(index)
-      return option
-    }))
+    if (picker.options.length !== sections.length || sections.some((section, index) =>
+      picker.options[index].textContent !== (section.title || "未命名"))) {
+      picker.replaceChildren(...sections.map((section, index) => {
+        const option = element("option", "", section.title || "未命名")
+        option.value = String(index)
+        return option
+      }))
+    }
     picker.value = String(topicIndex)
     panel.hidden = false
     root.dom.inert = true

@@ -230,8 +230,17 @@ export function createLessonInk(onEscape) {
   function attach(nextScroller) {
     if (scroller) detach()
     scroller = nextScroller
-    if (!options) return
-    mount()
+    updateMount()
+  }
+
+  function updateMount() {
+    if (options && (blocksEditing() || documentInk.size)) {
+      mount()
+    } else if (overlay) {
+      const current = scroller
+      detach()
+      scroller = current
+    }
   }
 
   function mount() {
@@ -306,7 +315,7 @@ export function createLessonInk(onEscape) {
       pointer = null
     }
     options = next
-    mount()
+    updateMount()
     updateClasses()
     if (!wasBlocked && blocksEditing()) overlay?.focus({preventScroll: true})
     dirty = true

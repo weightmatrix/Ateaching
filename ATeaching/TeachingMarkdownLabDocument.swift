@@ -720,6 +720,22 @@ nonisolated struct TeachingMarkdownLabDocument {
             return baseline
         }
 
+        static func pendingKinds(in document: TeachingMarkdownLabDocument, baseline: [UUID: String]) -> (linked: Bool, unlinked: Bool) {
+            var linked = false
+            var unlinked = false
+            for package in document.packages {
+                if let link = package.source {
+                    if !linked && baseline[link.id] != normalizedPackageText(document.visiblePackage(package)) {
+                        linked = true
+                    }
+                } else if !unlinked && !package.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    unlinked = package.id.map { baseline[$0] != normalizedPackageText(document.visiblePackage(package)) } ?? true
+                }
+                if linked && unlinked { break }
+            }
+            return (linked, unlinked)
+        }
+
         static func hasPendingPackages(in document: TeachingMarkdownLabDocument, baseline: [UUID: String]) -> Bool {
             document.packages.contains { package in
                 let key = package.source?.id ?? package.id

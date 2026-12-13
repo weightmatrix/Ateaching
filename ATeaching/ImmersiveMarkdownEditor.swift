@@ -43,7 +43,7 @@ struct ImmersiveMarkdownEditor: View {
     var isSingleListTable: Bool = false
     var lessonPlanOpenID: UUID?
     var lessonPlanSourceReady = true
-    var protectedH3Lines: Set<Int> = []
+    var lessonDocument: TeachingMarkdownLabDocument? = nil
     var onProtectedH3EditBlocked: ((Bool) -> Void)? = nil
     var onRequestMotherDeleteLine: ((Int) -> Void)? = nil
     var onScroll: (Int) -> Void
@@ -66,7 +66,7 @@ struct ImmersiveMarkdownEditor: View {
                 lessonInk: lessonInk, onLessonInkEscape: onLessonInkEscape,
                 isLessonLab: isLessonLab, isLessonPlanMother: isLessonPlanMother, isSingleListTable: isSingleListTable,
                 lessonPlanOpenID: lessonPlanOpenID, lessonPlanSourceReady: lessonPlanSourceReady,
-                protectedH3Lines: protectedH3Lines, onProtectedH3EditBlocked: onProtectedH3EditBlocked,
+                lessonDocument: lessonDocument, onProtectedH3EditBlocked: onProtectedH3EditBlocked,
                 onRequestMotherDeleteLine: onRequestMotherDeleteLine,
                 onScroll: onScroll, onFailure: { failed = true }
             )
@@ -153,7 +153,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
     let isSingleListTable: Bool
     let lessonPlanOpenID: UUID?
     let lessonPlanSourceReady: Bool
-    let protectedH3Lines: Set<Int>
+    let lessonDocument: TeachingMarkdownLabDocument?
     let onProtectedH3EditBlocked: ((Bool) -> Void)?
     let onRequestMotherDeleteLine: ((Int) -> Void)?
     let onScroll: (Int) -> Void
@@ -198,7 +198,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
         private var lastStyle: MarkdownDocumentStyle?
         private var lastLessonInk: MarkdownLessonInk?
         private var lastDark: Bool?
-        private var lastProtectedH3Lines: Set<Int>?
+        private var lastProtectedH3DocumentSource: String?
         private var lastSearchRange: NSRange?
         #if os(macOS)
         private var drawingBoardWindow: NodeMarkdownDrawingBoardWindow?
@@ -314,7 +314,9 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
             let opensSource = parent.source != lastPublished
             let updatesStyle = parent.style != lastStyle || parent.dark != lastDark
             let styleArguments = opensSource || updatesStyle ? documentStyleArguments() : [:]
+            let lessonDocumentChanged = parent.lessonDocument?.source != lastProtectedH3DocumentSource
             if opensSource {
+                let protectedRows = parent.lessonDocument?.protectedH3EditorLines(in: parent.source.text) ?? []
                 epoch += 1
                 editableSource = NSMutableString(string: parent.source.text)
                 lastPublished = parent.source
@@ -326,12 +328,12 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 let nativeMenu = false
                 #endif
                 recordOpen("提交教案给 WebKit",
-                           detail: "教案模式，轮次 \(epoch)，受保护 H3 \(parent.protectedH3Lines.count)，编号 \(parent.style.showsLevelPrefixes ? "开启" : "关闭")")
+                           detail: "教案模式，轮次 \(epoch)，受保护 H3 \(protectedRows.count)，编号 \(parent.style.showsLevelPrefixes ? "开启" : "关闭")")
                 let sourceArguments: [String: Any] = [
                     "nativeMenu": nativeMenu,
                     "lessonMode": parent.isLessonLab,
                     "singleListTableMode": parent.isSingleListTable,
-                    "protectedRows": Array(parent.protectedH3Lines),
+                    "protectedRows": Array(protectedRows),
                     "requiresH3ForImages": parent.imageInsertionPolicy != nil,
                     "text": parent.source.text, "epoch": epoch, "line": viewport.line, "inset": viewport.inset,
                     "diagramURL": markdownWebAssetURL(fileName: "mermaid.min.js")?.absoluteString ?? ""
@@ -340,7 +342,6 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                      window.immersive.open(text, epoch, line, diagramURL, nativeMenu, requiresH3ForImages, lessonMode, protectedRows, inset, singleListTableMode);
                      window.immersive.style(properties, dark, lineNumbers, prefixes);
                      """, sourceArguments.merging(styleArguments) { source, _ in source }, opening: true)
-                lastProtectedH3Lines = parent.protectedH3Lines
                 didOpen = true
             }
             let shortcuts = ["plain": parent.plainBodyShortcut, "continue": parent.continueNumberShortcut,
@@ -367,12 +368,13 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 send("window.immersive.setLessonInk(settings)", ["settings": settings])
                 lastLessonInk = parent.lessonInk
             }
-            if parent.protectedH3Lines != lastProtectedH3Lines {
+            if !opensSource && lessonDocumentChanged {
+                let protectedRows = parent.lessonDocument?.protectedH3EditorLines(in: parent.source.text) ?? []
                 send("window.immersive.setProtectedH3Lines(lines, source, epoch)", [
-                    "lines": Array(parent.protectedH3Lines), "source": parent.source.text, "epoch": epoch
+                    "lines": Array(protectedRows), "source": parent.source.text, "epoch": epoch
                 ])
-                lastProtectedH3Lines = parent.protectedH3Lines
             }
+            lastProtectedH3DocumentSource = parent.lessonDocument?.source
             let range = parent.activeSearchRange
             let start = range?.location ?? -1
             let end = range.map(NSMaxRange) ?? -1

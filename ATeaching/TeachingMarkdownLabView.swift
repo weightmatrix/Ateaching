@@ -725,10 +725,11 @@ struct TeachingMarkdownLabView: View {
                 }
             )
             sessionPackageBaseline = dirtyResult.baseline
-            _ = try TeachingMarkdownLabStorage.collectUnupdatedNewPackages(
-                in: notebook, plans: plans, defaultPlan: lessonPlan, baseline: dirtyResult.baseline
+            let collected = try TeachingMarkdownLabStorage.collectUnupdatedNewPackages(
+                in: notebook, plans: plans, defaultPlan: lessonPlan, baseline: dirtyResult.baseline,
+                document: dirtyResult.document
             )
-            let latestText = try TeachingMarkdownLabStorage.readDocument(notebook).source
+            let latestText = collected == 0 ? dirtyResult.document.source : try String(contentsOf: notebook, encoding: .utf8)
             let style = MarkdownEditorSettingsCenter.shared.lessonPDFExportStyle
             Task {
                 do {
@@ -1910,7 +1911,7 @@ nonisolated enum TeachingMarkdownLabStorage {
         plans: [URL],
         baseline: [UUID: String],
         syncChecklist: (URL) throws -> Void
-    ) throws -> (count: Int, baseline: [UUID: String]) {
+    ) throws -> (count: Int, baseline: [UUID: String], document: TeachingMarkdownLabDocument) {
         let document = try readDocument(notebook)
         let snapshot = TeachingMarkdownLabDocument.Update.packageBaseline(for: document)
         let dirtyLinks = document.packages.compactMap { package -> TeachingMarkdownLabDocument.Source? in
@@ -1918,19 +1919,21 @@ nonisolated enum TeachingMarkdownLabStorage {
             return link
         }
         let grouped = Dictionary(grouping: dirtyLinks, by: \.path)
-        try grouped.forEach { path, links in
-            let exact = plans.filter { sourcePath(for: $0) == path }
-            let matches = exact.isEmpty ? plans.filter { "教案/\(TeachingMarkdownFileName.legacyPlanFilename($0))" == path } : exact
+        guard !grouped.isEmpty else { return (0, baseline, document) }
+        let plansByPath = Dictionary(grouping: plans, by: sourcePath(for:))
+        let legacyPlansByPath = Dictionary(grouping: plans) { "教案/\(TeachingMarkdownFileName.legacyPlanFilename($0))" }
+        let resolvedPlans = try grouped.mapValues { links -> URL in
+            let path = links[0].path
+            let matches = plansByPath[path] ?? legacyPlansByPath[path] ?? []
             guard matches.count == 1 else { throw TeachingMarkdownLabDocument.DocumentError.missingPackage(links[0].id) }
+            return matches[0]
         }
         var synchronized = baseline
         var count = 0
-        for (path, links) in grouped.sorted(by: { $0.key < $1.key }) {
-            guard let plan = plans.first(where: { sourcePath(for: $0) == path }) ??
-                    plans.first(where: { "教案/\(TeachingMarkdownFileName.legacyPlanFilename($0))" == path }) else { continue }
-            let notebookDocument = try readDocument(notebook)
+        // 自动回写只使用随堂版本更新原教案，随堂笔记快照可跨章节复用。
+        for (path, plan) in resolvedPlans.sorted(by: { $0.key < $1.key }) {
             let update = try TeachingMarkdownLabDocument.Update(
-                notebook: notebookDocument, plan: readDocument(plan), notebookURL: notebook,
+                notebook: document, plan: readDocument(plan), notebookURL: notebook,
                 planURL: plan, baselineByID: baseline, linkedSourcePath: path
             )
             let result = try update.applying(newItems: [])
@@ -1940,9 +1943,9 @@ nonisolated enum TeachingMarkdownLabStorage {
             }
             // Rebuild even after a prior attempt wrote the plan and failed refreshing its checklist.
             try syncChecklist(plan)
-            for link in links { synchronized[link.id] = snapshot[link.id] }
+            for link in grouped[path] ?? [] { synchronized[link.id] = snapshot[link.id] }
         }
-        return (count, synchronized)
+        return (count, synchronized, document)
     }
 
     static func sourcePath(for chapterURL: URL) -> String {
@@ -2281,9 +2284,10 @@ nonisolated enum TeachingMarkdownLabStorage {
         in notebookURL: URL,
         plans: [URL],
         defaultPlan: URL?,
-        baseline: [UUID: String]
+        baseline: [UUID: String],
+        document: TeachingMarkdownLabDocument? = nil
     ) throws -> Int {
-        let notebookDoc = try readDocument(notebookURL)
+        let notebookDoc = try document ?? readDocument(notebookURL)
         let fallbackPlan = defaultPlan ?? plans.first
         let collectionFolder = try ArchiveStorage.ensureWorkspace()
             .appendingPathComponent(ArchiveStorage.systemFolderName, isDirectory: true)
@@ -2638,9 +2642,10 @@ nonisolated enum TeachingMarkdownLabStorage {
         let templateRows = try syncLessonPlanChecklistTemplate(document: planDoc, planURL: planURL)
 
         let (rebuiltDoc, updatedCount, removedCount) = try notebookDoc.rebuildingFromPlan(planDoc, sourcePath: sourcePath)
-        if rebuiltDoc.source != notebookDoc.source {
+        let notebookSource = addingTodayDateHeading(to: rebuiltDoc.source)
+        if notebookSource != notebookDoc.source {
             try writeAssignedIDs(
-                Data(rebuiltDoc.source.utf8),
+                Data(notebookSource.utf8),
                 replacing: Data(notebookDoc.source.utf8),
                 in: notebookURL
             )
@@ -2672,28 +2677,25 @@ nonisolated enum TeachingMarkdownLabStorage {
         let classInfoCreated = try createClassInfo && !FileManager.default.fileExists(atPath: todayClassInfoURL(for: student).path)
         if createClassInfo { try ensureTodayClassInfo(for: student) }
 
-        try ensureTodayDateHeading(in: notebookURL)
         return (notebookURL, updatedCount, removedCount, completedUUIDs.count, classInfoCreated)
     }
 
     /// 刚上课时参考 NodeMarkdown 规则自动追加当天日期 H1（格式 `yyMMdd`，整篇唯一不重复）。
-    static func ensureTodayDateHeading(in notebookURL: URL, date: Date = Date()) throws {
+    private static func addingTodayDateHeading(to current: String, date: Date = Date()) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.dateFormat = "yyMMdd"
         let dateText = formatter.string(from: date)
-        let current = try String(contentsOf: notebookURL, encoding: .utf8)
         let lines = current.components(separatedBy: "\n")
         let alreadyExists = lines.contains { line in
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             guard trimmed.hasPrefix("# ") else { return false }
             return trimmed.dropFirst(2).trimmingCharacters(in: .whitespaces) == dateText
         }
-        guard !alreadyExists else { return }
+        guard !alreadyExists else { return current }
         let trimmedEnd = current.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
-        let updated = trimmedEnd.isEmpty ? "# \(dateText)\n" : "\(trimmedEnd)\n# \(dateText)\n"
-        try Data(updated.utf8).write(to: notebookURL, options: .atomic)
+        return trimmedEnd.isEmpty ? "# \(dateText)\n" : "\(trimmedEnd)\n# \(dateText)\n"
     }
 
     private static func directory(_ name: String) throws -> URL {
@@ -2921,7 +2923,7 @@ extension TeachingMarkdownLabStorage {
         in folder: URL,
         studentName: String,
         planURL: URL
-    ) throws -> (notebook: URL, updatedCount: Int, removedCount: Int, completedCount: Int) {
+    ) throws -> (notebook: URL, updatedCount: Int, removedCount: Int, completedCount: Int, baseline: [UUID: String]) {
         let notebookURL = try notebook(in: folder, studentName: studentName)
         let sourcePath = TeachingMarkdownLabStorage.sourcePath(for: planURL)
         let planDoc = try readDocument(planURL)
@@ -2930,9 +2932,10 @@ extension TeachingMarkdownLabStorage {
         let templateRows = try syncLessonPlanChecklistTemplate(document: planDoc, planURL: planURL)
 
         let (rebuiltDoc, updatedCount, removedCount) = try notebookDoc.rebuildingFromPlan(planDoc, sourcePath: sourcePath)
-        if rebuiltDoc.source != notebookDoc.source {
+        let notebookSource = addingTodayDateHeading(to: rebuiltDoc.source)
+        if notebookSource != notebookDoc.source {
             try writeAssignedIDs(
-                Data(rebuiltDoc.source.utf8),
+                Data(notebookSource.utf8),
                 replacing: Data(notebookDoc.source.utf8),
                 in: notebookURL
             )
@@ -2962,8 +2965,9 @@ extension TeachingMarkdownLabStorage {
         )
         try ArchiveStorage.writeChecklistDocument(fileURL: checklistURL, rows: completionRows, meta: meta)
 
-        try ensureTodayDateHeading(in: notebookURL)
-        return (notebookURL, updatedCount, removedCount, completedUUIDs.count)
+        let finalDocument = notebookSource == rebuiltDoc.source ? rebuiltDoc : try TeachingMarkdownLabDocument(source: notebookSource)
+        let baseline = TeachingMarkdownLabDocument.Update.packageBaseline(for: finalDocument)
+        return (notebookURL, updatedCount, removedCount, completedUUIDs.count, baseline)
     }
 
     static func studentFiles(in folder: URL) throws -> [URL] {
@@ -3317,7 +3321,7 @@ struct TeachingMarkdownCourseView: View {
                             .help("随堂")
                             .disabled(isLoadingLessonPackages)
                             Button("更新", systemImage: "arrow.clockwise") { previewUpdate(notebook) }
-                                .help(hasPendingUpdate ? "更新教案" : "没有待更新题目")
+                                .help(hasPendingUpdate ? "检查并更新教案" : "没有检测到题包改动")
                                 .opacity(floating && !hasPendingUpdate ? 0.36 : 1)
                                 .disabled(floating && !hasPendingUpdate)
                             Button("上课信息", systemImage: "doc.text") { openTodayClassInfo() }.help("上课信息")
@@ -3755,11 +3759,7 @@ struct TeachingMarkdownCourseView: View {
             }
             reflectionDate = classDate
             notebookEdit = nil
-            if let initialDoc = try? TeachingMarkdownLabStorage.readDocument(result.notebook) {
-                sessionPackageBaseline = TeachingMarkdownLabDocument.Update.packageBaseline(for: initialDoc)
-            } else {
-                sessionPackageBaseline = [:]
-            }
+            sessionPackageBaseline = result.baseline
             notebookURL = result.notebook
             TeachingClassSessionCenter.shared.start(
                 kind: createClassInfo ? .teaching : .notes,
@@ -4153,11 +4153,13 @@ struct TeachingMarkdownCourseView: View {
                         }
                         diagnostic.note("已回写 \(result.count) 个题包")
                         diagnostic.stage("收集未入库题包")
-                        _ = try TeachingMarkdownLabStorage.collectUnupdatedNewPackages(
-                            in: notebook, plans: allPlans, defaultPlan: activePlan ?? plans.first, baseline: result.baseline
+                        let collected = try TeachingMarkdownLabStorage.collectUnupdatedNewPackages(
+                            in: notebook, plans: allPlans, defaultPlan: activePlan ?? plans.first, baseline: result.baseline,
+                            document: result.document
                         )
+                        guard collected > 0 else { return result.document.source }
                         diagnostic.stage("读取已保存随堂笔记")
-                        return try TeachingMarkdownLabStorage.readDocument(notebook).source
+                        return try String(contentsOf: notebook, encoding: .utf8)
                     }.value
                 } catch {
                     diagnostic.finish(error: error)

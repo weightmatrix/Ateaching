@@ -1862,7 +1862,6 @@ struct MarkdownEditorView: View {
     private let lessonTrailingActions: ((Bool, MarkdownTextKit2CommitBridge) -> AnyView)?
     private let lessonUpdateContext: TeachingMarkdownLabStorage.ClassroomUpdateContext?
     private let lessonUpdateRefresh: Int
-    @State private var lessonPlanChangeCount = 0
     private enum LessonUpdateIndicatorState: Equatable {
         case none
         case dirtyOnly
@@ -1882,7 +1881,6 @@ struct MarkdownEditorView: View {
     }
 
     @State private var lessonUpdateState: LessonUpdateIndicatorState = .none
-    @Environment(\.scenePhase) private var editorScenePhase
     private let onSaveLessonPackages: (() -> Void)?
     @AppStorage(MarkdownShortcutDefaults.save) private var markdownSaveShortcut = "s"
     private var usesFloatingLightToolbar: Bool {
@@ -2077,14 +2075,13 @@ struct MarkdownEditorView: View {
         let storedSource: String?
         let context: TeachingMarkdownLabStorage.ClassroomUpdateContext?
         let explicitRefresh: Int
-        let planChangeCount: Int
     }
 
     private var lessonUpdateCheck: LessonUpdateCheck? {
         guard lessonUpdateContext != nil else { return nil }
         return LessonUpdateCheck(
             source: markdownSource, storedSource: lessonDocument?.source, context: lessonUpdateContext,
-            explicitRefresh: lessonUpdateRefresh, planChangeCount: lessonPlanChangeCount
+            explicitRefresh: lessonUpdateRefresh
         )
     }
 
@@ -2234,7 +2231,7 @@ struct MarkdownEditorView: View {
             isLessonPlanMother: isLessonPlanMother,
             lessonPlanOpenID: isLessonPlanMother ? lessonPlanOpenID : nil,
             lessonPlanSourceReady: !isLessonPlanMother || lessonDocument != nil,
-            protectedH3Lines: isLessonLab ? (lessonDocument?.protectedH3EditorLines(in: markdownSource.text) ?? []) : [],
+            lessonDocument: isLessonLab ? lessonDocument : nil,
             onProtectedH3EditBlocked: showProtectedH3EditBlockedToast,
             onRequestMotherDeleteLine: allowsClassroomMotherDeletion ? { requestClassroomMotherDeletion(at: $0) } : nil,
             onScroll: { viewportBridge.publish(source: .web, sourceLine: $0, epoch: epoch) }
@@ -2293,7 +2290,7 @@ struct MarkdownEditorView: View {
             isLessonPlanMother: isLessonPlanMother,
             lessonPlanOpenID: isLessonPlanMother ? lessonPlanOpenID : nil,
             lessonPlanSourceReady: !isLessonPlanMother || lessonDocument != nil,
-            protectedH3Lines: isLessonLab ? (lessonDocument?.protectedH3EditorLines(in: markdownSource.text) ?? []) : [],
+            lessonDocument: isLessonLab ? lessonDocument : nil,
             onProtectedH3EditBlocked: showProtectedH3EditBlockedToast,
             onScroll: { _ in }
         )
@@ -2444,33 +2441,26 @@ struct MarkdownEditorView: View {
         .task { loadFile() }
         .task(id: lessonUpdateCheck) {
             guard let context = lessonUpdateContext else { return }
+            let source = markdownText
+            let document = lessonDocument
             do {
                 try await Task.sleep(for: .milliseconds(180))
-                guard let draft = try lessonDocument?.storingEditorText(markdownText) else {
-                    lessonUpdateState = .none
-                    return
-                }
-                if let update = try context.prepare(notebook: draft, at: fileURL) {
-                    let hasDirty = update.items.contains { !$0.isNew }
-                    let hasNew = update.items.contains { $0.isNew }
-                    if hasDirty && hasNew {
-                        lessonUpdateState = .both
-                    } else if hasDirty {
-                        lessonUpdateState = .dirtyOnly
-                    } else if hasNew {
-                        lessonUpdateState = .newOnly
-                    } else {
-                        lessonUpdateState = .none
+                let candidates = try await Task.detached(priority: .utility) {
+                    guard let draft = try document?.storingEditorText(source) else {
+                        return (linked: false, unlinked: false)
                     }
-                } else {
-                    lessonUpdateState = .none
+                    return TeachingMarkdownLabDocument.Update.pendingKinds(in: draft, baseline: context.baseline)
+                }.value
+                try Task.checkCancellation()
+                switch (candidates.linked, candidates.unlinked) {
+                case (true, true): lessonUpdateState = .both
+                case (true, false): lessonUpdateState = .dirtyOnly
+                case (false, true): lessonUpdateState = .newOnly
+                case (false, false): lessonUpdateState = .none
                 }
             } catch {
                 if !Task.isCancelled { lessonUpdateState = .none }
             }
-        }
-        .onChange(of: editorScenePhase) { _, phase in
-            if phase == .active && lessonUpdateContext != nil { lessonPlanChangeCount += 1 }
         }
         .task { fontCatalog.prewarmIfNeeded() }
         .onChange(of: sourceEdit?.id) { _, _ in
@@ -2671,11 +2661,6 @@ struct MarkdownEditorView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .teachingCloudFileChanged)) { notification in
             guard let path = notification.userInfo?["filePath"] as? String else { return }
-            if let context = lessonUpdateContext,
-               context.plans.contains(where: { $0.standardizedFileURL.path == path }) ||
-                context.defaultPlan.standardizedFileURL.path == path {
-                lessonPlanChangeCount += 1
-            }
             guard path == fileURL.standardizedFileURL.path else { return }
             if hasUnsavedChanges { cloudFileError = "iCloud 文件已变化，保留当前编辑；保存前将核对版本。" }
             else { loadFile() }
