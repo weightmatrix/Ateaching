@@ -724,7 +724,9 @@ const preview = ViewPlugin.fromClass(class {
     this.activeLine = classroomHierarchy && hasEditingFocus &&
       (main.empty || view.composing || view.dom.classList.contains("md-ime-composing"))
       ? state.doc.lineAt(main.head).from : null
+    const tableHeaders = state.field(protectedTableHeaderOffsets, false)
     const activeLines = this.editingCursors.map(position => state.doc.lineAt(position))
+      .filter(line => !tableHeaders?.includes(line.from))
     const editing = (from, to) => activeLines.some(line =>
       from <= line.to && (classroomHierarchy && from < to ? to > line.from : to >= line.from))
     const result = []

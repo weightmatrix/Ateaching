@@ -14,6 +14,7 @@ struct SingleListDocumentEditorView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.colorScheme) private var systemColorScheme
     @ObservedObject private var markdownSettings = MarkdownEditorSettingsCenter.shared
+    @ObservedObject private var fontCatalog = MarkdownFontCatalog.shared
 
     let fileURL: URL
     var externalExportImageToken: Int = 0
@@ -50,6 +51,8 @@ struct SingleListDocumentEditorView: View {
     @State private var searchMatchRanges: [NSRange] = []
     @State private var activeSearchMatchIndex = 0
     @State private var showTOCPopover = false
+    @State private var showTableSettings = false
+    @State private var showTableQuickInput = false
     @State private var editorSource = MarkdownEditorSource()
     @State private var targetOffset: Int?
     @StateObject private var commitBridge: MarkdownTextKit2CommitBridge
@@ -162,7 +165,7 @@ struct SingleListDocumentEditorView: View {
                 ImmersiveMarkdownEditor(
                     source: $editorSource,
                     targetOffset: $targetOffset,
-                    quickInputSettings: markdownSettings.quickInputSettings,
+                    quickInputSettings: markdownSettings.tableQuickInputSettings,
                     style: tableEditorStyle,
                     colorScheme: preferredSchemeOverride ?? systemColorScheme,
                     activeSearchRange: activeSearchRange,
@@ -232,6 +235,10 @@ struct SingleListDocumentEditorView: View {
                 }
 
                 ToolbarItem(placement: .primaryAction) {
+                    tableSettingsButton
+                }
+
+                ToolbarItem(placement: .primaryAction) {
                     Button { toggleScheme() } label: {
                         Image(systemName: "circle.lefthalf.filled")
                     }
@@ -278,6 +285,26 @@ struct SingleListDocumentEditorView: View {
                     .disabled(studentInfoToggleDisabled)
                 }
             }
+        }
+        .sheet(isPresented: $showTableSettings) {
+            MarkdownStyleSettingsView(
+                documentStyle: Binding(get: { tableEditorStyle }, set: markdownSettings.updateTableDocumentStyle),
+                fontOptions: fontCatalog.fontOptions,
+                modeName: "表格"
+            ) {
+                showTableSettings = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                    showTableQuickInput = true
+                }
+            }
+            .markdownAdaptiveSheetSize(width: 760, height: 700)
+        }
+        .sheet(isPresented: $showTableQuickInput) {
+            MarkdownQuickInputSettingsView(
+                settings: Binding(get: { markdownSettings.tableQuickInputSettings }, set: markdownSettings.updateTableQuickInputSettings),
+                onFinish: { showTableQuickInput = false }
+            )
+            .markdownAdaptiveSheetSize(width: 520, height: 460)
         }
         .task { load() }
         .onChange(of: fileURL) { _, newURL in
@@ -381,6 +408,8 @@ struct SingleListDocumentEditorView: View {
                     searchPanel
                 }
 
+                tableSettingsButton
+
                 Button { toggleScheme() } label: {
                     Image(systemName: "circle.lefthalf.filled")
                 }
@@ -417,8 +446,21 @@ struct SingleListDocumentEditorView: View {
         }
     }
 
+    private var tableSettingsButton: some View {
+        Button {
+            fontCatalog.prewarmIfNeeded()
+            showTableSettings = true
+        } label: {
+            Image(systemName: "textformat")
+        }
+        .buttonStyle(SingleListFloatingButtonStyle())
+        .help("表格文档设置")
+        .accessibilityLabel("表格文档设置")
+    }
+
     private var tableEditorStyle: MarkdownDocumentStyle {
-        var style = markdownSettings.documentStyle(isLessonLab: false)
+        if let style = markdownSettings.tableDocumentStyle { return style }
+        var style = MarkdownDocumentStyle()
         let firstConfig = rows.first.flatMap { styleMap[$0.id] } ?? .default
         let keyStyle = MarkdownRoleStyle(
             fontName: firstConfig.keyNameStyle.fontName,

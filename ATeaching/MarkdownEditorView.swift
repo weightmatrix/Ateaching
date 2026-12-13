@@ -1365,6 +1365,8 @@ struct MarkdownLessonStylePresets: Codable, Hashable {
 // MARK: - Markdown设置存储 - v1 - 管理文档样式与快捷输入配置文件读写
 enum MarkdownSettingsStore {
     private static let markdownStyleFilePrefix = "setting-Markdown文档设置"
+    private static let tableMarkdownStyleFilePrefix = "setting-表格Markdown文档设置"
+    nonisolated private static let tableQuickInputFileName = "setting-表格快捷输入.json"
     private static let lessonMarkdownStyleFilePrefix = "setting-上课Markdown文档设置"
     nonisolated private static let quickInputFileName = "setting-快捷输入.json"
 
@@ -1374,6 +1376,14 @@ enum MarkdownSettingsStore {
 
     static func saveDocumentStyle(_ style: MarkdownDocumentStyle) {
         saveDocumentStyle(style, prefix: markdownStyleFilePrefix)
+    }
+
+    static func loadTableDocumentStyle() -> MarkdownDocumentStyle? {
+        loadDocumentStyle(prefix: tableMarkdownStyleFilePrefix)
+    }
+
+    static func saveTableDocumentStyle(_ style: MarkdownDocumentStyle) {
+        saveDocumentStyle(style, prefix: tableMarkdownStyleFilePrefix)
     }
 
     static func loadLessonDocumentStyle() -> MarkdownDocumentStyle? {
@@ -1420,14 +1430,14 @@ enum MarkdownSettingsStore {
         try? data.write(to: url, options: .atomic)
     }
 
-    nonisolated static func loadQuickInputSettings() -> MarkdownQuickInputSettings? {
-        guard let url = try? quickInputSettingsURL() else { return nil }
+    nonisolated static func loadQuickInputSettings(forTable: Bool = false) -> MarkdownQuickInputSettings? {
+        guard let url = try? quickInputSettingsURL(forTable: forTable) else { return nil }
         guard let data = try? Data(contentsOf: url) else { return nil }
         return try? JSONDecoder().decode(MarkdownQuickInputSettings.self, from: data)
     }
 
-    nonisolated static func saveQuickInputSettings(_ settings: MarkdownQuickInputSettings) {
-        guard let url = try? quickInputSettingsURL() else { return }
+    nonisolated static func saveQuickInputSettings(_ settings: MarkdownQuickInputSettings, forTable: Bool = false) {
+        guard let url = try? quickInputSettingsURL(forTable: forTable) else { return }
         guard let data = try? JSONEncoder().encode(settings) else { return }
         try? data.write(to: url, options: .atomic)
     }
@@ -1438,9 +1448,9 @@ enum MarkdownSettingsStore {
         return settingsFolder.appendingPathComponent(fileName, isDirectory: false)
     }
 
-    nonisolated private static func quickInputSettingsURL() throws -> URL {
+    nonisolated private static func quickInputSettingsURL(forTable: Bool) throws -> URL {
         let settingsFolder = try settingsFolderURL()
-        return settingsFolder.appendingPathComponent(quickInputFileName, isDirectory: false)
+        return settingsFolder.appendingPathComponent(forTable ? tableQuickInputFileName : quickInputFileName, isDirectory: false)
     }
 
     nonisolated private static func settingsFolderURL(fileManager: FileManager = .default) throws -> URL {
@@ -1468,6 +1478,8 @@ final class MarkdownEditorSettingsCenter: ObservableObject {
     static let shared = MarkdownEditorSettingsCenter()
 
     @Published private(set) var documentStyle: MarkdownDocumentStyle
+    @Published private(set) var tableDocumentStyle: MarkdownDocumentStyle?
+    @Published private(set) var tableQuickInputSettings: MarkdownQuickInputSettings
     @Published private(set) var lessonPresets: MarkdownLessonStylePresets
     var lessonDocumentStyle: MarkdownDocumentStyle { lessonPresets.active.style.style }
     var lessonPDFExportStyle: MarkdownDocumentStyle {
@@ -1485,6 +1497,8 @@ final class MarkdownEditorSettingsCenter: ObservableObject {
     private init() {
         let normal = MarkdownSettingsStore.loadDocumentStyle() ?? MarkdownDocumentStyle()
         documentStyle = normal
+        tableDocumentStyle = MarkdownSettingsStore.loadTableDocumentStyle()
+        tableQuickInputSettings = MarkdownSettingsStore.loadQuickInputSettings(forTable: true) ?? MarkdownQuickInputSettings()
         let savedPresets = MarkdownSettingsStore.loadLessonPresets()
         if let presets = savedPresets {
             lessonPresets = presets
@@ -1528,6 +1542,18 @@ final class MarkdownEditorSettingsCenter: ObservableObject {
                 MarkdownSettingsStore.saveDocumentStyle(newValue)
             }
         }
+    }
+
+    func updateTableDocumentStyle(_ style: MarkdownDocumentStyle) {
+        guard tableDocumentStyle != style else { return }
+        tableDocumentStyle = style
+        MarkdownSettingsStore.saveTableDocumentStyle(style)
+    }
+
+    func updateTableQuickInputSettings(_ settings: MarkdownQuickInputSettings) {
+        guard tableQuickInputSettings != settings else { return }
+        tableQuickInputSettings = settings
+        MarkdownSettingsStore.saveQuickInputSettings(settings, forTable: true)
     }
 
     func updateLessonAppearance(_ appearance: MarkdownCourseAppearance, presetIndex: Int? = nil) {
@@ -5001,7 +5027,7 @@ struct MarkdownPopupPanel<Content: View, Actions: View>: View {
     }
 }
 
-private extension View {
+extension View {
     @ViewBuilder
     func markdownAdaptiveSheetSize(width: CGFloat, height: CGFloat) -> some View {
         #if os(macOS)
