@@ -373,6 +373,28 @@ struct MarkdownLevelLayout: Codable, Hashable {
     var alignment: MarkdownLectureLayout.ImageAppearance.Alignment?
 }
 
+struct MarkdownTableParagraphSpacing: Codable, Hashable {
+    var before: Double = 0
+    var after: Double = 0
+    var lineHeight: Double = 1.62
+
+    init() {}
+
+    init(layout: MarkdownLevelLayout) {
+        before = layout.before
+        after = layout.after
+        lineHeight = layout.lineHeight
+    }
+
+    var layout: MarkdownLevelLayout {
+        MarkdownLevelLayout(before: before, after: after, lineHeight: lineHeight)
+    }
+
+    static var defaults: [Self] {
+        Array(repeating: Self(), count: MarkdownStyleRole.layoutRoles.count)
+    }
+}
+
 enum MarkdownNumberingFormat: String, Codable, CaseIterable, Identifiable {
     case none, arabic, chinese, financial, greek, roman, heavenlyStems
 
@@ -1366,7 +1388,6 @@ struct MarkdownLessonStylePresets: Codable, Hashable {
 enum MarkdownSettingsStore {
     private static let markdownStyleFilePrefix = "setting-Markdown文档设置"
     private static let tableMarkdownStyleFilePrefix = "setting-表格Markdown文档设置"
-    nonisolated private static let tableQuickInputFileName = "setting-表格快捷输入.json"
     private static let lessonMarkdownStyleFilePrefix = "setting-上课Markdown文档设置"
     nonisolated private static let quickInputFileName = "setting-快捷输入.json"
 
@@ -1378,12 +1399,24 @@ enum MarkdownSettingsStore {
         saveDocumentStyle(style, prefix: markdownStyleFilePrefix)
     }
 
-    static func loadTableDocumentStyle() -> MarkdownDocumentStyle? {
-        loadDocumentStyle(prefix: tableMarkdownStyleFilePrefix)
+    static func loadTableParagraphSpacing() -> [MarkdownTableParagraphSpacing] {
+        guard let url = try? markdownDocumentStyleURL(prefix: tableMarkdownStyleFilePrefix),
+              let data = try? Data(contentsOf: url) else { return MarkdownTableParagraphSpacing.defaults }
+        let decoder = JSONDecoder()
+        if let spacing = try? decoder.decode([MarkdownTableParagraphSpacing].self, from: data),
+           spacing.count == MarkdownStyleRole.layoutRoles.count {
+            return spacing
+        }
+        if let oldStyle = try? decoder.decode(MarkdownDocumentStyleRecord.self, from: data) {
+            return oldStyle.style.immersiveLayouts.map { MarkdownTableParagraphSpacing(layout: $0) }
+        }
+        return MarkdownTableParagraphSpacing.defaults
     }
 
-    static func saveTableDocumentStyle(_ style: MarkdownDocumentStyle) {
-        saveDocumentStyle(style, prefix: tableMarkdownStyleFilePrefix)
+    static func saveTableParagraphSpacing(_ spacing: [MarkdownTableParagraphSpacing]) {
+        guard let url = try? markdownDocumentStyleURL(prefix: tableMarkdownStyleFilePrefix),
+              let data = try? JSONEncoder().encode(spacing) else { return }
+        try? data.write(to: url, options: .atomic)
     }
 
     static func loadLessonDocumentStyle() -> MarkdownDocumentStyle? {
@@ -1430,14 +1463,14 @@ enum MarkdownSettingsStore {
         try? data.write(to: url, options: .atomic)
     }
 
-    nonisolated static func loadQuickInputSettings(forTable: Bool = false) -> MarkdownQuickInputSettings? {
-        guard let url = try? quickInputSettingsURL(forTable: forTable) else { return nil }
+    nonisolated static func loadQuickInputSettings() -> MarkdownQuickInputSettings? {
+        guard let url = try? quickInputSettingsURL() else { return nil }
         guard let data = try? Data(contentsOf: url) else { return nil }
         return try? JSONDecoder().decode(MarkdownQuickInputSettings.self, from: data)
     }
 
-    nonisolated static func saveQuickInputSettings(_ settings: MarkdownQuickInputSettings, forTable: Bool = false) {
-        guard let url = try? quickInputSettingsURL(forTable: forTable) else { return }
+    nonisolated static func saveQuickInputSettings(_ settings: MarkdownQuickInputSettings) {
+        guard let url = try? quickInputSettingsURL() else { return }
         guard let data = try? JSONEncoder().encode(settings) else { return }
         try? data.write(to: url, options: .atomic)
     }
@@ -1448,9 +1481,9 @@ enum MarkdownSettingsStore {
         return settingsFolder.appendingPathComponent(fileName, isDirectory: false)
     }
 
-    nonisolated private static func quickInputSettingsURL(forTable: Bool) throws -> URL {
+    nonisolated private static func quickInputSettingsURL() throws -> URL {
         let settingsFolder = try settingsFolderURL()
-        return settingsFolder.appendingPathComponent(forTable ? tableQuickInputFileName : quickInputFileName, isDirectory: false)
+        return settingsFolder.appendingPathComponent(quickInputFileName, isDirectory: false)
     }
 
     nonisolated private static func settingsFolderURL(fileManager: FileManager = .default) throws -> URL {
@@ -1478,8 +1511,7 @@ final class MarkdownEditorSettingsCenter: ObservableObject {
     static let shared = MarkdownEditorSettingsCenter()
 
     @Published private(set) var documentStyle: MarkdownDocumentStyle
-    @Published private(set) var tableDocumentStyle: MarkdownDocumentStyle?
-    @Published private(set) var tableQuickInputSettings: MarkdownQuickInputSettings
+    @Published private(set) var tableParagraphSpacing: [MarkdownTableParagraphSpacing]
     @Published private(set) var lessonPresets: MarkdownLessonStylePresets
     var lessonDocumentStyle: MarkdownDocumentStyle { lessonPresets.active.style.style }
     var lessonPDFExportStyle: MarkdownDocumentStyle {
@@ -1497,8 +1529,7 @@ final class MarkdownEditorSettingsCenter: ObservableObject {
     private init() {
         let normal = MarkdownSettingsStore.loadDocumentStyle() ?? MarkdownDocumentStyle()
         documentStyle = normal
-        tableDocumentStyle = MarkdownSettingsStore.loadTableDocumentStyle()
-        tableQuickInputSettings = MarkdownSettingsStore.loadQuickInputSettings(forTable: true) ?? MarkdownQuickInputSettings()
+        tableParagraphSpacing = MarkdownSettingsStore.loadTableParagraphSpacing()
         let savedPresets = MarkdownSettingsStore.loadLessonPresets()
         if let presets = savedPresets {
             lessonPresets = presets
@@ -1544,16 +1575,10 @@ final class MarkdownEditorSettingsCenter: ObservableObject {
         }
     }
 
-    func updateTableDocumentStyle(_ style: MarkdownDocumentStyle) {
-        guard tableDocumentStyle != style else { return }
-        tableDocumentStyle = style
-        MarkdownSettingsStore.saveTableDocumentStyle(style)
-    }
-
-    func updateTableQuickInputSettings(_ settings: MarkdownQuickInputSettings) {
-        guard tableQuickInputSettings != settings else { return }
-        tableQuickInputSettings = settings
-        MarkdownSettingsStore.saveQuickInputSettings(settings, forTable: true)
+    func updateTableParagraphSpacing(_ spacing: [MarkdownTableParagraphSpacing]) {
+        guard tableParagraphSpacing != spacing else { return }
+        tableParagraphSpacing = spacing
+        MarkdownSettingsStore.saveTableParagraphSpacing(spacing)
     }
 
     func updateLessonAppearance(_ appearance: MarkdownCourseAppearance, presetIndex: Int? = nil) {

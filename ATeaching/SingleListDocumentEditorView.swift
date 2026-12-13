@@ -14,7 +14,6 @@ struct SingleListDocumentEditorView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.colorScheme) private var systemColorScheme
     @ObservedObject private var markdownSettings = MarkdownEditorSettingsCenter.shared
-    @ObservedObject private var fontCatalog = MarkdownFontCatalog.shared
 
     let fileURL: URL
     var externalExportImageToken: Int = 0
@@ -52,7 +51,6 @@ struct SingleListDocumentEditorView: View {
     @State private var activeSearchMatchIndex = 0
     @State private var showTOCPopover = false
     @State private var showTableSettings = false
-    @State private var showTableQuickInput = false
     @State private var editorSource = MarkdownEditorSource()
     @State private var targetOffset: Int?
     @StateObject private var commitBridge: MarkdownTextKit2CommitBridge
@@ -165,7 +163,7 @@ struct SingleListDocumentEditorView: View {
                 ImmersiveMarkdownEditor(
                     source: $editorSource,
                     targetOffset: $targetOffset,
-                    quickInputSettings: markdownSettings.tableQuickInputSettings,
+                    quickInputSettings: markdownSettings.quickInputSettings,
                     style: tableEditorStyle,
                     colorScheme: preferredSchemeOverride ?? systemColorScheme,
                     activeSearchRange: activeSearchRange,
@@ -287,24 +285,10 @@ struct SingleListDocumentEditorView: View {
             }
         }
         .sheet(isPresented: $showTableSettings) {
-            MarkdownStyleSettingsView(
-                documentStyle: Binding(get: { tableEditorStyle }, set: markdownSettings.updateTableDocumentStyle),
-                fontOptions: fontCatalog.fontOptions,
-                modeName: "表格"
-            ) {
-                showTableSettings = false
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                    showTableQuickInput = true
-                }
-            }
-            .markdownAdaptiveSheetSize(width: 760, height: 700)
-        }
-        .sheet(isPresented: $showTableQuickInput) {
-            MarkdownQuickInputSettingsView(
-                settings: Binding(get: { markdownSettings.tableQuickInputSettings }, set: markdownSettings.updateTableQuickInputSettings),
-                onFinish: { showTableQuickInput = false }
+            SingleListParagraphSettings(
+                spacing: Binding(get: { markdownSettings.tableParagraphSpacing }, set: markdownSettings.updateTableParagraphSpacing)
             )
-            .markdownAdaptiveSheetSize(width: 520, height: 460)
+            .markdownAdaptiveSheetSize(width: 500, height: 480)
         }
         .task { load() }
         .onChange(of: fileURL) { _, newURL in
@@ -448,7 +432,6 @@ struct SingleListDocumentEditorView: View {
 
     private var tableSettingsButton: some View {
         Button {
-            fontCatalog.prewarmIfNeeded()
             showTableSettings = true
         } label: {
             Image(systemName: "textformat")
@@ -459,7 +442,6 @@ struct SingleListDocumentEditorView: View {
     }
 
     private var tableEditorStyle: MarkdownDocumentStyle {
-        if let style = markdownSettings.tableDocumentStyle { return style }
         var style = MarkdownDocumentStyle()
         let firstConfig = rows.first.flatMap { styleMap[$0.id] } ?? .default
         let keyStyle = MarkdownRoleStyle(
@@ -474,13 +456,10 @@ struct SingleListDocumentEditorView: View {
             color: colorFromHex(firstConfig.contentStyle.colorHex),
             semanticColor: nil
         )
-        style.h2 = keyStyle
-        style.plainBody = contentStyle
-        style.body = contentStyle
-        style.body2 = contentStyle
-        style.body3 = contentStyle
-        style.body4 = contentStyle
-        style.body5 = contentStyle
+        for role in MarkdownStyleRole.layoutRoles {
+            style.update(role == .h2 ? keyStyle : contentStyle, for: role)
+        }
+        style.immersiveLayouts = markdownSettings.tableParagraphSpacing.map(\.layout)
         style.immersiveShowsLineNumbers = false
         return style
     }
@@ -843,6 +822,39 @@ func colorFromHex(_ hex: String) -> Color {
     let g = Double((int >> 8) & 0xFF) / 255.0
     let b = Double(int & 0xFF) / 255.0
     return Color(red: r, green: g, blue: b)
+}
+
+private struct SingleListParagraphSettings: View {
+    @Binding var spacing: [MarkdownTableParagraphSpacing]
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                ForEach(MarkdownStyleRole.displayRoles.filter { $0 != .h1 }) { role in
+                    if let index = MarkdownStyleRole.layoutRoles.firstIndex(of: role) {
+                        DisclosureGroup(role == .h2 ? "行名" : role.rawValue) {
+                            HStack(alignment: .top, spacing: 12) {
+                                MarkdownStyleNumberField(title: "段前", unit: "pt", value: $spacing[index].before,
+                                                         range: 0...60, presets: [0, 3, 6, 12, 18, 24])
+                                MarkdownStyleNumberField(title: "段后", unit: "pt", value: $spacing[index].after,
+                                                         range: 0...60, presets: [0, 3, 6, 12, 18, 24])
+                                MarkdownStyleNumberField(title: "行间距", unit: "×", value: $spacing[index].lineHeight,
+                                                         range: 0.5...3, presets: [1, 1.25, 1.5, 1.62, 2, 3])
+                            }
+                        }
+                    }
+                }
+            }
+            .formStyle(.grouped)
+            .navigationTitle("表格文档设置")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+    }
 }
 
 private struct SingleListFloatingButtonStyle: ButtonStyle {
