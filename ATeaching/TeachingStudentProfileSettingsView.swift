@@ -47,7 +47,6 @@ struct TeachingStudentProfileSettingsView: View {
                 titles: TeachingStudentMappingSectionTitles(
                     studentInfo: "学生信息",
                     classInfo: "上课信息",
-                    lessonPlanAndSync: "教案、教辅、文件夹",
                     studentNameField: "姓名栏",
                     syncPathLineLimit: 1...3
                 )
@@ -113,6 +112,7 @@ struct TeachingStudentProfileSettingsView: View {
             await load()
             didLoad = true
         }
+        #if os(macOS)
         .fileImporter(
             isPresented: $showSyncFolderPicker,
             allowedContentTypes: [.folder],
@@ -133,6 +133,7 @@ struct TeachingStudentProfileSettingsView: View {
                 statusMessage = "目录选择失败：\(error.localizedDescription)"
             }
         }
+        #endif
         .onChange(of: settings.studentInfoTemplateID) { _, _ in
             guard selectionDataReady else { return }
             TeachingStudentSelectionSupport.sanitizeSelections(&settings, using: selectionData)
@@ -281,15 +282,21 @@ struct TeachingStudentProfileSettingsView: View {
                     return draft
                 } ?? settings
             }
+            #if os(macOS)
             var draft = settings
+            #else
+            let draft = settings
+            #endif
             let defaults = try TeachingStudentSettingsStore.loadStudentSystemSettings()
             try TeachingStudentProvisioningService.provisionArchiveSkeleton(
                 for: current, defaultSettings: defaults, profileOverride: draft.normalized()
             )
+            #if os(macOS)
             draft.syncBaseFolderPath = try TeachingStudentSyncFolderFactory.ensureStudentSyncFolder(
                 studentName: current.name, linkedPath: draft.syncBaseFolderPath,
                 defaultBasePath: defaults.syncBaseFolderPath
             )
+            #endif
             if let remote, let roster {
                 guard let connection = TeachingScheduleSession.load() else {
                     throw TeachingScheduleStudentSync.failure("排课账号已变更，请重新打开学生设置。")
@@ -330,9 +337,13 @@ struct TeachingStudentProfileSettingsView: View {
                     self.chosenColor = nil
                 }
             }
+            #if os(macOS)
             statusMessage = draft.syncBaseFolderPath == nil
                 ? "档案已补齐，学生设置已保存。可在学生默认设置中选择同步总目录。"
                 : "已补齐档案和同步文件夹，并保存绑定。"
+            #else
+            statusMessage = "档案已补齐，学生设置已保存。"
+            #endif
         } catch {
             let failure = error as NSError
             TeachingDebugLogStore.append("edit domain=\(failure.domain) code=\(failure.code)",

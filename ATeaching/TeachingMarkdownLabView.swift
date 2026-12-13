@@ -73,7 +73,7 @@ struct TeachingMarkdownLabView: View {
                     Button("更新", systemImage: "arrow.clockwise") { registerPlanDrafts(currentPlan) }
                 }
                 if let notebook = classroom.notebook, !showingLessonPlan {
-                    Button(isFinishing ? "正在导出…" : "下课", systemImage: "stop.fill") { finishClass(notebook) }
+                    Button(isFinishing ? "正在下课…" : "下课", systemImage: "stop.fill") { finishClass(notebook) }
                         .disabled(isFinishing)
                 }
             }
@@ -729,6 +729,7 @@ struct TeachingMarkdownLabView: View {
                 in: notebook, plans: plans, defaultPlan: lessonPlan, baseline: dirtyResult.baseline,
                 document: dirtyResult.document
             )
+            #if os(macOS)
             let latestText = collected == 0 ? dirtyResult.document.source : try String(contentsOf: notebook, encoding: .utf8)
             let style = MarkdownEditorSettingsCenter.shared.lessonPDFExportStyle
             Task {
@@ -753,6 +754,17 @@ struct TeachingMarkdownLabView: View {
                     errorMessage = error.localizedDescription
                 }
             }
+            #else
+            _ = collected
+            if let student {
+                try? TeachingMarkdownLabStorage.syncStudentCompletionChecklist(for: student)
+            }
+            lastInsertBackup = nil
+            classroom.notebook = nil
+            isFinishing = false
+            notebookEdit = nil
+            updateStatus = "已保存随堂笔记并下课。"
+            #endif
         })
     }
 
@@ -3333,7 +3345,7 @@ struct TeachingMarkdownCourseView: View {
                                 exitClass(notebook)
                             }
                             .help("退出")
-                            Button(isFinishing ? "正在导出…" : "下课", systemImage: "stop.fill") {
+                            Button(isFinishing ? "正在下课…" : "下课", systemImage: "stop.fill") {
                                 finishClass(notebook)
                             }
                             .help("下课")
@@ -4136,13 +4148,17 @@ struct TeachingMarkdownCourseView: View {
             let plans = availablePlans
             let activePlan = currentPlanURL
             let baseline = sessionPackageBaseline
+            #if os(macOS)
             let style = MarkdownEditorSettingsCenter.shared.lessonPDFExportStyle
+            #endif
             let sessions = TeachingClassSessionCenter.shared
             Task { @MainActor in
+                #if os(macOS)
                 let latestText: String
+                #endif
                 do {
                     let allPlans = try TeachingMarkdownLabStorage.realLessonPlans()
-                    latestText = try await Task.detached(priority: .utility) {
+                    let finishWork = Task.detached(priority: .utility) {
                         diagnostic.stage("回写教案")
                         let folder = try TeachingMarkdownLabStorage.realStudentFolder(for: student)
                         let result = try TeachingMarkdownLabStorage.updateDirtyLinkedPackages(
@@ -4158,10 +4174,29 @@ struct TeachingMarkdownCourseView: View {
                             in: notebook, plans: allPlans, defaultPlan: activePlan ?? plans.first, baseline: result.baseline,
                             document: result.document
                         )
+                        #if os(macOS)
                         guard collected > 0 else { return result.document.source }
                         diagnostic.stage("读取已保存随堂笔记")
                         return try String(contentsOf: notebook, encoding: .utf8)
-                    }.value
+                        #else
+                        _ = collected
+                        if let activePlan {
+                            diagnostic.stage("更新完成清单")
+                            do {
+                                try TeachingMarkdownLabStorage.syncStudentCompletionChecklist(
+                                    in: folder, studentName: student.name, planURL: activePlan
+                                )
+                            } catch {
+                                diagnostic.note("更新完成清单失败：\(error.localizedDescription)")
+                            }
+                        }
+                        #endif
+                    }
+                    #if os(macOS)
+                    latestText = try await finishWork.value
+                    #else
+                    try await finishWork.value
+                    #endif
                 } catch {
                     diagnostic.finish(error: error)
                     errorMessage = error.localizedDescription
@@ -4169,6 +4204,7 @@ struct TeachingMarkdownCourseView: View {
                     notebookEdit = nil
                     return
                 }
+                #if os(macOS)
                 sessions.enqueueExport(for: student.id) {
                     let jobs = TeachingCourseJobCenter.shared
                     let job = await jobs.createJob(title: "\(student.name) · 下课自动导出", totalUnits: 1)
@@ -4197,6 +4233,9 @@ struct TeachingMarkdownCourseView: View {
                         await jobs.markFailed(job, message: error.localizedDescription, failedStudentNames: [student.name])
                     }
                 }
+                #else
+                diagnostic.finish()
+                #endif
                 sessions.end()
                 lastInsertBackup = nil
                 notebookURL = nil
@@ -4205,7 +4244,12 @@ struct TeachingMarkdownCourseView: View {
                 if startsTeachingOnAppear {
                     onClose?()
                 } else {
+                    #if os(macOS)
                     updateStatus = Self.exportStartedStatus
+                    #else
+                    reloadStudentFiles()
+                    updateStatus = "已保存随堂笔记并下课。"
+                    #endif
                 }
             }
         })

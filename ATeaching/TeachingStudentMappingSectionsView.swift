@@ -4,9 +4,16 @@ import SwiftUI
 struct TeachingStudentMappingSectionTitles {
     let studentInfo: String
     let classInfo: String
-    let lessonPlanAndSync: String
     let studentNameField: String
     let syncPathLineLimit: ClosedRange<Int>
+
+    var lessonPlanAndSync: String {
+        #if os(macOS)
+        "教案、教辅、文件夹"
+        #else
+        "教案、教辅"
+        #endif
+    }
 }
 
 struct TeachingStudentMappingSectionsView<T: TeachingStudentMappingSettings>: View {
@@ -115,6 +122,7 @@ struct TeachingStudentMappingSectionsView<T: TeachingStudentMappingSettings>: Vi
             }
             .pickerStyle(.menu)
 
+            #if os(macOS)
             if let path = settings.syncBaseFolderPath {
                 Text(URL(fileURLWithPath: path).lastPathComponent)
                     .font(.footnote)
@@ -133,6 +141,7 @@ struct TeachingStudentMappingSectionsView<T: TeachingStudentMappingSettings>: Vi
                     }
                 }
             }
+            #endif
         }
     }
 

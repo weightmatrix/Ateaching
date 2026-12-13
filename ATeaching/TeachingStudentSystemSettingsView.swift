@@ -23,7 +23,6 @@ struct TeachingStudentSystemSettingsView: View {
                     titles: TeachingStudentMappingSectionTitles(
                         studentInfo: "学生信息",
                         classInfo: "上课信息",
-                        lessonPlanAndSync: "教案、教辅、文件夹",
                         studentNameField: "学生信息姓名栏",
                         syncPathLineLimit: 2...4
                     )
@@ -54,6 +53,7 @@ struct TeachingStudentSystemSettingsView: View {
                 didLoad = true
                 load()
             }
+            #if os(macOS)
             .fileImporter(
                 isPresented: $showSyncFolderPicker,
                 allowedContentTypes: [.folder],
@@ -74,6 +74,7 @@ struct TeachingStudentSystemSettingsView: View {
                     statusMessage = "目录选择失败：\(error.localizedDescription)"
                 }
             }
+            #endif
             .onChange(of: settings.studentInfoTemplateID) { _, _ in
                 guard selectionDataReady else { return }
                 TeachingStudentSelectionSupport.sanitizeSelections(&settings, using: selectionData)

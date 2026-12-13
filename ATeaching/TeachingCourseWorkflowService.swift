@@ -1618,11 +1618,15 @@ nonisolated enum TeachingCourseWorkflowService {
             )
             try NodeMarkdownFileManager.write(document: notebookPayload.0, meta: notebookPayload.1, to: notebookURL)
             let syncSummary = try await performNotebookSync(student: student, placementTarget: nil)
+            #if os(macOS)
             let exportedPDFPath = try await exportNotebookExportsIfPossible(
                 student: student,
                 notebookURL: notebookURL,
                 document: notebookPayload.0
             )
+            #else
+            let exportedPDFPath: String? = nil
+            #endif
             return TeachingCourseFinishSummary(
                 removedEmptyNodeCount: cleanupResult.removedNodeCount,
                 syncSummary: syncSummary,
