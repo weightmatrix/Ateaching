@@ -1379,6 +1379,16 @@ const preview = ViewPlugin.fromClass(class {
         }
       }
     }
+    if (tableHeaders && !state.readOnly) {
+      for (const range of ranges) {
+        if (!range.empty) continue
+        const line = state.doc.lineAt(range.head)
+        if (line.text.trim() || laidOut.has(line.from)) continue
+        const visible = view.visibleRanges.find(range => range.from <= line.from && line.from <= range.to)
+        // Blank rows have no Markdown paragraph node until the first keystroke.
+        if (visible) layoutBlock(line.from, line.to, 13, visible)
+      }
+    }
     if (classroomHierarchy && this.activeLine != null && !state.readOnly) {
       lineClass(this.activeLine, "md-classroom-active-line")
     }
