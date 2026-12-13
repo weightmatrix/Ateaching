@@ -459,9 +459,7 @@ struct SingleListDocumentEditorView: View {
         for role in MarkdownStyleRole.layoutRoles {
             style.update(role == .h2 ? keyStyle : contentStyle, for: role)
         }
-        for (index, role) in MarkdownStyleRole.layoutRoles.enumerated() where role != .h1 && role != .h2 {
-            style.immersiveLayouts[index] = markdownSettings.tableParagraphSpacing[index].layout
-        }
+        style.immersiveLayouts = markdownSettings.tableParagraphSpacing.map(\.layout)
         style.immersiveShowsLineNumbers = false
         return style
     }
@@ -833,7 +831,7 @@ private struct SingleListParagraphSettings: View {
     var body: some View {
         NavigationStack {
             Form {
-                ForEach(MarkdownStyleRole.displayRoles.filter { $0 != .h1 && $0 != .h2 }) { role in
+                ForEach(MarkdownStyleRole.displayRoles) { role in
                     if let index = MarkdownStyleRole.layoutRoles.firstIndex(of: role) {
                         DisclosureGroup(role.rawValue) {
                             HStack(alignment: .top, spacing: 12) {
