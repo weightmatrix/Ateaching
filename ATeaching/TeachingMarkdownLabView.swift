@@ -2208,6 +2208,7 @@ nonisolated enum TeachingMarkdownLabStorage {
         var fenceLength = 0
         var inMathBlock = false
         var mathEndMarker = "$$"
+        var syntax: NormalMarkdownSyntax.Snapshot?
 
         text.enumerateSubstrings(in: text.startIndex..<text.endIndex, options: .byLines) { line, _, lineRange, _ in
             guard let line else { return }
@@ -2252,7 +2253,16 @@ nonisolated enum TeachingMarkdownLabStorage {
             }
             if !inFence && !inMathBlock {
                 if trimmed.isEmpty { return }
-                if line.wholeMatch(of: #/ {0,3}(?:#{1,6}(?:[ \t]+#+)?|[-+*]|[0-9]{1,9}[.)])[ \t]*/#) != nil {
+                if trimmed.wholeMatch(of: #/(?:#{1,6}(?:[ \t]+#+)?|[-+*]|[0-9]{1,9}[.)])/#) != nil {
+                    let indentation = line.prefix { $0 == " " || $0 == "\t" }
+                    if indentation.count >= 4 || indentation.contains("\t") {
+                        if syntax == nil { syntax = NormalMarkdownSyntax.parse(text) }
+                        let markerOffset = lineRange.lowerBound.utf16Offset(in: text) + indentation.utf16.count
+                        if syntax?.isLiteral(at: markerOffset) == true {
+                            result.append(contentsOf: text[lineRange])
+                            return
+                        }
+                    }
                     // 已登记 H3 的下一行是身份注释，不能让注释失去所属标题。
                     let nextLine = text[lineRange.upperBound...].prefix(while: { !$0.isNewline })
                     let hasPackageIdentity = trimmed.prefix(while: { $0 == "#" }).count == 3
