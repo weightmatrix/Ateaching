@@ -1,6 +1,6 @@
 import {EditorView, Decoration, ViewPlugin, WidgetType, highlightSpecialChars, keymap, lineNumbers} from "@codemirror/view"
 import {Compartment, EditorSelection, EditorState, Facet, Prec, StateEffect, StateField, Transaction} from "@codemirror/state"
-import {foldService, foldKeymap, foldedRanges, unfoldEffect, ensureSyntaxTree, syntaxTree} from "@codemirror/language"
+import {foldService, foldKeymap, foldEffect, foldedRanges, unfoldEffect, ensureSyntaxTree, syntaxTree} from "@codemirror/language"
 import {markdown} from "@codemirror/lang-markdown"
 import {GFM} from "@lezer/markdown"
 import {basicSetup} from "codemirror"
@@ -222,9 +222,10 @@ const protectedTableHeaderOffsets = StateField.define({
   }
 })
 const singleListTableProtection = EditorState.transactionFilter.of(tr => {
+  if (tr.effects.some(effect => effect.is(foldEffect))) return []
   if (!tr.docChanged || tr.annotation(Transaction.remote)) return tr
   const offsets = tr.startState.field(protectedTableHeaderOffsets, false)
-  if (!offsets || offsets.length === 0) return tr
+  if (!offsets) return tr
   const doc = tr.startState.doc
   const spans = offsets.map(pos => {
     const line = doc.lineAt(pos)
@@ -246,7 +247,35 @@ const singleListTableProtection = EditorState.transactionFilter.of(tr => {
       }
     }
   })
-  return blocked ? [] : tr
+  if (blocked) return []
+
+  const mappedHeaders = new Set(offsets.map(pos => tr.changes.mapPos(pos, 1)))
+  const changes = new Map()
+  tr.changes.iterChangedRanges((_from, _to, start, end) => {
+    const {newDoc} = tr
+    const from = newDoc.lineAt(start).from
+    const to = newDoc.lineAt(end).to
+    const tree = ensureSyntaxTree(tr.state, to, 8) ?? syntaxTree(tr.state)
+    tree.iterate({from, to, enter(node) {
+      if (!/^(?:ATX|Setext)Heading[12]$/.test(node.name)) return
+      if (mappedHeaders.has(newDoc.lineAt(node.from).from)) return false
+      if (node.name.startsWith("ATX")) {
+        const mark = node.node.getChild("HeaderMark")
+        if (mark && /[ \t]/.test(newDoc.sliceString(mark.to, mark.to + 1))) {
+          changes.set(node.from, {from: mark.from, to: mark.to, insert: "###"})
+        }
+      } else {
+        const underline = newDoc.lineAt(node.to)
+        const title = newDoc.sliceString(node.from, underline.from)
+          .trim().split("\n").map(line => line.trim()).join(" ").replace(/(\s)(#+)$/, "$1\\$2")
+        changes.set(node.from, {from: node.from, to: node.to, insert: "### " + title})
+      }
+      return false
+    }})
+  })
+  if (!changes.size) return tr
+  const normalization = tr.state.changes([...changes.values()].sort((a, b) => a.from - b.from))
+  return [tr, {changes: normalization, selection: tr.newSelection.map(normalization), sequential: true}]
 })
 const singleListTableHeaderOffsets = doc => {
   const offsets = []

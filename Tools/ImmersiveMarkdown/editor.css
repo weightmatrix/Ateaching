@@ -475,3 +475,5 @@ main { position: relative; }
 @media (max-width: 540px) {
   .md-structure-panel { --mosaic-visible-columns: 1; }
 }
+
+.md-singlelist-table .cm-editor .cm-foldGutter { display: none !important; }

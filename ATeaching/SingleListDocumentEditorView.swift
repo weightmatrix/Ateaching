@@ -459,7 +459,9 @@ struct SingleListDocumentEditorView: View {
         for role in MarkdownStyleRole.layoutRoles {
             style.update(role == .h2 ? keyStyle : contentStyle, for: role)
         }
-        style.immersiveLayouts = markdownSettings.tableParagraphSpacing.map(\.layout)
+        for (index, role) in MarkdownStyleRole.layoutRoles.enumerated() where role != .h1 && role != .h2 {
+            style.immersiveLayouts[index] = markdownSettings.tableParagraphSpacing[index].layout
+        }
         style.immersiveShowsLineNumbers = false
         return style
     }
@@ -831,9 +833,9 @@ private struct SingleListParagraphSettings: View {
     var body: some View {
         NavigationStack {
             Form {
-                ForEach(MarkdownStyleRole.displayRoles.filter { $0 != .h1 }) { role in
+                ForEach(MarkdownStyleRole.displayRoles.filter { $0 != .h1 && $0 != .h2 }) { role in
                     if let index = MarkdownStyleRole.layoutRoles.firstIndex(of: role) {
-                        DisclosureGroup(role == .h2 ? "行名" : role.rawValue) {
+                        DisclosureGroup(role.rawValue) {
                             HStack(alignment: .top, spacing: 12) {
                                 MarkdownStyleNumberField(title: "段前", unit: "pt", value: $spacing[index].before,
                                                          range: 0...60, presets: [0, 3, 6, 12, 18, 24])
@@ -841,6 +843,9 @@ private struct SingleListParagraphSettings: View {
                                                          range: 0...60, presets: [0, 3, 6, 12, 18, 24])
                                 MarkdownStyleNumberField(title: "行间距", unit: "×", value: $spacing[index].lineHeight,
                                                          range: 0.5...3, presets: [1, 1.25, 1.5, 1.62, 2, 3])
+                                MarkdownStyleNumberField(title: "缩进", unit: "pt",
+                                                         value: Binding(get: { spacing[index].indent ?? 0 }, set: { spacing[index].indent = $0 }),
+                                                         range: 0...600, presets: [0, 12, 24, 36, 48, 60])
                             }
                         }
                     }

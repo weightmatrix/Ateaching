@@ -377,6 +377,7 @@ struct MarkdownTableParagraphSpacing: Codable, Hashable {
     var before: Double = 0
     var after: Double = 0
     var lineHeight: Double = 1.62
+    var indent: Double?
 
     init() {}
 
@@ -384,10 +385,11 @@ struct MarkdownTableParagraphSpacing: Codable, Hashable {
         before = layout.before
         after = layout.after
         lineHeight = layout.lineHeight
+        indent = layout.indentStep
     }
 
     var layout: MarkdownLevelLayout {
-        MarkdownLevelLayout(before: before, after: after, lineHeight: lineHeight)
+        MarkdownLevelLayout(before: before, after: after, lineHeight: lineHeight, indentStep: indent ?? 0)
     }
 
     static var defaults: [Self] {
