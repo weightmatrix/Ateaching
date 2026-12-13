@@ -43,7 +43,7 @@ struct SingleListDocumentEditorView: View {
     @State private var statusMessage = ""
     @State private var autoSaveTask: Task<Void, Never>?
     @State private var saveState: SaveState = .clean
-    @State private var preferredSchemeOverride: ColorScheme?
+    @AppStorage("SingleList.colorScheme") private var tableColorScheme: NodeMarkdownPreferredScheme = .system
 
     @State private var showSearchPopover = false
     @State private var searchText = ""
@@ -165,7 +165,7 @@ struct SingleListDocumentEditorView: View {
                     targetOffset: $targetOffset,
                     quickInputSettings: markdownSettings.quickInputSettings,
                     style: tableEditorStyle,
-                    colorScheme: preferredSchemeOverride ?? systemColorScheme,
+                    colorScheme: tableColorScheme.colorScheme ?? systemColorScheme,
                     activeSearchRange: activeSearchRange,
                     commitBridge: commitBridge,
                     documentURL: currentFileURL,
@@ -186,7 +186,6 @@ struct SingleListDocumentEditorView: View {
                         .padding(.bottom, 8)
                 }
             }
-            .background(SingleListVisualStyle.roundedPageBackground)
             .clipShape(RoundedRectangle(cornerRadius: isCompactEditor ? 18 : 28, style: .continuous))
             .padding(isCompactEditor ? 4 : 12)
         }
@@ -237,11 +236,7 @@ struct SingleListDocumentEditorView: View {
                 }
 
                 ToolbarItem(placement: .primaryAction) {
-                    Button { toggleScheme() } label: {
-                        Image(systemName: "circle.lefthalf.filled")
-                    }
-                    .buttonStyle(SingleListFloatingButtonStyle())
-                    .help("深浅色")
+                    tableColorSchemeButton
                 }
 
                 ToolbarItem(placement: .primaryAction) {
@@ -321,7 +316,7 @@ struct SingleListDocumentEditorView: View {
         .onAppear {
             commitBridge.publishesChangesImmediately = true
         }
-        .preferredColorScheme(preferredSchemeOverride)
+        .preferredColorScheme(tableColorScheme.colorScheme)
     }
 
     private var isCompactEditor: Bool {
@@ -394,11 +389,7 @@ struct SingleListDocumentEditorView: View {
 
                 tableSettingsButton
 
-                Button { toggleScheme() } label: {
-                    Image(systemName: "circle.lefthalf.filled")
-                }
-                .buttonStyle(SingleListFloatingButtonStyle())
-                .help("深浅色")
+                tableColorSchemeButton
 
                 Button { showTOCPopover.toggle() } label: {
                     Image(systemName: "list.bullet.rectangle")
@@ -645,14 +636,21 @@ struct SingleListDocumentEditorView: View {
         }
     }
 
-    private func toggleScheme() {
-        if preferredSchemeOverride == nil {
-            preferredSchemeOverride = .dark
-        } else if preferredSchemeOverride == .dark {
-            preferredSchemeOverride = .light
-        } else {
-            preferredSchemeOverride = nil
+    private var tableColorSchemeButton: some View {
+        let appearance: (label: String, icon: String, next: NodeMarkdownPreferredScheme) = switch tableColorScheme {
+        case .system: ("自动", "circle.lefthalf.filled", .dark)
+        case .dark: ("恒深", "moon.fill", .light)
+        case .light: ("恒浅", "sun.max.fill", .system)
         }
+        return Button {
+            tableColorScheme = appearance.next
+        } label: {
+            Image(systemName: appearance.icon)
+        }
+        .buttonStyle(SingleListFloatingButtonStyle())
+        .help(appearance.label)
+        .accessibilityLabel("表格深浅色")
+        .accessibilityValue(appearance.label)
     }
 
     private var tocPanel: some View {

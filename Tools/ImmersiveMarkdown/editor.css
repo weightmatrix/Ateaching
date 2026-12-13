@@ -478,3 +478,6 @@ main { position: relative; }
 }
 
 .md-singlelist-table .cm-editor .cm-foldGutter { display: none !important; }
+
+.md-singlelist-table body,
+.md-singlelist-table .cm-editor .cm-gutters { background: transparent; }

@@ -270,6 +270,15 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
             #else
             let view = WKWebView(frame: .zero, configuration: configuration)
             #endif
+            if parent.isSingleListTable {
+                #if os(macOS)
+                view.setValue(false, forKey: "drawsBackground")
+                #else
+                view.isOpaque = false
+                view.backgroundColor = .clear
+                view.scrollView.backgroundColor = .clear
+                #endif
+            }
             view.uiDelegate = self
             webView = view
             view.navigationDelegate = self
