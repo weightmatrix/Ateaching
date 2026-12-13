@@ -1223,7 +1223,8 @@ const preview = ViewPlugin.fromClass(class {
         if (name === "LinkReference" && /^\[\^/.test(state.sliceDoc(from, from + 2))) {
           lineClass(from, "md-footnote-definition")
         }
-        const style = spanStyles[name]
+        const imageURL = classroomHierarchy && name === "URL" && node.node.parent?.name === "Image"
+        const style = imageURL ? "md-image-source" : spanStyles[name]
         if (style && from < to) result.push(Decoration.mark({class: style}).range(from, to))
         if (classroomHierarchy && name === "QuoteMark" && from >= visible.from && to <= visible.to) {
           const line = state.doc.lineAt(from)

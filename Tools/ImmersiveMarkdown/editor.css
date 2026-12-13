@@ -161,6 +161,7 @@ html:not(.md-editor-indicator-off, .md-editor-indicator-wash) .cm-editor .md-cla
 .md-strong { font-weight: 700; }
 .md-strike { text-decoration: line-through; }
 .md-link { color: #3979cd; text-decoration: underline; }
+.cm-editor .md-image-source { font: inherit; color: inherit; overflow-wrap: anywhere; }
 .cm-editor .md-quote { color: var(--comment-color, var(--muted)); font-family: var(--comment-font, inherit); font-size: var(--comment-size, inherit); position: relative; padding-inline-start: calc(27px + var(--md-indent, 0px)); }
 .cm-editor .md-quote::before { content: ""; position: absolute; inset-block: 0; inset-inline-start: calc(12px + var(--md-indent, 0px)); inline-size: 2px; background: var(--list-marker-color, #d9474b); pointer-events: none; }
 .cm-editor .md-rule { border-bottom: 1px solid var(--line); }
