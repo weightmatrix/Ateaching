@@ -355,14 +355,26 @@ class DiagramWidget extends WidgetType {
   ignoreEvent() { return false }
 }
 
+const imageSourceLengths = new WeakMap()
+
 class ImageWidget extends WidgetType {
-  constructor(src, alt, width) { super(); this.src = src; this.alt = alt; this.width = width }
-  eq(other) { return this.src === other.src && this.alt === other.alt && this.width === other.width }
+  constructor(src, alt, width, sourceLength) {
+    super()
+    this.src = src
+    this.alt = alt
+    this.width = width
+    this.sourceLength = sourceLength
+  }
+  eq(other) {
+    return this.src === other.src && this.alt === other.alt && this.width === other.width &&
+      this.sourceLength === other.sourceLength
+  }
   toDOM() {
     const image = document.createElement("img")
     image.className = "md-image"
     image.alt = this.alt
     image.draggable = false
+    imageSourceLengths.set(image, this.sourceLength)
     if (this.width) image.width = this.width
     image.src = "ateaching-md-image://relative/?path=" + encodeURIComponent(this.src)
     return image
@@ -1148,9 +1160,11 @@ const preview = ViewPlugin.fromClass(class {
             const source = url ? state.sliceDoc(url.from, url.to).replace(/^<|>$/g, "") : attribute && (attribute[1] ?? attribute[2])
             if (source && !/^(?:[a-z][a-z0-9+.-]*:|[\/])/i.test(source) && !raw.includes("\n")) {
               const alt = name === "Image" ? state.sliceDoc(from + 2, node.node.getChildren("LinkMark")[1]?.from ?? to) : "课件图片"
-              const suffix = name === "Image" && /^\{\s*width\s*=\s*(\d+)\s*\}/i.exec(state.sliceDoc(to, Math.min(to + 32, state.doc.lineAt(to).to)))
+              const tail = state.sliceDoc(to, state.doc.lineAt(to).to)
+              const suffix = name === "Image" && /^\{\s*width\s*=\s*(\d+)\s*\}/i.exec(tail)
               const width = Math.min(2000, Number(suffix?.[1] ?? (attribute && /\bwidth\s*=\s*["']?(\d+)/i.exec(raw)?.[1])) || 0)
-              result.push(Decoration.replace({widget: new ImageWidget(source, alt, width)}).range(from, to))
+              const suffixLength = name === "Image" ? imageWidthSuffix.exec(tail)?.[0].length ?? 0 : 0
+              result.push(Decoration.replace({widget: new ImageWidget(source, alt, width, to - from + suffixLength)}).range(from, to))
               if (suffix) result.push(hidden.range(to, to + suffix[0].length))
               return false
             }
@@ -1511,7 +1525,9 @@ function installClickDiagnostics(view, sourceEpoch) {
 const stableMouseSelection = EditorView.mouseSelectionStyle.of((view, event) => {
   if (event.button !== 0 || event.detail > 1 || event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) return null
   const origin = {x: event.clientX, y: event.clientY}
-  let anchor = view.posAtCoords(origin)
+  const imageLength = imageSourceLengths.get(event.target)
+  if (!imageLength && view.state.facet(mosaicSource)) return null
+  let anchor = imageLength ? view.posAtDOM(event.target) + imageLength : view.posAtCoords(origin)
   if (anchor == null) return null
   const top = view.scrollDOM.scrollTop
   const left = view.scrollDOM.scrollLeft
@@ -1586,7 +1602,7 @@ function createMosaicEditor(parent, doc, bridge) {
         formatNumber: localRow => String(editor.state.doc.lineAt(bridge.from()).number + localRow - 1)
       })),
       markdown({extensions: [GFM, formula, teachingInline, {remove: ["IndentedCode"]}]}),
-      EditorView.lineWrapping, nativeSearch, preview, followLink, quickInput, typingScroll, classroomCopy,
+      EditorView.lineWrapping, nativeSearch, preview, followLink, quickInput, stableMouseSelection, typingScroll, classroomCopy,
       EditorView.contentAttributes.of({"aria-label": "错落卡片编辑", spellcheck: "false"}),
       EditorView.domEventObservers({
         focus(_event, view) {
