@@ -3840,11 +3840,13 @@ struct MarkdownEditorView: View {
 
     @MainActor
     private func renderExportData(format: MarkdownExportFormat) throws -> Data {
-        try MarkdownExportRenderer.renderData(
+        let usesLessonPDFPreset = isLessonLab && format == .pdf
+        let style = usesLessonPDFPreset ? settingsCenter.lessonPDFExportStyle : exportDocumentStyle
+        return try MarkdownExportRenderer.renderData(
             format: format,
             source: markdownText,
-            style: exportDocumentStyle,
-            preferredScheme: localPreferredScheme,
+            style: style,
+            preferredScheme: usesLessonPDFPreset ? (style.courseColorScheme?.colorScheme ?? currentColorScheme) : localPreferredScheme,
             baseURL: fileURL.deletingLastPathComponent()
         )
     }
@@ -3853,6 +3855,8 @@ struct MarkdownEditorView: View {
     private func exportScaledPDF(multiplier: Double) {
         do {
             let scale = min(3.0, max(0.15, 0.6 * multiplier))
+            let style = isLessonLab ? settingsCenter.lessonPDFExportStyle : exportDocumentStyle
+            let scheme = isLessonLab ? (style.courseColorScheme?.colorScheme ?? currentColorScheme) : localPreferredScheme
             let descriptor = TeachingDocumentExportDescriptor(
                 displayName: "PDF（可调字体大小）",
                 fileExtension: "pdf",
@@ -3864,8 +3868,8 @@ struct MarkdownEditorView: View {
             ) {
                 try MarkdownExportRenderer.renderScaledPDFData(
                     source: markdownText,
-                    style: exportDocumentStyle,
-                    preferredScheme: localPreferredScheme,
+                    style: style,
+                    preferredScheme: scheme,
                     baseURL: fileURL.deletingLastPathComponent(),
                     scale: scale
                 )

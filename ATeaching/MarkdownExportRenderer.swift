@@ -73,34 +73,18 @@ enum MarkdownExportRenderer {
         webView.navigationDelegate = loader
         var html = renderedHTML(
             source: source, style: style,
-            preferredScheme: lightweight ? .light : (style.courseColorScheme?.colorScheme ?? .light),
+            preferredScheme: style.courseColorScheme?.colorScheme ?? .light,
             usesLocalImages: true, embedsKaTeXFonts: htmlTitle != nil
         )
         if lightweight {
-            let highlightCSS: String
-            if let highlight = style.lectureLayout.highlight, highlight.shape == .brush {
-                let opacity = min(1, max(0, highlight.color.alpha))
-                highlightCSS = ":root { --md-highlight-brush-color: rgba(224, 224, 224, \(opacity)); }"
-            } else {
-                highlightCSS = "#md-root :is(mark, .md-highlight, .md-level-inline) { background: #ededed !important; }"
-            }
             let css = """
             <style>
-            :root { --paper: #fff !important; --ink: #242424 !important; }
-            #md-root { color: #242424 !important; overflow-wrap: anywhere; }
+            #md-root { overflow-wrap: anywhere; }
             #md-root :is(pre, pre code) { white-space: pre-wrap !important; }
             #md-root :is(img, svg, table, .katex-display) { max-inline-size: 100%; }
             #md-root :is(img, svg) { max-block-size: 1100px; object-fit: contain; }
             #md-root table { table-layout: fixed; }
             #md-root .katex-display { overflow-x: auto; }
-            #md-root [data-md-layout] { color: #242424 !important; }
-            \(highlightCSS)
-            #md-root [data-md-layout]::after { background: #f3f3f3 !important; }
-            #md-root .md-web-lecture-layer { border-color: #bbb !important; }
-            #md-root .md-web-lecture-layer:not([style*="background-color: transparent"]) {
-                background-color: #f5f5f5 !important;
-            }
-            #md-root :is(li, [data-md-heading-prefix])::before { color: #484848 !important; }
             </style>
             """
             html = html.replacingOccurrences(of: "</head>", with: css + "</head>")
@@ -138,13 +122,14 @@ enum MarkdownExportRenderer {
             htmlData = nil
         }
         // WebKit's vector PDF capture can paint transparent gradient edges black.
-        if lightweight, let highlight = style.lectureLayout.highlight, highlight.shape == .brush {
+        if lightweight, let highlight = style.lectureLayout.highlight, highlight.shape != .rounded {
             _ = try await webView.callAsyncJavaScript("""
                 const printStyle = document.createElement('style');
                 printStyle.textContent = '#md-root :is(mark, .md-highlight, .md-level-inline) {' +
-                    'background: var(--md-highlight-brush-color); border-radius: 20% 12% 18% 10% / 26% 36% 20% 34%; }';
+                    'background: var(--md-highlight-color);' +
+                    (brush ? 'border-radius: 20% 12% 18% 10% / 26% 36% 20% 34%;' : '') + '}';
                 document.head.append(printStyle);
-                """, arguments: [:], contentWorld: .page)
+                """, arguments: ["brush": highlight.shape == .brush], contentWorld: .page)
         }
         recordStage?(assetsReady ? "测量页面和识别渐变" : "资源等待超时，测量页面和识别渐变")
         let contentSize = try await webView.evaluateJavaScript(pdfContentSizeScript)
