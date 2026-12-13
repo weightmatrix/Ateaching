@@ -629,7 +629,7 @@ struct MarkdownLectureLayout: Codable, Hashable {
 
     struct Highlight: Codable, Hashable {
         enum Shape: String, Codable, CaseIterable, Identifiable {
-            case rounded, ink, marker, glow
+            case rounded, ink, marker, glow, brush
             var id: Self { self }
             var label: String {
                 switch self {
@@ -637,12 +637,19 @@ struct MarkdownLectureLayout: Codable, Hashable {
                 case .ink: "墨迹"
                 case .marker: "荧光笔"
                 case .glow: "柔光"
+                case .brush: "毛笔"
                 }
             }
         }
 
         var shape = Shape.rounded
         var radius: Double = 8
+        var brushHeight: Double?
+        static let defaultBrushHeight: Double = 150
+        static let brushHeightRange: ClosedRange<Double> = 50...240
+        var resolvedBrushHeight: Double {
+            min(Self.brushHeightRange.upperBound, max(Self.brushHeightRange.lowerBound, brushHeight ?? Self.defaultBrushHeight))
+        }
         var color = MarkdownColorRecord(color: markdownHexColor(0xF0C847), semanticColor: nil)
 
         var cssColor: String {
@@ -786,6 +793,11 @@ extension MarkdownDocumentStyle {
                 ? "\(min(32, max(0, highlight.radius)))px" : "0px"
             if highlight.shape != .rounded {
                 properties["--md-highlight-paint"] = "var(--md-highlight-\(highlight.shape.rawValue))"
+            }
+            if highlight.shape == .brush {
+                let height = highlight.resolvedBrushHeight
+                properties["--md-highlight-brush-fill"] = "\(min(100, height))%"
+                properties["--md-highlight-brush-overhang"] = "\(max(0, height - 100) / 200)em"
             }
         }
         func color(_ value: MarkdownColorRecord?, fallback: String, includesOpacity: Bool = false) -> String {
@@ -4323,6 +4335,13 @@ struct MarkdownStyleSettingsView: View {
             ), supportsOpacity: true)
             if highlight.wrappedValue.shape == .rounded {
                 lectureNumber("圆角大小", highlight.radius, range: 0...32)
+            } else if highlight.wrappedValue.shape == .brush {
+                MarkdownStyleNumberField(
+                    title: "毛笔高度", unit: "%",
+                    value: Binding(get: { highlight.wrappedValue.resolvedBrushHeight }, set: { highlight.wrappedValue.brushHeight = $0 }),
+                    range: MarkdownLectureLayout.Highlight.brushHeightRange,
+                    presets: [75, 100, 125, 150, 180, 200, 240]
+                )
             }
         }
         .padding(14)

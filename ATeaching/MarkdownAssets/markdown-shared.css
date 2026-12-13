@@ -9,13 +9,19 @@
     radial-gradient(ellipse 49% 20% at 42% 70%, color-mix(in srgb, var(--md-highlight-color) 50%, transparent) 83%, transparent 100%);
   --md-highlight-marker: linear-gradient(transparent 63%, var(--md-highlight-color) 63% 92%, transparent 92%);
   --md-highlight-glow: radial-gradient(ellipse 52% 62% at 50% 57%, var(--md-highlight-color) 24%, transparent 99%);
+  --md-highlight-brush-color: var(--md-highlight-color);
+  --md-highlight-brush:
+    radial-gradient(ellipse 53% 48% at 48% 53%, var(--md-highlight-brush-color) 55%, transparent 100%) center / 100% var(--md-highlight-brush-fill, 100%) no-repeat,
+    linear-gradient(to bottom, transparent 4%, color-mix(in srgb, var(--md-highlight-brush-color) 45%, transparent) 17%,
+      var(--md-highlight-brush-color) 31% 71%, color-mix(in srgb, var(--md-highlight-brush-color) 38%, transparent) 87%,
+      transparent 97%) center / 94% var(--md-highlight-brush-fill, 100%) no-repeat;
 }
 :root.dark {
   --paper: #1e1e1e; --ink: #eee; --muted: #a6aeb7; --line: #51565c; --shade: #30343a;
 }
 :is(.cm-editor, #md-root, .md-structure-panel) :is(.md-highlight, mark) {
   background: var(--md-highlight-paint, var(--md-highlight-color, #F0C847));
-  border-radius: var(--md-highlight-radius, 8px); padding: 0 .2em; color: inherit;
+  border-radius: var(--md-highlight-radius, 8px); padding: var(--md-highlight-brush-overhang, 0px) .2em; color: inherit;
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
 }
@@ -96,6 +102,7 @@
 .md-level-inline {
   background: var(--md-highlight-paint, var(--md-level-highlight, transparent));
   border-radius: var(--md-highlight-radius, 4px);
+  padding-block: var(--md-highlight-brush-overhang, 0px);
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
 }
