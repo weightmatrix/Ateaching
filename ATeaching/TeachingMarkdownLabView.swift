@@ -2199,7 +2199,7 @@ nonisolated enum TeachingMarkdownLabStorage {
         try? FileManager.default.removeItem(at: session.sessionDirectoryURL)
     }
 
-    /// 清理正文/标题/列表之间的纯空行（保留代码块和块级公式内部空行）。
+    /// 清理纯空行和只有标号的行，保留已登记题包身份、代码和块级公式。
     static func removingBlankLines(from text: String) -> String {
         var result = ""
         result.reserveCapacity(text.utf8.count)
@@ -2250,9 +2250,17 @@ nonisolated enum TeachingMarkdownLabStorage {
                     return
                 }
             }
-            if inFence || inMathBlock || !trimmed.isEmpty {
-                result.append(contentsOf: text[lineRange])
+            if !inFence && !inMathBlock {
+                if trimmed.isEmpty { return }
+                if line.wholeMatch(of: #/ {0,3}(?:#{1,6}(?:[ \t]+#+)?|[-+*]|[0-9]{1,9}[.)])[ \t]*/#) != nil {
+                    // 已登记 H3 的下一行是身份注释，不能让注释失去所属标题。
+                    let nextLine = text[lineRange.upperBound...].prefix(while: { !$0.isNewline })
+                    let hasPackageIdentity = trimmed.prefix(while: { $0 == "#" }).count == 3
+                        && nextLine.trimmingCharacters(in: .whitespaces).hasPrefix("<!-- ateaching-h3:")
+                    if !hasPackageIdentity { return }
+                }
             }
+            result.append(contentsOf: text[lineRange])
         }
         return result
     }
