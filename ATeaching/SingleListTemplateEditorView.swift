@@ -332,6 +332,7 @@ private struct SingleListFontPickerView: View {
     let fontOptions: [SingleListFontOption]
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.defaultMinListRowHeight) private var minimumRowHeight
     @AppStorage("SingleList.recentFontNames") private var recentFontNames = ""
     @State private var searchText = ""
 
@@ -389,8 +390,13 @@ private struct SingleListFontPickerView: View {
                         .foregroundStyle(.tint)
                 }
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
+            .frame(maxWidth: .infinity, minHeight: minimumRowHeight, alignment: .leading)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .listRowInsets(EdgeInsets())
     }
 }
 
