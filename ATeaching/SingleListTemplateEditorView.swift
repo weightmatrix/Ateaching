@@ -332,47 +332,65 @@ private struct SingleListFontPickerView: View {
     let fontOptions: [SingleListFontOption]
 
     @Environment(\.dismiss) private var dismiss
+    @AppStorage("SingleList.recentFontNames") private var recentFontNames = ""
     @State private var searchText = ""
 
-    private var visibleOptions: [SingleListFontOption] {
+    private var recentIDs: [String] {
+        recentFontNames.split(separator: "\n").map(String.init)
+    }
+
+    private func matchesSearch(_ option: SingleListFontOption) -> Bool {
         let keyword = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !keyword.isEmpty else { return fontOptions }
-        return fontOptions.filter {
-            $0.displayName.localizedCaseInsensitiveContains(keyword) ||
-            $0.id.localizedCaseInsensitiveContains(keyword)
-        }
+        return keyword.isEmpty || option.displayName.localizedCaseInsensitiveContains(keyword)
+            || option.id.localizedCaseInsensitiveContains(keyword)
     }
 
     var body: some View {
+        let ids = recentIDs
+        let recent = ids.compactMap { id in fontOptions.first { $0.id == id } }.filter(matchesSearch)
+        let available = fontOptions.filter { $0.supportsChinese && !ids.contains($0.id) && matchesSearch($0) }
         NavigationStack {
-            List(visibleOptions) { option in
-                Button {
-                    selectedFontName = option.id
-                    dismiss()
-                } label: {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(option.displayName)
-                                .font(.custom(option.id, size: 17))
-                            if option.displayName != option.id {
-                                Text(option.id)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        Spacer()
-                        if option.id == selectedFontName {
-                            Image(systemName: "checkmark")
-                                .foregroundStyle(.tint)
-                        }
+            List {
+                if !recent.isEmpty {
+                    Section("最近使用") {
+                        ForEach(recent) { fontRow($0) }
                     }
                 }
-                .buttonStyle(.plain)
+                Section("添加字体") {
+                    ForEach(available) { fontRow($0) }
+                }
             }
             .searchable(text: $searchText, prompt: "搜索字体")
             .navigationTitle("选择字体")
         }
         .singleListAdaptivePresentation(minWidth: 420, minHeight: 520)
+    }
+
+    private func fontRow(_ option: SingleListFontOption) -> some View {
+        Button {
+            selectedFontName = option.id
+            recentFontNames = ([option.id] + recentIDs.filter { $0 != option.id })
+                .prefix(12).joined(separator: "\n")
+            dismiss()
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(option.displayName)
+                        .font(.custom(option.id, size: 17))
+                    if option.displayName != option.id {
+                        Text(option.id)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                if option.id == selectedFontName {
+                    Image(systemName: "checkmark")
+                        .foregroundStyle(.tint)
+                }
+            }
+        }
+        .buttonStyle(.plain)
     }
 }
 
