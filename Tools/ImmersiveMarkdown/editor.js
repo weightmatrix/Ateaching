@@ -833,7 +833,12 @@ const preview = ViewPlugin.fromClass(class {
         syntaxTree(update.startState) !== syntaxTree(update.state) ||
         update.transactions.some(transaction => transaction.effects.some(effect => effect.is(refreshPreviewDecorations))) ||
         update.view.composing !== this.composing) {
-      this.decorations = this.compute(update.view)
+      if (syntaxTree(update.state).length < update.view.viewport.to &&
+          update.view.viewport.to <= update.state.doc.length) {
+        if (update.docChanged) this.decorations = this.decorations.map(update.changes)
+      } else {
+        this.decorations = this.compute(update.view)
+      }
     }
   }
   compute(view) {

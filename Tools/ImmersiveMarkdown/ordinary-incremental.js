@@ -223,9 +223,13 @@ function reparseWindow(tree, tr, from, to, delta) {
   if (!block) return null
   const leading = !block.prevSibling && from <= block.from
   if (!independent(block) && !(leading && block.name === "BulletList")) return null
+  const isHeading = node => node && /^ATXHeading[1-6]$/.test(node.name)
   const start = block.from
-  if (!leading && start && (!independent(block.prevSibling) || block.prevSibling.to !== start - 2 ||
-      doc.sliceString(start - 2, start) !== "\n\n")) return null
+  const cleanBefore = !leading && start && (
+    (independent(block.prevSibling) && block.prevSibling.to === start - 2 && doc.sliceString(start - 2, start) === "\n\n") ||
+    (isHeading(block.prevSibling) && block.prevSibling.to === start - 1 && doc.sliceString(start - 1, start) === "\n")
+  )
+  if (!leading && start && !cleanBefore) return null
   while (block.to <= to && block.nextSibling) {
     block = block.nextSibling
     if (!independent(block)) return null
@@ -236,7 +240,11 @@ function reparseWindow(tree, tr, from, to, delta) {
   const end = next?.from ?? tree.length
   const origin = leading ? 0 : start
   if (end - origin > 8192 || (!next && end !== doc.length)) return null
-  if (next && (guard.to !== end - 2 || doc.sliceString(end - 2, end) !== "\n\n")) return null
+  const cleanAfter = !next || (
+    (guard.to === end - 2 && doc.sliceString(end - 2, end) === "\n\n") ||
+    (isHeading(guard) && guard.to === end - 1 && doc.sliceString(end - 1, end) === "\n")
+  )
+  if (!cleanAfter) return null
   const text = tr.newDoc.sliceString(origin, end + delta)
   const local = tr.startState.facet(language).parser.parse(text)
   if (next && (!independent(local.topNode.lastChild) ||
