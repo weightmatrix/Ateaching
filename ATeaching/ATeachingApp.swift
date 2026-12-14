@@ -273,8 +273,11 @@ private final class ATeachingMacApplicationDelegate: NSObject, NSApplicationDele
         ATeachingMacMainWindowPresenter.ensureMainWindowVisible()
     }
 
+    private var titlebarDoubleClickMonitor: Any?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         installInputDiagnostics()
+        installTitlebarDoubleClickZoom()
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--screen-cast-listener-probe") {
             runScreenCastListenerProbe()
@@ -347,6 +350,35 @@ private final class ATeachingMacApplicationDelegate: NSObject, NSApplicationDele
     @objc private func windowDidBecomeMain(_ notification: Notification) {
         guard let window = notification.object as? NSWindow else { return }
         TeachingDockWindows.registerOtherWindowIfNeeded(window)
+    }
+
+    private func installTitlebarDoubleClickZoom() {
+        guard titlebarDoubleClickMonitor == nil else { return }
+        titlebarDoubleClickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { event in
+            guard event.clickCount == 2,
+                  let window = event.window,
+                  window.styleMask.contains(.resizable),
+                  !window.styleMask.contains(.fullScreen),
+                  !window.isSheet else {
+                return event
+            }
+            let topBarMinY = min(window.contentLayoutRect.maxY, window.frame.height - 38)
+            guard event.locationInWindow.y >= topBarMinY else { return event }
+            let rootView = window.contentView?.superview ?? window.contentView
+            var current = rootView?.hitTest(event.locationInWindow)
+            while let view = current {
+                if view is NSControl || view is NSText {
+                    return event
+                }
+                let typeName = String(describing: type(of: view))
+                if typeName.contains("ToolbarItemViewer") || typeName.contains("TabBar") || typeName.contains("WKWebView") {
+                    return event
+                }
+                current = view.superview
+            }
+            window.zoom(nil)
+            return nil
+        }
     }
 
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
