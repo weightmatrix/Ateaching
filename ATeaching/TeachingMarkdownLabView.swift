@@ -134,9 +134,9 @@ struct TeachingMarkdownLabView: View {
                         notebook: selection.notebook
                     )
                 },
-                onInsert: { ids in
+                onInsert: { ids, moveInserted in
                     lessonSelection = nil
-                    requestInsertion(ids, selection: selection)
+                    requestInsertion(ids, moveInserted: moveInserted, selection: selection)
                 },
                 onRemoveCompleted: { id in
                     lessonSelection = nil
@@ -768,7 +768,7 @@ struct TeachingMarkdownLabView: View {
         })
     }
 
-    private func requestInsertion(_ ids: [UUID], selection: LessonSelection) {
+    private func requestInsertion(_ ids: [UUID], moveInserted: Bool = false, selection: LessonSelection) {
         let alertMessage = $errorMessage
         let student = classroom.student
         let titlesByID = Dictionary(
@@ -784,7 +784,19 @@ struct TeachingMarkdownLabView: View {
                 throw TeachingCloudFileAccess.AccessError.changed(selection.plan.lastPathComponent)
             }
             lastInsertBackup = (selection.notebook, source)
-            return try TeachingMarkdownLabDocument(source: source)
+            let baseSource: String
+            if moveInserted {
+                let idSet = Set(ids)
+                let doc = try TeachingMarkdownLabDocument(source: source)
+                let output = NSMutableString(string: source)
+                for pkg in doc.packages.reversed() where pkg.source?.path == selection.sourcePath && pkg.source.map({ idSet.contains($0.id) }) == true {
+                    output.deleteCharacters(in: pkg.range)
+                }
+                baseSource = output as String
+            } else {
+                baseSource = source
+            }
+            return try TeachingMarkdownLabDocument(source: baseSource)
                 .inserting(packageIDs: ids, from: selection.document, sourcePath: selection.sourcePath) {
                     TeachingMarkdownLabDocument.rebasingInlineLinks(
                         in: $0, from: selection.plan, to: selection.notebook
@@ -1052,9 +1064,10 @@ private struct TeachingMarkdownLabLessonPicker: View {
     let onSelectPlan: (URL) -> Void
     let onMovePackage: (UUID, URL, String?) -> Void
     let onReorder: (UUID, UUID) -> Void
-    let onInsert: ([UUID]) -> Void
+    let onInsert: ([UUID], Bool) -> Void
     let onRemoveCompleted: (UUID) -> Void
     let onUndoLastInsert: () -> Void
+    @State private var movesInserted = false
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var styleSettings = MarkdownEditorSettingsCenter.shared
     @State private var selected: [UUID] = []
@@ -1132,6 +1145,49 @@ private struct TeachingMarkdownLabLessonPicker: View {
             }
         }
         return (done, total)
+    }
+
+    private var rowOrdinals: [String: Int] {
+        var counts = [0, 0, 0]
+        var result: [String: Int] = [:]
+        for row in rows where (1...3).contains(row.level) {
+            counts[row.level - 1] += 1
+            for k in row.level..<3 { counts[k] = 0 }
+            result[row.id] = counts[row.level - 1]
+        }
+        return result
+    }
+
+    private func prefixedTitle(for row: ChecklistTemplateRow) -> String {
+        guard (1...3).contains(row.level) else { return row.task }
+        return style.prefixedHeadingTitle(row.task, level: row.level, ordinal: rowOrdinals[row.id] ?? 1)
+    }
+
+    private func chapterPackageIDs(for headingID: String, includeInserted: Bool) -> [UUID] {
+        guard let startIdx = rows.firstIndex(where: { $0.id == headingID }) else { return [] }
+        var ids: [UUID] = []
+        for row in rows[(startIdx + 1)...] {
+            if row.level <= 1 { break }
+            guard row.level == 3, let uuid = UUID(uuidString: row.sourceID) else { continue }
+            if includeInserted || row.status != 1 {
+                ids.append(uuid)
+            }
+        }
+        return ids
+    }
+
+    private func toggleChapterSelection(for headingID: String) {
+        let ids = chapterPackageIDs(for: headingID, includeInserted: movesInserted)
+        guard !ids.isEmpty else { return }
+        let selectedSet = Set(selected)
+        if ids.allSatisfy({ selectedSet.contains($0) }) {
+            let removeSet = Set(ids)
+            selected.removeAll { removeSet.contains($0) }
+        } else {
+            for id in ids where !selectedSet.contains(id) {
+                selected.append(id)
+            }
+        }
     }
 
     private var filteredRows: [ChecklistTemplateRow] {
@@ -1313,46 +1369,69 @@ private struct TeachingMarkdownLabLessonPicker: View {
                             if row.level <= 2 {
                                 let isCollapsed = !isSearching && collapsedRowIDs.contains(row.id)
                                 let stats = packageStats(for: row.id, level: row.level)
-                                Button {
-                                    guard !isSearching else { return }
-                                    toggleCollapse(for: row.id)
-                                } label: {
-                                    HStack(spacing: 7) {
-                                        Image(systemName: "chevron.right")
-                                            .font(.system(size: 10, weight: .semibold))
-                                            .foregroundStyle(.secondary)
-                                            .rotationEffect(.degrees(isCollapsed ? 0 : 90))
-                                            .frame(width: 14, height: 14)
-                                        MarkdownOutlineLabel(title: row.task, level: row.level, style: style)
-                                        Spacer(minLength: 8)
-                                        if stats.total > 0 {
-                                            Text("\(stats.done)/\(stats.total)")
-                                                .font(.system(size: 11, weight: .medium, design: .rounded))
-                                                .foregroundStyle(stats.done == stats.total ? appHighlightBlue : .secondary)
-                                                .padding(.horizontal, 7)
-                                                .padding(.vertical, 2)
-                                                .background(.primary.opacity(0.06), in: Capsule())
+                                let chapterIDs = row.level == 1 ? chapterPackageIDs(for: row.id, includeInserted: movesInserted) : []
+                                let isChapterAllSelected = !chapterIDs.isEmpty && chapterIDs.allSatisfy { selected.contains($0) }
+                                HStack(spacing: 6) {
+                                    Button {
+                                        guard !isSearching else { return }
+                                        toggleCollapse(for: row.id)
+                                    } label: {
+                                        HStack(spacing: 7) {
+                                            Image(systemName: "chevron.right")
+                                                .font(.system(size: 10, weight: .semibold))
+                                                .foregroundStyle(.secondary)
+                                                .rotationEffect(.degrees(isCollapsed ? 0 : 90))
+                                                .frame(width: 14, height: 14)
+                                            MarkdownOutlineLabel(title: prefixedTitle(for: row), level: row.level, style: style)
+                                            Spacer(minLength: 8)
                                         }
+                                        .contentShape(Rectangle())
                                     }
-                                    .padding(.leading, row.level == 1 ? 8 : 20)
-                                    .padding(.trailing, 10)
-                                    .padding(.vertical, row.level == 1 ? 7 : 5)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                            .fill(row.level == 1 ? Color.primary.opacity(0.05) : Color.clear)
-                                    )
-                                    .contentShape(Rectangle())
+                                    .buttonStyle(.plain)
+
+                                    if row.level == 1 && !chapterIDs.isEmpty {
+                                        Button {
+                                            toggleChapterSelection(for: row.id)
+                                        } label: {
+                                            Text(isChapterAllSelected ? "取消全章" : "全章选中")
+                                                .font(.system(size: 11, weight: .medium))
+                                                .foregroundStyle(isChapterAllSelected ? .white : appHighlightBlue)
+                                                .padding(.horizontal, 8)
+                                                .padding(.vertical, 3)
+                                                .background(
+                                                    isChapterAllSelected ? appHighlightBlue : appHighlightBlue.opacity(0.12),
+                                                    in: Capsule()
+                                                )
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+
+                                    if stats.total > 0 {
+                                        Text("\(stats.done)/\(stats.total)")
+                                            .font(.system(size: 11, weight: .medium, design: .rounded))
+                                            .foregroundStyle(stats.done == stats.total ? appHighlightBlue : .secondary)
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 2)
+                                            .background(.primary.opacity(0.06), in: Capsule())
+                                    }
                                 }
-                                .buttonStyle(.plain)
+                                .padding(.leading, row.level == 1 ? 8 : 20)
+                                .padding(.trailing, 10)
+                                .padding(.vertical, row.level == 1 ? 7 : 5)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .fill(row.level == 1 ? Color.primary.opacity(0.05) : Color.clear)
+                                )
                                 .padding(.top, row.level == 1 ? 4 : 0)
                             } else if let uuid = UUID(uuidString: row.sourceID) {
                                 let isDone = row.status == 1
+                                let canSelect = !isDone || movesInserted
                                 let pickNumber = selected.firstIndex(of: uuid).map { $0 + 1 }
                                 let isSelected = pickNumber != nil
                                 let packageRow = HStack(spacing: 8) {
                                     Button {
-                                        guard !isDone else { return }
+                                        guard canSelect else { return }
                                         if let index = selected.firstIndex(of: uuid) {
                                             selected.remove(at: index)
                                         } else {
@@ -1375,8 +1454,8 @@ private struct TeachingMarkdownLabLessonPicker: View {
                                                     .foregroundStyle(.secondary)
                                                     .frame(width: 19)
                                             }
-                                            MarkdownOutlineLabel(title: row.task, level: row.level, style: style)
-                                                .opacity(isDone ? 0.6 : 1.0)
+                                            MarkdownOutlineLabel(title: prefixedTitle(for: row), level: row.level, style: style)
+                                                .opacity(isDone && !movesInserted ? 0.6 : 1.0)
                                             if isDone {
                                                 Text("已插入")
                                                     .font(.system(size: 10, weight: .medium))
@@ -1390,7 +1469,7 @@ private struct TeachingMarkdownLabLessonPicker: View {
                                         .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
-                                    .disabled(isDone)
+                                    .disabled(!canSelect)
 
                                     if !otherPlans.isEmpty {
                                         Menu("移至") {
@@ -1475,6 +1554,31 @@ private struct TeachingMarkdownLabLessonPicker: View {
             }
 
             HStack(spacing: 10) {
+                Button {
+                    movesInserted.toggle()
+                    if !movesInserted {
+                        let insertedIDs = Set(rows.filter { $0.level == 3 && $0.status == 1 }.compactMap { UUID(uuidString: $0.sourceID) })
+                        selected.removeAll { insertedIDs.contains($0) }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: movesInserted ? "checkmark.square.fill" : "square")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(movesInserted ? appHighlightBlue : .secondary)
+                        Text("移动已插入")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(movesInserted ? appHighlightBlue : .primary)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(
+                        movesInserted ? appHighlightBlue.opacity(0.12) : Color.primary.opacity(0.05),
+                        in: Capsule()
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("点选后可将已插入的题包从原位置删除并重新插入到当前位置")
+
                 if !selected.isEmpty {
                     Text("已选 \(selected.count) 题")
                         .font(.system(size: 12, weight: .medium))
@@ -1483,7 +1587,7 @@ private struct TeachingMarkdownLabLessonPicker: View {
                 Spacer()
                 Button("取消", role: .cancel) { dismiss() }
                     .appGlassButtonStyle(.regular)
-                Button("插入 \(selected.count) 题") { onInsert(selected) }
+                Button("插入 \(selected.count) 题") { onInsert(selected, movesInserted) }
                     .appGlassButtonStyle(.prominent)
                     .disabled(selected.isEmpty)
                     .opacity(selected.isEmpty ? 0.5 : 1.0)
@@ -3564,9 +3668,9 @@ struct TeachingMarkdownCourseView: View {
                         notebook: selection.notebook
                     )
                 },
-                onInsert: { ids in
+                onInsert: { ids, moveInserted in
                     lessonSelection = nil
-                    requestInsertion(ids, selection: selection)
+                    requestInsertion(ids, moveInserted: moveInserted, selection: selection)
                 },
                 onRemoveCompleted: { id in
                     lessonSelection = nil
@@ -3872,7 +3976,7 @@ struct TeachingMarkdownCourseView: View {
         }
     }
 
-    private func requestInsertion(_ ids: [UUID], selection: CourseLessonSelection) {
+    private func requestInsertion(_ ids: [UUID], moveInserted: Bool = false, selection: CourseLessonSelection) {
         let classDate = reflectionDate
         let insertionLine = lessonInsertionLine
         var insertedTitles: [String] = []
@@ -3881,9 +3985,32 @@ struct TeachingMarkdownCourseView: View {
             guard diskData == Data(selection.document.source.utf8) else {
                 throw TeachingCloudFileAccess.AccessError.changed(selection.plan.lastPathComponent)
             }
-            let before = try TeachingMarkdownLabDocument(source: source)
+            let baseSource: String
+            var adjustedInsertionLine = insertionLine
+            if moveInserted {
+                let idSet = Set(ids)
+                let originalDoc = try TeachingMarkdownLabDocument(source: source)
+                let output = NSMutableString(string: source)
+                let nsSource = source as NSString
+                for pkg in originalDoc.packages.reversed() where pkg.source?.path == selection.sourcePath && pkg.source.map({ idSet.contains($0.id) }) == true {
+                    if let targetLine = adjustedInsertionLine {
+                        let prefix = nsSource.substring(to: pkg.range.location)
+                        let pkgStartLine = prefix.reduce(into: 1) { if $1 == "\n" { $0 += 1 } }
+                        let deletedText = nsSource.substring(with: pkg.range)
+                        let deletedNewlines = deletedText.reduce(into: 0) { if $1 == "\n" { $0 += 1 } }
+                        if pkgStartLine <= targetLine {
+                            adjustedInsertionLine = max(1, targetLine - deletedNewlines)
+                        }
+                    }
+                    output.deleteCharacters(in: pkg.range)
+                }
+                baseSource = output as String
+            } else {
+                baseSource = source
+            }
+            let before = try TeachingMarkdownLabDocument(source: baseSource)
             let updated = try before.inserting(
-                packageIDs: ids, from: selection.document, sourcePath: selection.sourcePath, afterEditorLine: insertionLine
+                packageIDs: ids, from: selection.document, sourcePath: selection.sourcePath, afterEditorLine: adjustedInsertionLine
             ) {
                 TeachingMarkdownLabDocument.rebasingInlineLinks(
                     in: $0, from: selection.plan, to: selection.notebook

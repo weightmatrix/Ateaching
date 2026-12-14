@@ -422,6 +422,52 @@ struct MarkdownLevelNumbering: Codable, Hashable {
 
     var rendererValues: [String] { [prefix, format.rawValue, suffix] }
 
+    func formattedLabel(ordinal: Int) -> String {
+        guard !prefix.isEmpty || format != .none || !suffix.isEmpty else { return "" }
+        let number: String
+        switch format {
+        case .none: number = ""
+        case .arabic: number = "\(ordinal)"
+        case .chinese: number = Self.chineseOrdinal(ordinal, financial: false)
+        case .financial: number = Self.chineseOrdinal(ordinal, financial: true)
+        case .greek:
+            let table = ["α","β","γ","δ","ε","ζ","η","θ","ι","κ","λ","μ","ν","ξ","ο","π","ρ","σ","τ","υ","φ","χ","ψ","ω"]
+            number = ordinal >= 1 && ordinal <= table.count ? table[ordinal - 1] : "\(ordinal)"
+        case .roman: number = Self.romanOrdinal(ordinal)
+        case .heavenlyStems:
+            let table = ["甲","乙","丙","丁","戊","己","庚","辛","壬","癸"]
+            number = ordinal >= 1 && ordinal <= table.count ? table[ordinal - 1] : "\(ordinal)"
+        }
+        return prefix + number + suffix
+    }
+
+    private static func chineseOrdinal(_ value: Int, financial: Bool) -> String {
+        guard value > 0 else { return "\(value)" }
+        let digits = financial ? ["零","壹","贰","叁","肆","伍","陆","柒","捌","玖"] : ["零","一","二","三","四","五","六","七","八","九"]
+        let ten = financial ? "拾" : "十"
+        let hundred = financial ? "佰" : "百"
+        if value < 10 { return digits[value] }
+        if value < 20 { return (financial ? digits[1] : "") + ten + (value % 10 == 0 ? "" : digits[value % 10]) }
+        if value < 100 { return digits[value / 10] + ten + (value % 10 == 0 ? "" : digits[value % 10]) }
+        if value < 1000 {
+            let h = digits[value / 100] + hundred
+            let rem = value % 100
+            if rem == 0 { return h }
+            if rem < 10 { return h + digits[0] + digits[rem] }
+            return h + digits[rem / 10] + ten + (rem % 10 == 0 ? "" : digits[rem % 10])
+        }
+        return "\(value)"
+    }
+
+    private static func romanOrdinal(_ value: Int) -> String {
+        guard value > 0 && value < 4000 else { return "\(value)" }
+        let pairs = [(1000,"M"),(900,"CM"),(500,"D"),(400,"CD"),(100,"C"),(90,"XC"),
+                     (50,"L"),(40,"XL"),(10,"X"),(9,"IX"),(5,"V"),(4,"IV"),(1,"I")]
+        var n = value, result = ""
+        for (v, s) in pairs { while n >= v { result += s; n -= v } }
+        return result
+    }
+
     static var defaults: [Self] { migrating(NodeMarkdownLevelIconConfig()) }
 
     static func migrating(_ legacy: NodeMarkdownLevelIconConfig) -> [Self] {
@@ -695,6 +741,19 @@ struct MarkdownDocumentStyle: Hashable {
 
     var displayedLevelPrefixes: [[String]] {
         showsLevelPrefixes ? levelNumbering.map(\.rendererValues) : []
+    }
+
+    func headingPrefix(level: Int, ordinal: Int) -> String {
+        guard showsLevelPrefixes, (1...3).contains(level), levelNumbering.indices.contains(level - 1) else {
+            return ""
+        }
+        return levelNumbering[level - 1].formattedLabel(ordinal: ordinal)
+    }
+
+    func prefixedHeadingTitle(_ title: String, level: Int, ordinal: Int) -> String {
+        let prefix = headingPrefix(level: level, ordinal: ordinal)
+        guard !prefix.isEmpty else { return title }
+        return prefix + " " + title
     }
 
     var encodedLevelPrefixes: String {
@@ -5771,13 +5830,27 @@ struct MarkdownTOCPanelView: View {
         .focusEffectDisabled()
     }
 
+    private var headingOrdinals: [String: Int] {
+        var counts = [0, 0, 0]
+        var result: [String: Int] = [:]
+        for heading in headings where (1...3).contains(heading.level) {
+            counts[heading.level - 1] += 1
+            for k in heading.level..<3 { counts[k] = 0 }
+            result[heading.id] = counts[heading.level - 1]
+        }
+        return result
+    }
+
     private func row(_ heading: MarkdownHeading) -> some View {
         Button {
             onSelect(heading)
         } label: {
             Group {
                 if let lessonStyle {
-                    MarkdownOutlineLabel(title: heading.title, level: heading.level, style: lessonStyle)
+                    let displayTitle = (1...3).contains(heading.level)
+                        ? lessonStyle.prefixedHeadingTitle(heading.title, level: heading.level, ordinal: headingOrdinals[heading.id] ?? 1)
+                        : heading.title
+                    MarkdownOutlineLabel(title: displayTitle, level: heading.level, style: lessonStyle)
                 } else {
                     Text(heading.title)
                         .lineLimit(1)
