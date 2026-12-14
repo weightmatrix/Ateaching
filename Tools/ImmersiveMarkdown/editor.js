@@ -1515,25 +1515,6 @@ const preview = ViewPlugin.fromClass(class {
     }
     this.tableCells = Decoration.set(tableCells, true)
     this.hierarchyAtoms = Decoration.set(hierarchyAtoms, true)
-    const prevCount = this._lastDecoCount ?? 0
-    this._lastDecoCount = result.length
-    const sel = state.selection.main
-    const docLen = state.doc.length
-    if (prevCount > 5 && result.length === 0 && docLen > 20) {
-      send({
-        kind: "sourceDiag", epoch, reason: "decorationsDropped",
-        docLen, prevCount, curCount: 0,
-        sel: [sel.from, sel.to],
-        detail: "装饰数从 " + prevCount + " 骤降为 0"
-      })
-    } else if (docLen > 40 && (sel.to - sel.from) >= docLen * 0.8) {
-      send({
-        kind: "sourceDiag", epoch, reason: "selectionCoverAll",
-        docLen, prevCount, curCount: result.length,
-        sel: [sel.from, sel.to],
-        detail: "选区覆盖超过 80% 文档"
-      })
-    }
     return Decoration.set(result, true)
   }
 }, {
@@ -1926,14 +1907,6 @@ window.immersive = {
     document.documentElement.classList.toggle("md-singlelist-table", singleListTableMode)
     diagramURL = bundledDiagramURL
     epoch = nextEpoch
-    if (wasOpen) {
-      send({
-        kind: "sourceDiag", epoch: nextEpoch, reason: "jsReopen",
-        docLen: text.length, prevCount: -1, curCount: -1,
-        sel: [0, 0],
-        detail: "open() 重建 EditorView (line=" + line + ", lessonMode=" + lessonMode + ")"
-      })
-    }
     lastScrollLine = undefined
     lastScrollInset = undefined
     menuSelection = undefined
@@ -1941,7 +1914,6 @@ window.immersive = {
     removeScrollThumb?.()
     lessonInk.detach()
     editor?.destroy()
-    clickDiagnostics = null
     let restoreSelectionBackground
     editor = new EditorView({
       doc: text,
@@ -2032,7 +2004,6 @@ window.immersive = {
         EditorView.contentAttributes.of({"aria-label": "Markdown 沉浸编辑", spellcheck: "false"}),
         EditorView.updateListener.of(update => {
           structuredLecture.update(update)
-          clickDiagnostics?.transaction(update)
           if (classroomHierarchy && update.transactions.some(tr => tr.isUserEvent("select") || tr.isUserEvent("input"))) {
             hasLessonInsertionPosition = true
           }
@@ -2052,7 +2023,6 @@ window.immersive = {
       editor.dispatch({selection: editor.state.selection})
     }
     removeScrollThumb = nativeMenu ? installScrollThumb(editor) : null
-    clickDiagnostics = installClickDiagnostics(editor, epoch)
     if (nativeMenu) {
       const preventSelectionChange = event => {
         if (event.button === 2 || (event.button === 0 && event.ctrlKey)) {
@@ -2190,7 +2160,6 @@ window.immersive = {
     const generation = ++revealGeneration
     openingViewport = undefined
     if (structuredLecture.reveal(anchor, start, end)) return
-    clickDiagnostics?.reveal(anchor)
     const effects = [updateSearch.of([start, end]), EditorView.scrollIntoView(anchor, {y: "center"})]
     foldedRanges(editor.state).between(anchor, anchor, (from, to) => effects.push(unfoldEffect.of({from, to})))
     editor.dispatch({

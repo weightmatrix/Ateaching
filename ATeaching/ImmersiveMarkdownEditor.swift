@@ -857,31 +857,14 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
             fail("WebKit 导航失败", error: error)
         }
 
-        private static var sourceDiagnosticEntries: [String] = []
-
         private func recordSourceDiagnostic(reason: String, detail: String) {
             let formatter = ISO8601DateFormatter()
             formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
             let ts = formatter.string(from: Date())
-            let line = "[\(ts)] reason=\(reason) \(detail)"
-            TeachingDebugLogStore.append("[诊断·源码] \(line)", category: "诊断·源码", force: true)
-            Self.sourceDiagnosticEntries.append(line)
-            if Self.sourceDiagnosticEntries.count > 40 {
-                Self.sourceDiagnosticEntries.removeFirst(Self.sourceDiagnosticEntries.count - 40)
-            }
-            let report = """
-            # 诊断·源码
-
-            - 最近记录条数: \(Self.sourceDiagnosticEntries.count)
-            - 当前文档长度: \(editableSource.length)
-            - ready: \(ready ? "是" : "否") / didOpen: \(didOpen ? "是" : "否") / epoch: \(epoch)
-
-            ```text
-            \(Self.sourceDiagnosticEntries.joined(separator: "\n"))
-            ```
-            """
+            let line = "- [日志] [\(ts)] reason=\(reason) epoch=\(epoch) docLen=\(editableSource.length) \(detail)\n"
+            TeachingDebugLogStore.append("[日志] \(reason) \(detail)", category: "日志·编辑器", force: false)
             Task.detached(priority: .utility) {
-                MarkdownLocalImageLoader.writeSourceDiagnosticReport(report)
+                MarkdownLocalImageLoader.appendRuntimeLog(line)
             }
         }
     }
@@ -1120,22 +1103,35 @@ final class MarkdownLocalImageLoader: NSObject, WKURLSchemeHandler {
         return (data, mime)
     }
 
-    nonisolated static func writeSourceDiagnosticReport(_ report: String) {
-        writeFailureReport(report)
-    }
+    private nonisolated static let runtimeLogLock = NSLock()
 
-    private nonisolated static func writeFailureReport(_ report: String) {
-        do {
-            let url = try ArchiveStorage.ensureWorkspace().appendingPathComponent("检测.md")
-            try report.write(to: url, atomically: true, encoding: .utf8)
-        } catch {
-            if let fallback = try? FileManager.default.url(
+    nonisolated static func appendRuntimeLog(_ entry: String) {
+        runtimeLogLock.withLock {
+            let header = "# 运行日志\n\n"
+            let targetURL: URL?
+            if let workspace = try? ArchiveStorage.ensureWorkspace() {
+                targetURL = workspace.appendingPathComponent("日志.md")
+            } else if let fallback = try? FileManager.default.url(
                 for: .applicationSupportDirectory, in: .userDomainMask,
                 appropriateFor: nil, create: true
             ).appendingPathComponent("ATeaching", isDirectory: true) {
                 try? FileManager.default.createDirectory(at: fallback, withIntermediateDirectories: true)
-                try? report.write(to: fallback.appendingPathComponent("检测.md"), atomically: true, encoding: .utf8)
+                targetURL = fallback.appendingPathComponent("日志.md")
+            } else {
+                targetURL = nil
             }
+            guard let url = targetURL else { return }
+            var content = (try? String(contentsOf: url, encoding: .utf8)) ?? header
+            if !content.hasPrefix(header) { content = header }
+            content.append(entry)
+            if content.utf8.count > 64 * 1024 {
+                content = header + String(content.suffix(32 * 1024))
+            }
+            try? content.write(to: url, atomically: true, encoding: .utf8)
         }
+    }
+
+    private nonisolated static func writeFailureReport(_ report: String) {
+        appendRuntimeLog("- [日志] \(report.replacingOccurrences(of: "\n", with: " "))\n")
     }
 }
