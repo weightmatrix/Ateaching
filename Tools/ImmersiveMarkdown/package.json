@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "esbuild editor.js --bundle --minify --legal-comments=linked --loader:.woff2=file --loader:.woff=file --loader:.ttf=file --asset-names=fonts/[name] --outfile=../../ATeaching/ImmersiveMarkdown.bundle/editor.js && node licenses.mjs"
+    "build": "node bundle.mjs && node licenses.mjs"
   },
   "dependencies": {
     "@codemirror/lang-markdown": "6.5.3",

@@ -12,9 +12,15 @@ function ranges(tree) {
 }
 
 let checked = 0
-for (const sample of ["中文 English words, mixed text.\n", "普通中文正文。\n", "- **重点** 普通文字\n", "1. 英文 English\n",
-  "## 标题\n\n正文\n\n", "- 一级\n  - 二级\n", "正文 ![甲](a.png)\n\n", "正文 $a$ **粗体**\n\n"]) {
-  let state = EditorState.create({doc:sample.repeat(Math.ceil(4300/sample.length)),
+const samples = ["中文 English words, mixed text.\n", "普通中文正文。\n", "- **重点** 普通文字\n", "1. 英文 English\n",
+  "## 标题\n\n正文\n\n", "- 一级\n  - 二级\n", "正文 ![甲](a.png)\n\n", "正文 $a$ **粗体**\n\n"]
+const documents = samples.map(sample => sample.repeat(Math.ceil(4300/sample.length)))
+documents.push("# 课堂\n\n" + "普通中文正文。\n".repeat(1000),
+  "正文 **重点**\n" + "普通中文正文。\n".repeat(1000),
+  "## 标题\n\n正文 **粗体**\n\n".repeat(600),
+  Array.from({length:800}, (_, i) => (i+1) + ". 文字内容\n").join(""))
+for (const doc of documents) {
+  let state = EditorState.create({doc,
     extensions:[trackOrdinaryEdit, markdown({extensions:[GFM, ordinaryReuse]})]})
   const parser = state.facet(language).parser
   ensureSyntaxTree(state, state.doc.length, 1000)
@@ -25,6 +31,8 @@ for (const sample of ["中文 English words, mixed text.\n", "普通中文正文
     assert.deepEqual(ranges(actual), ranges(parser.parse(state.doc.toString())))
     checked++
   }
+  for (let i = 0; i < 40; i++) apply({from:0, to:1})
+  apply({from:0, insert:doc.slice(0,40)})
   for (const ratio of [0, .5, 1]) {
     const from = Math.floor((state.doc.length-1)*ratio)
     for (const insert of ["字", "🙂", "\n", "**", "# ", "a", "\n\n"]) {

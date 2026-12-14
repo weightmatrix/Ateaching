@@ -1,6 +1,7 @@
 """[暂时] macOS 普通 Markdown 沉浸编辑诊断。"""
 from pathlib import Path
 import shutil
+import sys
 import subprocess
 import tempfile
 
@@ -27,12 +28,10 @@ def diagnose(folder):
         if source.count(target) != 1:
             raise ValueError("诊断定位失败 " + target)
         source = source.replace(target, replacement)
-    run(["node_modules/.bin/esbuild", "--bundle", "--minify", "--loader:.woff2=file",
-         "--loader:.woff=file", "--loader:.ttf=file", "--asset-names=fonts/[name]",
-         "--outfile=" + str(bundle / "editor.js")], input=source + "\n" + (tools / "performance.js").read_text())
+    run(["node", "bundle.mjs", bundle / "editor.js"], input=source + "\n" + (tools / "performance.js").read_text())
     probe = folder / "probe"
     run(["swiftc", "-O", "Performance.swift", "-o", probe])
-    return run([probe, bundle / "index.html", root / "李知本·授课·说明书.md"])
+    return run([probe, bundle / "index.html", root / "李知本·授课·说明书.md", *sys.argv[1:]])
 
 
 def publish(name, content):

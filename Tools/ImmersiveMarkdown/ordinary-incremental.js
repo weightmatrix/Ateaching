@@ -54,6 +54,103 @@ function changePlainTree(tree, doc, from, to, insert) {
   return finish > start ? makePlainTree(tree, start, finish, doc.length + delta) : null
 }
 
+// A heading or an inline formula before a long prose run must not force
+// rescanning that run on every edit. Keep complete inline nodes before it.
+const proseStarts = new WeakMap()
+const continuedProse = new WeakMap()
+
+// Deleting a star can briefly turn "**" into a list marker. Grow only
+// the rightmost paragraph and its containers through the verified prose.
+function extendLastParagraph(node, base, boundary, extra) {
+  if (!(node instanceof Tree)) return null
+  const last = node.children.at(-1)
+  if (node.type.name === "Paragraph") {
+    if (base > boundary || (last && base + node.positions.at(-1) + last.length > boundary)) return null
+    return new Tree(node.type, node.children, node.positions, node.length + extra, node.propValues)
+  }
+  if (!["BulletList", "OrderedList", "ListItem"].includes(node.type.name) ||
+      !last || node.positions.at(-1) + last.length !== node.length) return null
+  const child = extendLastParagraph(last, base + node.positions.at(-1), boundary, extra)
+  if (!child) return null
+  const children = node.children.slice()
+  children[children.length - 1] = child
+  return new Tree(node.type, children, node.positions, node.length + extra, node.propValues)
+}
+
+// Include one unchanged line of plain text after the edit. It must remain
+// part of the final paragraph and outside all inline markup.
+function reparseLead(tree, tr, first, delta) {
+  if (first > 4096) return null
+  const doc = tr.newDoc
+  const boundary = first + delta
+  const line = doc.lineAt(boundary)
+  if (line.to > 8192 || line.to === doc.length || line.to === boundary) return null
+  const text = doc.sliceString(0, line.to)
+  const local = tr.startState.facet(language).parser.parse(text)
+  const last = local.children.at(-1)
+  const base = local.positions.at(-1)
+  if (!last || base + last.length !== text.length) return null
+  const oldEnd = tree.positions.at(-1) + tree.children.at(-1).length
+  const next = extendLastParagraph(last, base, boundary, oldEnd + delta - text.length)
+  if (!next) return null
+  const nextStart = line.from === boundary ? boundary : line.to + 1
+  if (next.type.name === "Paragraph") proseStarts.set(next, nextStart - base)
+  const children = local.children.slice()
+  children[children.length - 1] = next
+  const result = new Tree(local.type, children, local.positions, doc.length, local.propValues)
+  if (next.type.name !== "Paragraph") continuedProse.set(result, nextStart)
+  return result
+}
+
+function proseTail(tree, tr, from, to, inserted) {
+  const {doc} = tr.startState
+  if (tree.length !== doc.length || tree.children.length > 64) return null
+  const continuation = continuedProse.get(tree)
+  if (continuation && to <= continuation && from < continuation) {
+    return reparseLead(tree, tr, continuation, inserted.length - (to - from))
+  }
+  const paragraph = tree.children.at(-1)
+  if (!(paragraph instanceof Tree) || paragraph.type.name !== "Paragraph" || paragraph.length < 4096) return null
+  const base = tree.positions.at(-1)
+  const end = base + paragraph.length
+  if (inserted.length > 256) return null
+  const cachedOffset = proseStarts.get(paragraph)
+  let first = base + (cachedOffset ?? 0)
+  if (cachedOffset === undefined) {
+    const last = paragraph.children.at(-1)
+    const markEnd = last ? base + paragraph.positions.at(-1) + last.length : base
+    first = last ? doc.lineAt(markEnd).to + 1 : base
+    if (first >= end || doc.lineAt(first).from !== first) return null
+    const tail = doc.sliceString(first, end)
+    if (!simpleText.test(tail) || /(^|[ \n]) |\d\.|www\./i.test(tail)) return null
+    proseStarts.set(paragraph, first - base)
+  }
+  if (to <= first && from < first) {
+    return reparseLead(tree, tr, first, inserted.length - (to - from))
+  }
+  if (from === first && to < end && doc.sliceString(to, to + 1) === "\n") {
+    return reparseLead(tree, tr, to + 1, inserted.length - (to - from))
+  }
+  if (inserted && !simpleText.test(inserted)) return null
+  if (from < first || (to > end && (from < end || inserted))) return null
+  const delta = inserted.length - (to - from)
+  const before = doc.sliceString(Math.max(first, from - 4), from)
+  const after = doc.sliceString(to, Math.min(end, to + 4))
+  const context = before + inserted + after
+  if (/\n\n|[ \n] |\d\.|www\./i.test(context) || (!before && /^[ \n]/.test(context))) return null
+  let nextEnd = end
+  if (to <= end) {
+    nextEnd += delta
+    if (to === end && context.endsWith("\n")) nextEnd--
+  }
+  if (nextEnd <= first) return null
+  const next = new Tree(paragraph.type, paragraph.children, paragraph.positions, nextEnd - base, paragraph.propValues)
+  proseStarts.set(next, first - base)
+  const children = tree.children.slice()
+  children[children.length - 1] = next
+  return new Tree(tree.type, children, tree.positions, tree.length + delta, tree.propValues)
+}
+
 function resize(node, from, to, delta, tr, base) {
   const doc = tr.startState.doc
   if (!(node instanceof Tree)) return null
@@ -84,7 +181,7 @@ function resize(node, from, to, delta, tr, base) {
 
 // Reparse an edited slice of a flat list between two verified item boundaries.
 // Keep the original balanced branches outside that slice, including their hashes.
-function spliceItems(node, start, end, list, shift) {
+function spliceBlocks(node, start, end, replacement, shift) {
   const children = [], positions = []
   for (let i = 0; i < node.children.length; i++) {
     const child = node.children[i], pos = node.positions[i]
@@ -95,15 +192,15 @@ function spliceItems(node, start, end, list, shift) {
       children.push(child)
       positions.push(pos + shift)
     } else if (child.type.isAnonymous && child instanceof Tree) {
-      const branch = spliceItems(child, start - pos, end - pos, list, shift)
+      const branch = spliceBlocks(child, start - pos, end - pos, replacement, shift)
       if (branch) {
         children.push(branch.tree)
         positions.push(pos + branch.offset)
       }
     } else if (pos === start) {
-      for (let j = 0; j < list.children.length; j++) {
-        children.push(list.children[j])
-        positions.push(start + list.positions[j])
+      for (let j = 0; j < replacement.children.length; j++) {
+        children.push(replacement.children[j])
+        positions.push(start + replacement.positions[j])
       }
     }
   }
@@ -113,22 +210,96 @@ function spliceItems(node, start, end, list, shift) {
   return {offset, tree:new Tree(node.type, children, positions.map(pos => pos - offset), length, node.propValues)}
 }
 
+// Plain paragraphs and ATX headings separated by a blank line cannot
+// continue across that boundary. Include the next unchanged block as a guard.
+function reparseWindow(tree, tr, from, to, delta) {
+  if (to > tree.length || to - from > 8192) return null
+  const {doc} = tr.startState
+  const independent = node => node && /^(?:Paragraph|ATXHeading[1-6])$/.test(node.name)
+  let block = tree.topNode.childBefore(from + 1) ?? tree.topNode.firstChild
+  if (!block) return null
+  const leading = !block.prevSibling && from <= block.from
+  if (!independent(block) && !(leading && block.name === "BulletList")) return null
+  const start = block.from
+  if (!leading && start && (!independent(block.prevSibling) || block.prevSibling.to !== start - 2 ||
+      doc.sliceString(start - 2, start) !== "\n\n")) return null
+  while (block.to <= to && block.nextSibling) {
+    block = block.nextSibling
+    if (!independent(block)) return null
+  }
+  const guard = block.nextSibling
+  if (guard && !independent(guard)) return null
+  const next = guard?.nextSibling
+  const end = next?.from ?? tree.length
+  const origin = leading ? 0 : start
+  if (end - origin > 8192 || (!next && end !== doc.length)) return null
+  if (next && (guard.to !== end - 2 || doc.sliceString(end - 2, end) !== "\n\n")) return null
+  const text = tr.newDoc.sliceString(origin, end + delta)
+  const local = tr.startState.facet(language).parser.parse(text)
+  if (next && (!independent(local.topNode.lastChild) ||
+      local.topNode.lastChild.from !== guard.from + delta - origin ||
+      local.topNode.lastChild.to !== guard.to + delta - origin)) return null
+  const replacement = {children:local.children, positions:local.positions.map(pos => pos + origin - start)}
+  const result = spliceBlocks(tree, start, end, replacement, delta)
+  if (!result) return null
+  const {children, positions} = result.tree
+  return new Tree(tree.type, children, positions.map(pos => pos + result.offset),
+    tree.length + delta, tree.propValues)
+}
+
+// Editing the first marker can split off a paragraph or join it back.
+// Keep a pair of unchanged items before reconnecting the balanced list.
+function listLead(tree, tr, to, delta) {
+  const {doc} = tr.startState
+  if (doc.lines < 5 || tree.children.length > 2) return null
+  if (to === 1 && delta === -1 && tree.positions[0] === 1 && doc.line(1).to === 0) {
+    return new Tree(tree.type, tree.children, tree.positions.map(pos => pos - 1),
+      tree.length - 1, tree.propValues)
+  }
+  if (to > doc.line(1).to) return null
+  const list = tree.children.at(-1)
+  if (!(list instanceof Tree) || !["OrderedList", "BulletList"].includes(list.type.name)) return null
+  const oldBase = tree.positions.at(-1)
+  const end = doc.line(4).from
+  if (oldBase > doc.line(2).from || end > 4096 || end >= tree.length) return null
+  const firstItems = tr.newDoc.sliceString(0, end + delta)
+  if (firstItems.split("\n").length !== 4 || /[`~<>\\|]/.test(firstItems)) return null
+  const local = tr.startState.facet(language).parser.parse(firstItems)
+  const replacement = local.children.at(-1)
+  if (!(replacement instanceof Tree) || replacement.type !== list.type ||
+      replacement.children.length < 2 || replacement.children.some(item => item.type.name !== "ListItem")) return null
+  const base = local.positions.at(-1)
+  for (let i = 2; i <= 4; i++) {
+    const start = doc.line(i).from
+    let node = tree.resolve(start, 1)
+    while (node && node.name !== "ListItem") node = node.parent
+    if (!node || node.from !== start || node.parent?.from !== oldBase) return null
+    if (i < 4 && !replacement.positions.includes(start + delta - base)) return null
+  }
+  const result = spliceBlocks(list, 0, end - oldBase, replacement, delta + oldBase - base)
+  if (!result || result.offset) return null
+  const children = local.children.slice()
+  children[children.length - 1] = result.tree
+  return new Tree(tree.type, children, local.positions, tree.length + delta, tree.propValues)
+}
+
 function listEdit(tree, tr, from, to, delta) {
   const {doc} = tr.startState
-  if (tree.length !== doc.length || tree.children.length !== 1 || tree.positions[0] !== 0) return null
+  if (tree.children.length !== 1 || tree.positions[0] !== 0) return null
   const list = tree.children[0]
-  if (!(list instanceof Tree) || list.type.name !== "BulletList") return null
+  if (!(list instanceof Tree) || !["BulletList", "OrderedList"].includes(list.type.name)) return null
   const first = doc.lineAt(from).number
   const last = doc.lineAt(to).number
   if (first < 2 || last - first > 256) return null
   const start = doc.line(first - 1).from
   const end = last + 1 < doc.lines ? doc.line(last + 2).from : doc.length
+  if (end >= tree.length && tree.length < doc.length) return null
   if (end - start > 32768 || end + delta <= start) return null
   const marker = doc.sliceString(0, 1)
   const itemAt = pos => {
     let node = tree.resolve(pos, 1)
     while (node && node.name !== "ListItem") node = node.parent
-    return node?.from === pos && node.parent?.name === "BulletList" && node.parent.from === 0
+    return node?.from === pos && node.parent?.name === list.type.name && node.parent.from === 0
   }
   if (!itemAt(start) || (end < doc.length && !itemAt(end))) return null
   const source = tr.newDoc.sliceString(start, end + delta)
@@ -136,7 +307,9 @@ function listEdit(tree, tr, from, to, delta) {
   const lines = source.trimEnd().split("\n")
   if (!lines.every((line, index) => {
     if (/[`~<>\\|]/.test(line)) return false
-    if (line[0] === marker && (line.length === 1 || line[1] === " ")) return true
+    if (list.type.name === "OrderedList") {
+      if (/^\d{1,9}[.)]( |$)/.test(line)) return true
+    } else if (line[0] === marker && (line.length === 1 || line[1] === " ")) return true
     return index > 0 && /^[\p{L}\p{N}]/u.test(line)
   })) return null
   const local = tr.startState.facet(language).parser.parse(source)
@@ -145,7 +318,7 @@ function listEdit(tree, tr, from, to, delta) {
       local.positions[0] !== 0 ||
       next.children.some(child => child.type.name !== "ListItem")) return null
   if (end < doc.length && !source.endsWith("\n")) return null
-  const result = spliceItems(list, start, end, next, delta)
+  const result = spliceBlocks(list, start, end, next, delta)
   return result && new Tree(tree.type, [result.tree], [0], tree.length + delta, tree.propValues)
 }
 
@@ -167,7 +340,7 @@ export const trackOrdinaryEdit = EditorState.transactionExtender.of(tr => {
   }
   tr.changes.iterChanges((from, to, a, b, inserted) => {
     count++
-    if (inserted.length <= 256) listChange = {from, to, delta: b - a - (to - from)}
+    if (inserted.length <= 256) listChange = {from, to, delta: b - a - (to - from), inserted: inserted.toString()}
     if (to - from > 256 || inserted.length > 256 ||
         (inserted.length && !textRun.test(inserted.toString())) ||
         (to > from && !textRun.test(doc.sliceString(from, to)))) return
@@ -178,7 +351,11 @@ export const trackOrdinaryEdit = EditorState.transactionExtender.of(tr => {
   })
   if (count === 1 && listChange) {
     const {from, to, delta} = listChange
-    const next = (canResize && resize(tree, from, to, delta, tr, 0)) || listEdit(tree, tr, from, to, delta)
+    const next = proseTail(tree, tr, from, to, listChange.inserted) ||
+      (canResize && resize(tree, from, to, delta, tr, 0)) ||
+      listLead(tree, tr, to, delta) ||
+      listEdit(tree, tr, from, to, delta) ||
+      reparseWindow(tree, tr, from, to, delta)
     if (next) replacements.set(tr.newDoc, next)
   }
   return null

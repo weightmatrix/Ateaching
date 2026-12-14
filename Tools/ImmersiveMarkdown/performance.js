@@ -24,7 +24,7 @@ function sample(action) {
   return result
 }
 
-window.measureMarkdown = async manual => {
+window.measureMarkdown = async (manual, selected = []) => {
   const line = "中文正文，普通文本与标点。\n"
   const cases = [500, 5000, 20000].flatMap(count => [
     ["连续" + count, line.repeat(count)],
@@ -35,11 +35,16 @@ window.measureMarkdown = async manual => {
     ["表格", "|甲|乙|\n|---|---|\n|一|二|\n\n".repeat(1000)],
     ["代码", "```js\nconst value = 42\n```\n\n".repeat(1000)],
     ["说明书", manual])
+  cases.push(["标题长文", "# 课堂\n\n" + line.repeat(20000)],
+    ["粗体长文", "正文 **重点** 与 $x^2$\n" + line.repeat(20000)],
+    ["编号", "1. 编号内容\n".repeat(20000)],
+    ["章节", "## 小节\n\n正文 **重点** 和 $x$。\n\n".repeat(5000)])
   const frame = () => new Promise(resolve => requestAnimationFrame(resolve))
   const rows = ["|样本|UTF16|操作|均值|P95|最大|解析均值|装饰均值|其中图片判断|",
     "|---|---:|---|---:|---:|---:|---:|---:|---:|"]
   let id = 0
   for (const [name, source] of cases) {
+    if (selected.length && !selected.includes(name)) continue
     const report = (operation, samples) => {
       const mean = key => (samples.reduce((sum, item) => sum + item[key], 0) / samples.length).toFixed(2)
       const times = samples.map(item => item.total).sort((a,b) => a-b)
@@ -73,7 +78,7 @@ window.measureMarkdown = async manual => {
       report(label+"输入", insert)
       report(label+"删除", remove)
     }
-    if (name.startsWith("连续") || name === "列表" || name === "混排" || name === "说明书") {
+    if (name.startsWith("连续") || ["列表", "混排", "说明书", "标题长文", "粗体长文", "编号", "章节"].includes(name)) {
       for (const [label, command, position] of [
         ["连续退格", deleteCharBackward, source.trimEnd().length],
         ["向前删除", deleteCharForward, 0],

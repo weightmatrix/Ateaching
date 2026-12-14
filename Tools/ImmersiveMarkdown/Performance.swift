@@ -31,8 +31,8 @@ import WebKit
             Task { @MainActor in
                 do {
                     let manual = try String(contentsOfFile: CommandLine.arguments[2], encoding: .utf8)
-                    let result = try await view.callAsyncJavaScript("return await window.measureMarkdown(manual)",
-                        arguments: ["manual": manual], contentWorld: .page)
+                    let result = try await view.callAsyncJavaScript("return await window.measureMarkdown(manual, selected)",
+                        arguments: ["manual": manual, "selected": Array(CommandLine.arguments.dropFirst(3))], contentWorld: .page)
                     guard let report = result as? String, !timings.isEmpty else { exit(2) }
                     print(report)
                     timings.sort()
