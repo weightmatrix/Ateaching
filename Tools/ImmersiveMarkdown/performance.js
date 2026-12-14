@@ -1,4 +1,5 @@
 // [暂时] 仅拼接到临时编辑器，在同步事务内累计解析、装饰与整段图片判断。
+import {deleteCharBackward, deleteCharForward} from "@codemirror/commands"
 import {ParseContext} from "@codemirror/language"
 
 let metrics
@@ -29,7 +30,7 @@ window.measureMarkdown = async manual => {
     ["连续" + count, line.repeat(count)],
     ["分段" + count, (line.repeat(9) + line.slice(0,-2) + "\n\n").repeat(count / 10)]
   ])
-  cases.push(["列表", "- **重点** 中文正文与标点。\n".repeat(5000)],
+  cases.push(["连续100000", line.repeat(100000)], ["混排", "中文 English words, mixed text.\n".repeat(20000)], ["列表", "- **重点** 中文正文与标点。\n".repeat(5000)],
     ["公式", "计算 $x^2+y^2$ 的值。\n\n".repeat(5000)],
     ["表格", "|甲|乙|\n|---|---|\n|一|二|\n\n".repeat(1000)],
     ["代码", "```js\nconst value = 42\n```\n\n".repeat(1000)],
@@ -71,6 +72,30 @@ window.measureMarkdown = async manual => {
       }
       report(label+"输入", insert)
       report(label+"删除", remove)
+    }
+    if (name.startsWith("连续") || name === "列表" || name === "混排" || name === "说明书") {
+      for (const [label, command, position] of [
+        ["连续退格", deleteCharBackward, source.trimEnd().length],
+        ["向前删除", deleteCharForward, 0],
+        ["选区删除", deleteCharBackward, Math.floor(source.length / 2)]
+      ]) {
+        const samples = []
+        const selection = label === "选区删除"
+          ? {anchor:position, head:position + 1000} : {anchor:position}
+        editor.dispatch({selection, scrollIntoView:true})
+        await frame()
+        await frame()
+        const repeats = label === "选区删除" ? 1 : 60
+        for (let i = 0; i < repeats; i++) {
+          samples.push(sample(() => command(editor)))
+          await frame()
+        }
+        report(label, samples)
+        let undos = 0
+        while (editor.state.doc.length < source.length && undos++ < repeats) undo(editor)
+        if (editor.state.doc.toString() !== source) throw Error(name + label + "撤销失败")
+        await frame()
+      }
     }
     const jumps = []
     for (let i = 1; i <= 20; i++) {

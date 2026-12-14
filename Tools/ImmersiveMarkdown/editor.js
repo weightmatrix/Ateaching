@@ -12,6 +12,7 @@ import "../../ATeaching/MarkdownAssets/markdown-content.js"
 import "../../ATeaching/MarkdownAssets/markdown-shared.css"
 import "./editor.css"
 import {installScrollThumb} from "./scroll-thumb.js"
+import {ordinaryReuse, trackOrdinaryEdit} from "./ordinary-incremental.js"
 import {typingScroll} from "./typing-scroll.js"
 import {createStructuredLecture} from "./structured-lecture.js"
 import {createLessonInk} from "./lesson-ink.js"
@@ -976,7 +977,11 @@ const preview = ViewPlugin.fromClass(class {
       if (!raw) return false
       return /^(?:!\[[^\]]*\]\([^)]+\)(?:\{\s*width\s*=\s*\d+\s*\})?|<img\b[^<>]*>)$/i.test(raw)
     }
-    const isImageOnlyParagraph = paragraph => isImageOnlyText(state.sliceDoc(paragraph.from, paragraph.to))
+    const isImageOnlyParagraph = paragraph => {
+      const prefix = state.sliceDoc(paragraph.from, Math.min(paragraph.to, paragraph.from + 32)).trimStart()
+      if (prefix && prefix[0] !== "!" && prefix[0] !== "<") return false
+      return isImageOnlyText(state.sliceDoc(paragraph.from, paragraph.to))
+    }
     for (const visible of view.visibleRanges) syntaxTree(state).iterate({
       from: visible.from, to: visible.to,
       enter: node => {
@@ -1865,7 +1870,9 @@ window.immersive = {
         ] : [],
         basicSetup,
         highlightSpecialChars({specialChars: /[\u0000-\u0008\u000a-\u001f\u007f-\u009f\u00ad\u061c\u200e\u200f\u2028\u2029\u202d\u202e\u2066\u2067\u2069\ufeff\ufff9-\ufffc]/gu}),
-        markdown({extensions: [GFM, formula, teachingInline, {remove: ["IndentedCode"]}]}),
+        lessonMode || singleListTableMode ? [] : trackOrdinaryEdit,
+        markdown({extensions: [GFM, formula, teachingInline, {remove: ["IndentedCode"]},
+          lessonMode || singleListTableMode ? [] : ordinaryReuse]}),
         EditorView.lineWrapping, headingsFold, keymap.of([
           {
             key: "Tab",

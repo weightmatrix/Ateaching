@@ -9,7 +9,7 @@ root = tools.parents[1]
 
 
 def run(args, **options):
-    result = subprocess.run(args, cwd=tools, capture_output=True, text=True, timeout=180, **options)
+    result = subprocess.run(args, cwd=tools, capture_output=True, text=True, timeout=300, **options)
     if result.returncode:
         raise RuntimeError(f"退出码 {result.returncode}，{result.stderr[-800:]}")
     return result.stdout
@@ -21,8 +21,8 @@ def diagnose(folder):
     source = (tools / "editor.js").read_text()
     for target, replacement in [
         ("  compute(view) {", '  compute(view) { return measured("preview", () => this.computeProbe(view)) }\n  computeProbe(view) {'),
-        ("isImageOnlyParagraph = paragraph => isImageOnlyText(state.sliceDoc(paragraph.from, paragraph.to))",
-         'isImageOnlyParagraph = paragraph => measured("image", () => isImageOnlyText(state.sliceDoc(paragraph.from, paragraph.to)))')
+        ("return isImageOnlyText(state.sliceDoc(paragraph.from, paragraph.to))",
+         'return measured("image", () => isImageOnlyText(state.sliceDoc(paragraph.from, paragraph.to)))')
     ]:
         if source.count(target) != 1:
             raise ValueError("诊断定位失败 " + target)
@@ -46,7 +46,7 @@ def publish(name, content):
 
 report = """# [暂时] 普通 Markdown 沉浸编辑诊断
 
-macOS 独立 WKWebView，单位 ms。每组打开 3 次，其余每项 20 次。连续与分段样本等长，每十行将一个标点换成换行。尾部取最后非空行末，列表首、中取标记后的正文。输入和删除使用 CodeMirror 事务，跳转测 reveal 同步调用。装饰包含图片判断，解析统计 ParseContext.work。打开仅三次，P95 等于最大值。WebKit 计时精度有限，零值可能低于分辨率。Swift 仅模拟增量回写。未计入实际输入法、异步绘制、App 保存及云端读写。
+macOS 独立 WKWebView，单位 ms。每组打开 3 次，连续退格和向前删除各 60 次、选区删除 1 次（1000 个 UTF16 单位），其余每项 20 次。连续与分段样本等长，每十行将一个标点换成换行。尾部取最后非空行末，列表首、中取标记后的正文。输入和删除使用 CodeMirror 事务，跳转测 reveal 同步调用。装饰包含图片判断，解析统计 ParseContext.work。打开仅三次，P95 等于最大值。WebKit 计时精度有限，零值可能低于分辨率。Swift 仅模拟增量回写。未计入实际输入法、异步绘制、App 保存及云端读写。
 
 """
 try:
