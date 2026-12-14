@@ -265,9 +265,13 @@ nonisolated enum NodeMarkdownImageResourceManager {
         return readFailed ? [] : remaining
     }
 
-    static func restoreMarkdownImages(in source: String, documentURL: URL) {
+    static func hasMarkdownImageStash(documentURL: URL) -> Bool {
         let manifest = undoImageStashManifestURL(notebookFileURL: documentURL)
-        guard FileManager.default.fileExists(atPath: manifest.path) else { return }
+        return FileManager.default.fileExists(atPath: manifest.path)
+    }
+
+    static func restoreMarkdownImages(in source: String, documentURL: URL) {
+        guard hasMarkdownImageStash(documentURL: documentURL) else { return }
         _ = restoreStashedImages(atOriginalPaths: imagePaths(in: source, notebookFileURL: documentURL),
                                  notebookFileURL: documentURL)
     }

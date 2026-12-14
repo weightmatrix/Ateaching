@@ -1866,6 +1866,46 @@ struct MarkdownEditorSource: Equatable {
     }
 }
 
+// One immutable snapshot per idle save. A synchronous close or explicit save
+// joins the same write and consumes its result before handling newer edits.
+private nonisolated final class OrdinaryMarkdownSave: @unchecked Sendable {
+    let source: String
+    private let url: URL
+    private let expectedDigest: String?
+    private let modificationDate: Date?
+    private let lock = NSLock()
+    private var result: Result<String, Error>?
+
+    init(source: String, url: URL, expectedDigest: String?, modificationDate: Date?) {
+        self.source = source
+        self.url = url
+        self.expectedDigest = expectedDigest
+        self.modificationDate = modificationDate
+    }
+
+    func writeOnce() -> Result<String, Error> {
+        lock.withLock {
+            if let result { return result }
+            let saved = Result {
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                let data = Data(source.utf8)
+                // The file may have changed while this snapshot waited for a worker.
+                if let modificationDate,
+                   let current = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date,
+                   current != modificationDate {
+                    throw TeachingCloudFileAccess.AccessError.changed(url.lastPathComponent)
+                }
+                try TeachingCloudFileAccess.write(data, to: url, expectedDigest: expectedDigest,
+                                                  requiresExistingFile: true)
+                return TeachingCloudFileAccess.digest(data)
+            }
+            result = saved
+            return saved
+        }
+    }
+}
+
 struct TeachingMarkdownImagePolicy {
     let document: TeachingMarkdownLabDocument?
     let documentURL: URL
@@ -1979,6 +2019,7 @@ struct MarkdownEditorView: View {
     @State private var markdownDiskDigest: String?
     @State private var cloudFileError = ""
     @State private var saveState: MarkdownSaveState = .clean
+    @State private var ordinarySave: OrdinaryMarkdownSave?
     @State private var pendingAutoSaveWorkItem: DispatchWorkItem?
     @State private var lastKnownFileModificationDate: Date?
     @State private var showExternalChangeDialog = false
@@ -3185,7 +3226,7 @@ struct MarkdownEditorView: View {
     }
 
     private var hasUnsavedChanges: Bool {
-        textKit2CommitBridge.hasPendingChanges || markdownSource != lastSavedSource
+        ordinarySave != nil || textKit2CommitBridge.hasPendingChanges || markdownSource != lastSavedSource
     }
 
     private var headings: [MarkdownHeading] {
@@ -3451,6 +3492,7 @@ struct MarkdownEditorView: View {
     }
 
     private func loadFile() {
+        finishOrdinarySave()
         let traceStart = MarkdownInteractionTrace.now
         let profileStart = MarkdownEditorPerformanceProbe.start()
         let readStarted = ContinuousClock.now
@@ -3534,11 +3576,53 @@ struct MarkdownEditorView: View {
     }
 
     private func saveSilently() {
+        guard ordinarySave == nil, hasUnsavedChanges else { return }
+        guard !isLessonLab, renderMode == .immersive else {
+            performSave(allowExternalOverwrite: false, promptOnExternalChange: false)
+            return
+        }
+        textKit2CommitBridge.commitPendingText()
         guard hasUnsavedChanges else { return }
-        performSave(allowExternalOverwrite: false, promptOnExternalChange: false)
+        let current = fileModificationDate()
+        if fileWasModifiedExternally(current: current) {
+            saveState = .failed
+            return
+        }
+        let job = OrdinaryMarkdownSave(source: markdownText, url: fileURL,
+                                       expectedDigest: markdownDiskDigest, modificationDate: current)
+        ordinarySave = job
+        saveState = .saving
+        Task { @MainActor in
+            let result = await Task.detached(priority: .utility) { job.writeOnce() }.value
+            guard ordinarySave === job else { return }
+            applyOrdinarySave(job, result: result)
+            if hasUnsavedChanges && saveState != .failed { scheduleAutoSave() }
+        }
+    }
+
+    private func finishOrdinarySave() {
+        guard let job = ordinarySave else { return }
+        applyOrdinarySave(job, result: job.writeOnce())
+    }
+
+    private func applyOrdinarySave(_ job: OrdinaryMarkdownSave, result: Result<String, Error>) {
+        ordinarySave = nil
+        switch result {
+        case .success(let digest):
+            markdownDiskDigest = digest
+            cloudFileError = ""
+            scheduleImmersiveImageCleanup(previous: lastSavedSource.text, current: job.source)
+            lastSavedSource.text = job.source
+            lastKnownFileModificationDate = fileModificationDate()
+            saveState = hasUnsavedChanges ? .dirty : .clean
+        case .failure(let error):
+            cloudFileError = error.localizedDescription
+            saveState = .failed
+        }
     }
 
     private func saveBeforeClosing() {
+        finishOrdinarySave()
         textKit2CommitBridge.commitPendingText()
         pendingAutoSaveWorkItem?.cancel()
         pendingAutoSaveWorkItem = nil
@@ -3601,12 +3685,13 @@ struct MarkdownEditorView: View {
     }
 
     private func performSave(allowExternalOverwrite: Bool, promptOnExternalChange: Bool) {
+        finishOrdinarySave()
         let trace = textKit2CommitBridge.interactionTrace
         let saveStart = MarkdownInteractionTrace.now
         textKit2CommitBridge.commitPendingText()
         guard hasUnsavedChanges else { return }
         defer { trace?.stage("save.total", since: saveStart) }
-        if !allowExternalOverwrite, fileWasModifiedExternally() {
+        if !allowExternalOverwrite, fileWasModifiedExternally(current: fileModificationDate()) {
             trace?.stage("save.externalChange", since: saveStart)
             saveState = .failed
             pendingAutoSaveWorkItem?.cancel()
@@ -3652,19 +3737,20 @@ struct MarkdownEditorView: View {
                     candidates: previousPaths.subtracting(currentPaths), workspace: workspace
                 )
             }.value
-            guard let persisted = try? String(contentsOf: documentURL, encoding: .utf8) else { return }
+            guard !removed.isEmpty || NodeMarkdownImageResourceManager.hasMarkdownImageStash(documentURL: documentURL),
+                  let persisted = try? String(contentsOf: documentURL, encoding: .utf8) else { return }
+            NodeMarkdownImageResourceManager.restoreMarkdownImages(in: persisted, documentURL: documentURL)
+            guard !removed.isEmpty else { return }
             let activePaths = NodeMarkdownImageResourceManager.imagePaths(in: persisted, notebookFileURL: documentURL)
                 .union(NodeMarkdownImageResourceManager.imagePaths(in: markdownText, notebookFileURL: documentURL))
-            NodeMarkdownImageResourceManager.restoreMarkdownImages(in: persisted, documentURL: documentURL)
             NodeMarkdownImageResourceManager.stashUnreferencedMarkdownImages(
                 removed.subtracting(activePaths), documentURL: documentURL
             )
         }
     }
 
-    private func fileWasModifiedExternally() -> Bool {
-        guard let known = lastKnownFileModificationDate,
-              let current = fileModificationDate() else {
+    private func fileWasModifiedExternally(current: Date?) -> Bool {
+        guard let known = lastKnownFileModificationDate, let current else {
             return false
         }
         return current.timeIntervalSince(known) > 0.5

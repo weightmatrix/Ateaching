@@ -128,6 +128,9 @@ function proseTail(tree, tr, from, to, inserted) {
   if (to <= first && from < first) {
     return reparseLead(tree, tr, first, inserted.length - (to - from))
   }
+  if (from < first && to > first && to < end) {
+    return reparseLead(tree, tr, to, inserted.length - (to - from))
+  }
   if (from === first && to < end && doc.sliceString(to, to + 1) === "\n") {
     return reparseLead(tree, tr, to + 1, inserted.length - (to - from))
   }

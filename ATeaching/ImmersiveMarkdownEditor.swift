@@ -466,7 +466,9 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
 
         private func publishSource() {
             var snapshot = MarkdownEditorSource()
-            snapshot.text = editableSource as String
+            // Freeze UTF-16 storage before bridging so a later keystroke cannot mutate the snapshot.
+            let immutable = editableSource.copy() as! NSString
+            snapshot.text = immutable as String
             lastPublished = snapshot
             parent.source = snapshot
         }
