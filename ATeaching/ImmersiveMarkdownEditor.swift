@@ -1135,3 +1135,16 @@ final class MarkdownLocalImageLoader: NSObject, WKURLSchemeHandler {
         appendRuntimeLog("- [日志] \(report.replacingOccurrences(of: "\n", with: " "))\n")
     }
 }
+
+nonisolated enum TeachingRuntimeLog {
+    static func record(_ message: String, category: String) {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let ts = formatter.string(from: Date())
+        let clean = message.replacingOccurrences(of: "\n", with: " ")
+        let entry = "- [日志] [\(ts)] [\(category)] \(clean)\n"
+        Task.detached(priority: .utility) {
+            MarkdownLocalImageLoader.appendRuntimeLog(entry)
+        }
+    }
+}

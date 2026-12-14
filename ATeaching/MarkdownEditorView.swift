@@ -3677,6 +3677,7 @@ struct MarkdownEditorView: View {
         case .failure(let error):
             cloudFileError = error.localizedDescription
             saveState = .failed
+            TeachingRuntimeLog.record("后台保存失败 \(fileURL.lastPathComponent)：\(error.localizedDescription)", category: "保存")
         }
     }
 

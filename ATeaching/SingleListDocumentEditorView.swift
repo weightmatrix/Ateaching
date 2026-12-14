@@ -480,6 +480,7 @@ struct SingleListDocumentEditorView: View {
             statusMessage = error.localizedDescription
             saveState = .failed
             isLoading = false
+            TeachingRuntimeLog.record("读取失败 \(currentFileURL.lastPathComponent)：\(error.localizedDescription)", category: "单列表格")
         }
     }
 
@@ -498,6 +499,7 @@ struct SingleListDocumentEditorView: View {
         } catch {
             statusMessage = error.localizedDescription
             saveState = .failed
+            TeachingRuntimeLog.record("保存失败 \(currentFileURL.lastPathComponent)：\(error.localizedDescription)", category: "单列表格")
             return false
         }
     }
@@ -763,6 +765,7 @@ struct SingleListDocumentEditorView: View {
             statusMessage = "已打开系统导出菜单"
         } catch {
             statusMessage = "导出失败：\(error.localizedDescription)"
+            TeachingRuntimeLog.record("导出图片失败 \(exportedURL.lastPathComponent)：\(error.localizedDescription)", category: "单列表格")
         }
     }
 

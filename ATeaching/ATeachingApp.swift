@@ -240,6 +240,12 @@ private final class ATeachingMacApplicationDelegate: NSObject, NSApplicationDele
     private var titlebarDoubleClickMonitor: Any?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
+        TeachingRuntimeLog.record(
+            "启动 v\(version) (\(build)) \(ProcessInfo.processInfo.operatingSystemVersionString)",
+            category: "启动"
+        )
         installTitlebarDoubleClickZoom()
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--screen-cast-listener-probe") {
