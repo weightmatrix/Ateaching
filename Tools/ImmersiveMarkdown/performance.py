@@ -12,7 +12,7 @@ root = tools.parents[1]
 def run(args, **options):
     result = subprocess.run(args, cwd=tools, capture_output=True, text=True, timeout=300, **options)
     if result.returncode:
-        raise RuntimeError(f"退出码 {result.returncode}，{result.stderr[-800:]}")
+        raise RuntimeError(f"退出码 {result.returncode}，{result.stdout[-400:]} {result.stderr[-400:]}")
     return result.stdout
 
 

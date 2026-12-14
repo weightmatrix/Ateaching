@@ -325,12 +325,12 @@ function listEdit(tree, tr, from, to, delta) {
   return result && new Tree(tree.type, [result.tree], [0], tree.length + delta, tree.propValues)
 }
 
-export const trackOrdinaryEdit = EditorState.transactionExtender.of(tr => {
-  if (!tr.docChanged) return null
+export function prepareOrdinaryReuse(tr) {
+  if (!tr.docChanged || replacements.has(tr.newDoc)) return
   const state = tr.startState, doc = state.doc
-  if (doc.length < 4096) return null
+  if (doc.length < 4096) return
   const tree = syntaxTree(state)
-  if (!tree.length) return null
+  if (!tree.length) return
   let canResize = false, listChange, count = 0
   if (plainDocuments.has(tree)) {
     let replacement
@@ -339,7 +339,7 @@ export const trackOrdinaryEdit = EditorState.transactionExtender.of(tr => {
       if (inserted.length <= 4096) replacement = changePlainTree(tree, doc, from, to, inserted.toString())
     })
     if (count === 1 && replacement) replacements.set(tr.newDoc, replacement)
-    return null
+    return
   }
   tr.changes.iterChanges((from, to, a, b, inserted) => {
     count++
@@ -361,6 +361,10 @@ export const trackOrdinaryEdit = EditorState.transactionExtender.of(tr => {
       reparseWindow(tree, tr, from, to, delta)
     if (next) replacements.set(tr.newDoc, next)
   }
+}
+
+export const trackOrdinaryEdit = EditorState.transactionExtender.of(tr => {
+  prepareOrdinaryReuse(tr)
   return null
 })
 

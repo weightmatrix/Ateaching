@@ -1,5 +1,6 @@
 import {ChangeSet, EditorSelection, EditorState, StateEffect, Transaction} from "@codemirror/state"
 import {ensureSyntaxTree, syntaxTree} from "@codemirror/language"
+import {prepareOrdinaryReuse} from "./ordinary-incremental.js"
 
 function numbered(text) {
   text = text.replace(/\r$/, "")
@@ -222,6 +223,7 @@ export const protectClassroomHierarchy = (isProtected, notifyProtected) => Edito
       tr.isUserEvent("input.package") || tr.isUserEvent("input.classroom.normalize") ||
       tr.isUserEvent("delete.classroom.line")) return tr
 
+  prepareOrdinaryReuse(tr)
   const {startState} = tr
   const {doc, selection} = startState
   if (selection.ranges.some(range => selectionTouchesProtectedHeading(startState, range, isProtected))) {
@@ -326,6 +328,7 @@ export const protectClassroomHierarchy = (isProtected, notifyProtected) => Edito
   }
   if (tr.isUserEvent("input.type.compose")) return tr
   if (!changed.length) return tr
+  if (repair) prepareOrdinaryReuse(tr)
   const changes = classroomNormalization(tr.state, repair ? changed.map(({from, to}) => ({
     from: repair.mapPos(from, -1), to: repair.mapPos(to, 1)
   })) : changed)

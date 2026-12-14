@@ -2,6 +2,7 @@ import {EditorView, Decoration, ViewPlugin, WidgetType, highlightSpecialChars, k
 import {Compartment, EditorSelection, EditorState, Facet, Prec, StateEffect, StateField, Transaction} from "@codemirror/state"
 import {foldService, foldKeymap, foldEffect, foldedRanges, unfoldEffect, ensureSyntaxTree, syntaxTree} from "@codemirror/language"
 import {markdown} from "@codemirror/lang-markdown"
+import {Tree} from "@lezer/common"
 import {GFM} from "@lezer/markdown"
 import {basicSetup} from "codemirror"
 import {undo, redo} from "@codemirror/commands"
@@ -658,43 +659,153 @@ function firstVisibleLectureDecoration(ends, offset) {
   return low
 }
 
-const headingPrefixCache = new WeakMap()
-const listPrefixCache = new WeakMap()
+const headingSubtreeCache = new WeakMap()
+const listSubtreeCache = new WeakMap()
+
+function headingSubtreeSummary(node) {
+  let summary = headingSubtreeCache.get(node)
+  if (summary) return summary
+  const level = headingLevel(node.type.name)
+  if (level) {
+    summary = {level, counts: null}
+    headingSubtreeCache.set(node, summary)
+    return summary
+  }
+  const name = node.type.name
+  if (name && !["Document", "Blockquote", "BulletList", "OrderedList", "ListItem"].includes(name)) {
+    summary = {level: 0, counts: null}
+    headingSubtreeCache.set(node, summary)
+    return summary
+  }
+  let counts = null
+  const {children} = node
+  for (let i = 0; i < children.length; i++) {
+    const child = children[i]
+    if (!(child instanceof Tree)) continue
+    const sub = headingSubtreeSummary(child)
+    if (sub.level) {
+      if (!counts) counts = [0, 0, 0, 0, 0, 0]
+      counts[sub.level - 1]++
+      counts.fill(0, sub.level)
+    } else if (sub.counts) {
+      if (!counts) {
+        counts = sub.counts.slice()
+      } else {
+        let firstNonZero = -1
+        for (let k = 0; k < 6; k++) if (sub.counts[k]) { firstNonZero = k; break }
+        if (firstNonZero >= 0) {
+          counts[firstNonZero] += sub.counts[firstNonZero]
+          for (let k = firstNonZero + 1; k < 6; k++) counts[k] = sub.counts[k]
+        }
+      }
+    }
+  }
+  summary = {level: 0, counts}
+  headingSubtreeCache.set(node, summary)
+  return summary
+}
 
 function headingPrefixOrdinal(state, start) {
   const tree = syntaxTree(state)
-  let ordinals = headingPrefixCache.get(tree)
-  if (!ordinals) {
-    ordinals = new Map()
-    const counts = new Array(6).fill(0)
-    tree.iterate({enter(node) {
-      const level = headingLevel(node.name)
-      if (level) {
-        ordinals.set(node.from, ++counts[level - 1])
-        counts.fill(0, level)
-        return false
+  const counts = [0, 0, 0, 0, 0, 0]
+  let found = 1
+  const visit = (node, offset) => {
+    const level = headingLevel(node.type.name)
+    if (level) {
+      counts[level - 1]++
+      counts.fill(0, level)
+      if (offset === start) { found = counts[level - 1]; return true }
+      return false
+    }
+    const name = node.type.name
+    if (name && !["Document", "Blockquote", "BulletList", "OrderedList", "ListItem"].includes(name)) return false
+    const {children, positions} = node
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i]
+      if (!(child instanceof Tree)) continue
+      const childStart = offset + positions[i]
+      const childEnd = childStart + child.length
+      if (childEnd <= start) {
+        const sub = headingSubtreeSummary(child)
+        if (sub.level) {
+          counts[sub.level - 1]++
+          counts.fill(0, sub.level)
+        } else if (sub.counts) {
+          let firstNonZero = -1
+          for (let k = 0; k < 6; k++) if (sub.counts[k]) { firstNonZero = k; break }
+          if (firstNonZero >= 0) {
+            counts[firstNonZero] += sub.counts[firstNonZero]
+            for (let k = firstNonZero + 1; k < 6; k++) counts[k] = sub.counts[k]
+          }
+        }
+      } else if (childStart <= start) {
+        if (visit(child, childStart)) return true
+      } else {
+        break
       }
-      return ["Document", "Blockquote", "BulletList", "OrderedList", "ListItem"].includes(node.name)
-    }})
-    headingPrefixCache.set(tree, ordinals)
+    }
+    return false
   }
-  return ordinals.get(start) || 1
+  visit(tree, 0)
+  return found
+}
+
+function listItemSubtreeCount(node) {
+  const cached = listSubtreeCache.get(node)
+  if (cached !== undefined) return cached
+  if (node.type.name === "ListItem") {
+    const isTask = node.children.some(child => child instanceof Tree && child.type.name === "Task")
+    const count = isTask ? 0 : 1
+    listSubtreeCache.set(node, count)
+    return count
+  }
+  if (!node.type.isAnonymous) {
+    listSubtreeCache.set(node, 0)
+    return 0
+  }
+  let total = 0
+  for (let i = 0; i < node.children.length; i++) {
+    const child = node.children[i]
+    if (child instanceof Tree) total += listItemSubtreeCount(child)
+  }
+  listSubtreeCache.set(node, total)
+  return total
 }
 
 function listPrefixOrdinal(state, list, item) {
-  const tree = syntaxTree(state)
-  let lists = listPrefixCache.get(tree)
-  if (!lists) listPrefixCache.set(tree, lists = new Map())
-  let items = lists.get(list.from)
-  if (!items) {
-    items = new Map()
-    let ordinal = 0
-    for (const entry of list.getChildren("ListItem")) {
-      if (!entry.getChild("Task")) items.set(entry.from, ++ordinal)
+  const root = list.tree
+  if (!root) return 1
+  const target = item.from
+  let ordinal = 0
+  const visit = (node, offset) => {
+    const {children, positions} = node
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i]
+      if (!(child instanceof Tree)) continue
+      const childStart = offset + positions[i]
+      const childEnd = childStart + child.length
+      if (child.type.name === "ListItem") {
+        const count = listItemSubtreeCount(child)
+        if (childStart === target) {
+          ordinal += count
+          return true
+        }
+        if (childStart < target) ordinal += count
+        else return true
+      } else if (child.type.isAnonymous) {
+        if (childEnd <= target) {
+          ordinal += listItemSubtreeCount(child)
+        } else if (childStart <= target) {
+          if (visit(child, childStart)) return true
+        } else {
+          return true
+        }
+      }
     }
-    lists.set(list.from, items)
+    return false
   }
-  return items.get(item.from) || 1
+  visit(root, list.from)
+  return ordinal || 1
 }
 
 function refreshClassroomFocus(_event, view) {
@@ -1870,9 +1981,9 @@ window.immersive = {
         ] : [],
         basicSetup,
         highlightSpecialChars({specialChars: /[\u0000-\u0008\u000a-\u001f\u007f-\u009f\u00ad\u061c\u200e\u200f\u2028\u2029\u202d\u202e\u2066\u2067\u2069\ufeff\ufff9-\ufffc]/gu}),
-        lessonMode || singleListTableMode ? [] : trackOrdinaryEdit,
+        singleListTableMode ? [] : trackOrdinaryEdit,
         markdown({extensions: [GFM, formula, teachingInline, {remove: ["IndentedCode"]},
-          lessonMode || singleListTableMode ? [] : ordinaryReuse]}),
+          singleListTableMode ? [] : ordinaryReuse]}),
         EditorView.lineWrapping, headingsFold, keymap.of([
           {
             key: "Tab",

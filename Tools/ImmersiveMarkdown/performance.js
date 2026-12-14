@@ -43,8 +43,14 @@ window.measureMarkdown = async (manual, selected = []) => {
   const rows = ["|样本|UTF16|操作|均值|P95|最大|解析均值|装饰均值|其中图片判断|",
     "|---|---:|---|---:|---:|---:|---:|---:|---:|"]
   let id = 0
+  const lessonMode = selected.includes("--lesson")
+  const filtered = selected.filter(item => item !== "--lesson")
+  const lessonPrefixes = [["第{n}章"], ["{n}."], ["（{n}）"], [""], [""], [""], ["{n}."], ["•"], ["-"], ["•"], ["-"], ["•"], [""]]
   for (const [name, source] of cases) {
-    if (selected.length && !selected.includes(name)) continue
+    if (filtered.length && !filtered.includes(name)) continue
+    const protectedRows = lessonMode
+      ? source.split("\n").map((line, i) => line.startsWith("### ") ? i + 1 : 0).filter(Boolean)
+      : []
     const report = (operation, samples) => {
       const mean = key => (samples.reduce((sum, item) => sum + item[key], 0) / samples.length).toFixed(2)
       const times = samples.map(item => item.total).sort((a,b) => a-b)
@@ -53,7 +59,10 @@ window.measureMarkdown = async (manual, selected = []) => {
     }
     const opens = []
     for (let i = 0; i < 3; i++) {
-      opens.push(sample(() => window.immersive.open(source, ++id, 0)))
+      opens.push(sample(() => {
+        window.immersive.open(source, ++id, 0, "", true, false, lessonMode, protectedRows)
+        if (lessonMode) window.immersive.style({}, false, false, lessonPrefixes)
+      }))
       await frame()
       await frame()
     }
