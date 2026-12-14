@@ -520,6 +520,21 @@ struct MarkdownLectureLayout: Codable, Hashable {
         var label: String { self == .current ? "从该层级开始" : "从下一层级开始" }
     }
 
+    enum BadgeStyle: String, Codable, CaseIterable, Identifiable {
+        case off, pill, solid, leftBar, banner, underline
+        var id: Self { self }
+        var label: String {
+            switch self {
+            case .off: "关闭"
+            case .pill: "胶囊标签"
+            case .solid: "实色色块"
+            case .leftBar: "左竖条底纹"
+            case .banner: "通栏横幅"
+            case .underline: "粗下划线"
+            }
+        }
+    }
+
     struct Level: Codable, Hashable {
         var rule = false
         var ruleLength: Double = 84
@@ -540,6 +555,9 @@ struct MarkdownLectureLayout: Codable, Hashable {
         var accent: MarkdownColorRecord?
         var numberMode: NumberColorMode?
         var numberColor: MarkdownColorRecord?
+        var badgeStyle: BadgeStyle?
+        var badgeFill: MarkdownColorRecord?
+        var badgeBorder: MarkdownColorRecord?
     }
 
     var levels: [Int: Level]?
@@ -624,6 +642,29 @@ struct MarkdownLectureLayout: Codable, Hashable {
             }
         }
 
+        enum LayoutStyle: String, Codable, CaseIterable, Identifiable {
+            case standard, editorialIndex, bentoGrid, marginNotes, glossary, kanban, treeOutline, cornell, swissGrid
+            var id: Self { self }
+            var label: String {
+                switch self {
+                case .standard: "常规错落"
+                case .editorialIndex: "左栏索引"
+                case .bentoGrid: "双列卡片"
+                case .marginNotes: "右侧批注"
+                case .glossary: "词条对照"
+                case .kanban: "横向泳道"
+                case .treeOutline: "树状脉络"
+                case .cornell: "康奈尔三分"
+                case .swissGrid: "瑞士网格"
+                }
+            }
+        }
+
+        var layoutStyle: LayoutStyle?
+        var splitRatio: Double?
+        var cardTopAccentEnabled: Bool?
+        var cardTopAccentColor: MarkdownColorRecord?
+        var connectorColor: MarkdownColorRecord?
         var roles: [Int: Role] = [:]
         var columns = 3
         var nestedColumns: Int?
@@ -904,6 +945,17 @@ extension MarkdownDocumentStyle {
             properties["--mosaic-outer"] = "\(min(64, max(0, mosaic.outerPadding ?? 0)))px"
             properties["--mosaic-shadow"] = shadow > 0
                 ? "\(direction.x * shadow / 3)px \(direction.y * shadow / 3)px \(shadow)px #0003" : "none"
+            let layoutStyle = mosaic.layoutStyle ?? .standard
+            properties["--mosaic-layout"] = layoutStyle.rawValue
+            if let split = mosaic.splitRatio {
+                properties["--mosaic-split"] = "\(min(360, max(96, split)))px"
+            }
+            if mosaic.cardTopAccentEnabled == true {
+                properties["--mosaic-top-accent"] = color(mosaic.cardTopAccentColor, fallback: "#2563EB")
+            }
+            if let connector = mosaic.connectorColor {
+                properties["--mosaic-connector"] = color(connector, fallback: "#94A3B8")
+            }
         }
         if lecture.styledNumbers {
             properties["--lecture-number-size"] = "\(min(1.2, max(0.55, lecture.numberScale)))em"
@@ -951,6 +1003,15 @@ extension MarkdownDocumentStyle {
             if let mode = level.numberMode, mode != .document {
                 properties["--lecture-num-\(index)"] = mode == .followRow
                     ? "currentColor" : color(level.numberColor, fallback: "#566C82")
+            }
+            if let badge = level.badgeStyle, badge != .off {
+                properties["--lecture-badge-\(index)"] = badge.rawValue
+                if let fill = level.badgeFill {
+                    properties["--lecture-badge-fill-\(index)"] = color(fill, fallback: "transparent", includesOpacity: true)
+                }
+                if let border = level.badgeBorder {
+                    properties["--lecture-badge-border-\(index)"] = color(border, fallback: "currentColor")
+                }
             }
         }
         for (index, layout) in immersiveLayouts.enumerated() {
@@ -1232,6 +1293,7 @@ struct MarkdownLessonStylePresets: Codable, Hashable {
         var isInkBlueTemplate: Bool? = nil
         var isSlateTemplate: Bool? = nil
         var structuredTemplate: MarkdownLectureLayout.Presentation? = nil
+        var designTemplateId: String? = nil
     }
 
     private(set) var presets: [Preset]
@@ -1288,6 +1350,7 @@ struct MarkdownLessonStylePresets: Codable, Hashable {
         copy.isInkBlueTemplate = nil
         copy.isSlateTemplate = nil
         copy.structuredTemplate = nil
+        copy.designTemplateId = nil
         append(copy)
     }
 
@@ -1378,6 +1441,268 @@ struct MarkdownLessonStylePresets: Codable, Hashable {
             presets.append(Preset(
                 style: MarkdownDocumentStyleRecord(style: style), appearance: base.appearance,
                 name: presentation.label, structuredTemplate: presentation
+            ))
+        }
+    }
+
+    mutating func installDesignGalleryPresets() {
+        let baseStyle = (presets.first(where: { $0.isSlateTemplate == true }) ?? presets[0]).style.style
+
+        struct Spec {
+            let id: String
+            let name: String
+            let dark: Bool
+            let paper: UInt32
+            let h3Color: UInt32
+            let h4Color: UInt32
+            let h5Color: UInt32
+            let h6Color: UInt32
+            let noteColor: UInt32
+            let markerColor: UInt32
+            let highlightHex: UInt32
+            let highlightAlpha: Double
+            let highlightShape: MarkdownLectureLayout.Highlight.Shape
+            let layoutStyle: MarkdownLectureLayout.Mosaic.LayoutStyle
+            let columns: Int
+            let nestedColumns: Int
+            let cardBg: UInt32?
+            let cardBorder: UInt32?
+            let borderWidth: Double
+            let cornerRadius: Double
+            let padding: Double
+            let gap: Double
+            let splitRatio: Double?
+            let topAccent: UInt32?
+            let connector: UInt32?
+            let h3Badge: MarkdownLectureLayout.BadgeStyle
+            let h3Fill: UInt32?
+            let h3Border: UInt32?
+            let h4Badge: MarkdownLectureLayout.BadgeStyle
+            let h4Fill: UInt32?
+            let h4Border: UInt32?
+            let h5Badge: MarkdownLectureLayout.BadgeStyle
+            let h5Fill: UInt32?
+            let h5Border: UInt32?
+            let roles: [Int: MarkdownLectureLayout.Mosaic.Role]
+        }
+
+        let specs: [Spec] = [
+            Spec(
+                id: "design-01-cinnabar", name: "01 朱砂金印", dark: false, paper: 0xFAF7F2,
+                h3Color: 0x1A1D24, h4Color: 0x9A3412, h5Color: 0xB45309, h6Color: 0x27272A, noteColor: 0x6B7280, markerColor: 0xC83E2B,
+                highlightHex: 0xFEF08A, highlightAlpha: 0.92, highlightShape: .rounded,
+                layoutStyle: .editorialIndex, columns: 1, nestedColumns: 2,
+                cardBg: 0xFFFDF9, cardBorder: 0xE5DACB, borderWidth: 1, cornerRadius: 12, padding: 16, gap: 12,
+                splitRatio: 132, topAccent: nil, connector: 0xE5DACB,
+                h3Badge: .underline, h3Fill: 0xC83E2B, h3Border: 0xC83E2B,
+                h4Badge: .leftBar, h4Fill: 0xF2E8DC, h4Border: 0xC83E2B,
+                h5Badge: .pill, h5Fill: 0xFEF3C7, h5Border: 0xD97706,
+                roles: [2: .sticky, 3: .bare, 4: .single, 5: .follow, 6: .follow]
+            ),
+            Spec(
+                id: "design-02-emerald", name: "02 翡翠棱镜", dark: false, paper: 0xF0F5F3,
+                h3Color: 0xFFFFFF, h4Color: 0x065F46, h5Color: 0xC2410C, h6Color: 0x334155, noteColor: 0x64748B, markerColor: 0x059669,
+                highlightHex: 0xBBF7D0, highlightAlpha: 0.9, highlightShape: .rounded,
+                layoutStyle: .bentoGrid, columns: 2, nestedColumns: 2,
+                cardBg: 0xFFFFFF, cardBorder: 0xD1E5DC, borderWidth: 1, cornerRadius: 14, padding: 16, gap: 14,
+                splitRatio: nil, topAccent: nil, connector: 0xD1E5DC,
+                h3Badge: .banner, h3Fill: 0x059669, h3Border: 0xFCD34D,
+                h4Badge: .off, h4Fill: nil, h4Border: nil,
+                h5Badge: .solid, h5Fill: 0xFFEDD5, h5Border: 0xEA580C,
+                roles: [2: .sticky, 3: .bare, 4: .single, 5: .multi, 6: .follow]
+            ),
+            Spec(
+                id: "design-03-cobalt", name: "03 钴蓝琥珀", dark: false, paper: 0xFFFFFF,
+                h3Color: 0x1E3A8A, h4Color: 0x1D4ED8, h5Color: 0x92400E, h6Color: 0x1E293B, noteColor: 0x475569, markerColor: 0x1D4ED8,
+                highlightHex: 0xFDE047, highlightAlpha: 0.85, highlightShape: .marker,
+                layoutStyle: .marginNotes, columns: 1, nestedColumns: 2,
+                cardBg: 0xFFFFFF, cardBorder: 0xE2E8F0, borderWidth: 1, cornerRadius: 10, padding: 16, gap: 14,
+                splitRatio: 230, topAccent: nil, connector: 0xE2E8F0,
+                h3Badge: .underline, h3Fill: 0x1D4ED8, h3Border: 0x1D4ED8,
+                h4Badge: .solid, h4Fill: 0xEFF6FF, h4Border: 0xBFDBFE,
+                h5Badge: .leftBar, h5Fill: 0xFEF3C7, h5Border: 0xF59E0B,
+                roles: [2: .sticky, 3: .bare, 4: .single, 5: .follow, 6: .follow]
+            ),
+            Spec(
+                id: "design-04-aurora", name: "04 暮紫极光", dark: false, paper: 0xF8F7FC,
+                h3Color: 0xFFFFFF, h4Color: 0x3730A3, h5Color: 0xFFFFFF, h6Color: 0x1E293B, noteColor: 0x64748B, markerColor: 0x7C3AED,
+                highlightHex: 0xF5D0FE, highlightAlpha: 0.9, highlightShape: .rounded,
+                layoutStyle: .glossary, columns: 1, nestedColumns: 2,
+                cardBg: 0xFFFFFF, cardBorder: 0xE0E7FF, borderWidth: 1, cornerRadius: 14, padding: 14, gap: 12,
+                splitRatio: 156, topAccent: nil, connector: 0xE0E7FF,
+                h3Badge: .banner, h3Fill: 0x4338CA, h3Border: 0x7C3AED,
+                h4Badge: .solid, h4Fill: 0xEEF2FF, h4Border: 0xC7D2FE,
+                h5Badge: .pill, h5Fill: 0xDB2777, h5Border: 0xDB2777,
+                roles: [2: .sticky, 3: .bare, 4: .single, 5: .single, 6: .follow]
+            ),
+            Spec(
+                id: "design-05-terracotta", name: "05 暖陶赤岩", dark: false, paper: 0xF5EFE6,
+                h3Color: 0xC2410C, h4Color: 0x292524, h5Color: 0xFFFFFF, h6Color: 0x292524, noteColor: 0x78716C, markerColor: 0xC2410C,
+                highlightHex: 0xFED7AA, highlightAlpha: 0.92, highlightShape: .rounded,
+                layoutStyle: .standard, columns: 1, nestedColumns: 2,
+                cardBg: nil, cardBorder: nil, borderWidth: 0, cornerRadius: 6, padding: 12, gap: 14,
+                splitRatio: nil, topAccent: nil, connector: 0xD6D3D1,
+                h3Badge: .underline, h3Fill: nil, h3Border: 0x292524,
+                h4Badge: .underline, h4Fill: nil, h4Border: 0xD6D3D1,
+                h5Badge: .solid, h5Fill: 0x0E7490, h5Border: 0x0E7490,
+                roles: [2: .sticky, 3: .bare, 4: .single, 5: .follow, 6: .follow]
+            ),
+            Spec(
+                id: "design-06-chalkboard", name: "06 松烟黑板", dark: true, paper: 0x131720,
+                h3Color: 0xFACC15, h4Color: 0x94A3B8, h5Color: 0x2DD4BF, h6Color: 0xE2E8F0, noteColor: 0x94A3B8, markerColor: 0xFACC15,
+                highlightHex: 0xF43F5E, highlightAlpha: 0.36, highlightShape: .rounded,
+                layoutStyle: .bentoGrid, columns: 2, nestedColumns: 2,
+                cardBg: 0x1B2230, cardBorder: 0x2A3447, borderWidth: 1, cornerRadius: 14, padding: 16, gap: 14,
+                splitRatio: nil, topAccent: nil, connector: 0x2A3447,
+                h3Badge: .leftBar, h3Fill: 0x1B2230, h3Border: 0xFACC15,
+                h4Badge: .off, h4Fill: nil, h4Border: nil,
+                h5Badge: .pill, h5Fill: 0x142A2E, h5Border: 0x2DD4BF,
+                roles: [2: .sticky, 3: .bare, 4: .single, 5: .multi, 6: .follow]
+            ),
+            Spec(
+                id: "design-07-kanban", name: "07 松石看板", dark: false, paper: 0xF1F5F9,
+                h3Color: 0x0F766E, h4Color: 0x0F766E, h5Color: 0x1D4ED8, h6Color: 0x334155, noteColor: 0x64748B, markerColor: 0x0F766E,
+                highlightHex: 0xFEF08A, highlightAlpha: 0.92, highlightShape: .rounded,
+                layoutStyle: .kanban, columns: 3, nestedColumns: 1,
+                cardBg: 0xFFFFFF, cardBorder: 0xE2E8F0, borderWidth: 1, cornerRadius: 12, padding: 14, gap: 14,
+                splitRatio: nil, topAccent: 0x2563EB, connector: 0xCBD5E1,
+                h3Badge: .solid, h3Fill: 0xFFFFFF, h3Border: 0x0F766E,
+                h4Badge: .off, h4Fill: nil, h4Border: nil,
+                h5Badge: .off, h5Fill: nil, h5Border: nil,
+                roles: [2: .sticky, 3: .bare, 4: .multi, 5: .single, 6: .follow]
+            ),
+            Spec(
+                id: "design-08-tree", name: "08 树状脉络", dark: false, paper: 0xFFFFFF,
+                h3Color: 0xFFFFFF, h4Color: 0x0369A1, h5Color: 0xDC2626, h6Color: 0x27272A, noteColor: 0x71717A, markerColor: 0x0284C7,
+                highlightHex: 0xFDE68A, highlightAlpha: 0.9, highlightShape: .rounded,
+                layoutStyle: .treeOutline, columns: 1, nestedColumns: 1,
+                cardBg: nil, cardBorder: nil, borderWidth: 0, cornerRadius: 8, padding: 10, gap: 10,
+                splitRatio: nil, topAccent: nil, connector: 0x7DD3FC,
+                h3Badge: .solid, h3Fill: 0x0284C7, h3Border: 0x0284C7,
+                h4Badge: .solid, h4Fill: 0xF0F9FF, h4Border: 0x7DD3FC,
+                h5Badge: .pill, h5Fill: 0xFEF2F2, h5Border: 0xFCA5A5,
+                roles: [2: .sticky, 3: .bare, 4: .single, 5: .single, 6: .follow]
+            ),
+            Spec(
+                id: "design-09-cornell", name: "09 森林书院", dark: false, paper: 0xF3F6F1,
+                h3Color: 0x14532D, h4Color: 0x14532D, h5Color: 0xB91C1C, h6Color: 0x1C2B21, noteColor: 0x4B6352, markerColor: 0x14532D,
+                highlightHex: 0xFEF08A, highlightAlpha: 0.9, highlightShape: .rounded,
+                layoutStyle: .cornell, columns: 1, nestedColumns: 2,
+                cardBg: 0xFFFFFF, cardBorder: 0xCFE0CE, borderWidth: 1, cornerRadius: 12, padding: 14, gap: 12,
+                splitRatio: 164, topAccent: nil, connector: 0xDCE8DB,
+                h3Badge: .underline, h3Fill: nil, h3Border: 0x14532D,
+                h4Badge: .solid, h4Fill: 0xE2ECE1, h4Border: 0xCFE0CE,
+                h5Badge: .off, h5Fill: nil, h5Border: nil,
+                roles: [2: .sticky, 3: .bare, 4: .single, 5: .single, 6: .follow]
+            ),
+            Spec(
+                id: "design-10-swiss", name: "10 瑞士网格", dark: false, paper: 0xFFFFFF,
+                h3Color: 0xFFFFFF, h4Color: 0x111111, h5Color: 0x2563EB, h6Color: 0x111111, noteColor: 0x525252, markerColor: 0xE11D48,
+                highlightHex: 0xFDE047, highlightAlpha: 0.95, highlightShape: .marker,
+                layoutStyle: .swissGrid, columns: 1, nestedColumns: 2,
+                cardBg: 0xFFFFFF, cardBorder: 0x111111, borderWidth: 1, cornerRadius: 0, padding: 14, gap: 0,
+                splitRatio: 132, topAccent: nil, connector: 0x111111,
+                h3Badge: .banner, h3Fill: 0xE11D48, h3Border: 0x111111,
+                h4Badge: .solid, h4Fill: 0xF5F5F5, h4Border: 0x111111,
+                h5Badge: .underline, h5Fill: nil, h5Border: 0x2563EB,
+                roles: [2: .sticky, 3: .bare, 4: .single, 5: .follow, 6: .follow]
+            )
+        ]
+
+        for spec in specs where !presets.contains(where: { $0.designTemplateId == spec.id }) {
+            var style = baseStyle
+            Self.applyLectureHierarchy(to: &style)
+            style.progressivelyIndentHeadings = false
+            style.listMarkerColor = markdownHexColor(spec.markerColor)
+
+            // Apply heading colors & emphasis via DocumentStyle (zero hardcoded CSS overrides)
+            let headingColors: [(MarkdownStyleRole, UInt32, Double, Bool)] = [
+                (.h3, spec.h3Color, spec.id == "design-05-terracotta" ? 34 : 28, true),
+                (.h4, spec.h4Color, 15, true),
+                (.h5, spec.h5Color, 17, true),
+                (.h6, spec.h6Color, 16, false)
+            ]
+            for (role, hex, size, isBold) in headingColors {
+                var text = style.style(for: role)
+                text.color = markdownHexColor(hex)
+                text.semanticColor = nil
+                text.fontSize = size
+                text.bold = isBold
+                style.update(text, for: role)
+            }
+            for role in MarkdownStyleRole.bodyLevels + [.plainBody] {
+                var text = style.style(for: role)
+                text.color = markdownHexColor(spec.noteColor)
+                text.semanticColor = nil
+                text.fontSize = 13.5
+                style.update(text, for: role)
+            }
+
+            // Configure Lecture Layout & Highlight
+            var layout = MarkdownLectureLayout()
+            layout.presentation = .mosaic
+            layout.limitsWidth = true
+            layout.width = spec.layoutStyle == .kanban ? 1240 : 1040
+            layout.sidePadding = 24
+            layout.styledNumbers = true
+            var hlColor = MarkdownColorRecord(color: markdownHexColor(spec.highlightHex), semanticColor: nil)
+            hlColor.alpha = spec.highlightAlpha
+            layout.highlight = MarkdownLectureLayout.Highlight(
+                shape: spec.highlightShape,
+                radius: spec.highlightShape == .rounded ? 4 : 0,
+                color: hlColor
+            )
+
+            // Configure Level Badges via DocumentStyle
+            func setBadge(_ levelIndex: Int, style badge: MarkdownLectureLayout.BadgeStyle, fill: UInt32?, border: UInt32?) {
+                var lv = layout.level(levelIndex)
+                lv.numberMode = .followRow
+                lv.badgeStyle = badge
+                if let fill { lv.badgeFill = MarkdownColorRecord(color: markdownHexColor(fill), semanticColor: nil) }
+                if let border { lv.badgeBorder = MarkdownColorRecord(color: markdownHexColor(border), semanticColor: nil) }
+                layout.setLevel(lv, for: levelIndex)
+            }
+            setBadge(3, style: spec.h3Badge, fill: spec.h3Fill, border: spec.h3Border)
+            setBadge(4, style: spec.h4Badge, fill: spec.h4Fill, border: spec.h4Border)
+            setBadge(5, style: spec.h5Badge, fill: spec.h5Fill, border: spec.h5Border)
+
+            // Configure Mosaic structure
+            var mosaic = MarkdownLectureLayout.Mosaic()
+            mosaic.layoutStyle = spec.layoutStyle
+            mosaic.columns = spec.columns
+            mosaic.nestedColumns = spec.nestedColumns
+            mosaic.gap = spec.gap
+            mosaic.cornerRadius = spec.cornerRadius
+            mosaic.padding = spec.padding
+            mosaic.splitRatio = spec.splitRatio
+            mosaic.roles = spec.roles
+            mosaic.backgroundEnabled = spec.cardBg != nil
+            if let bg = spec.cardBg {
+                mosaic.background = MarkdownColorRecord(color: markdownHexColor(bg), semanticColor: nil)
+            }
+            mosaic.borderEnabled = spec.cardBorder != nil
+            mosaic.borderWidth = spec.borderWidth
+            if let border = spec.cardBorder {
+                mosaic.border = MarkdownColorRecord(color: markdownHexColor(border), semanticColor: nil)
+            }
+            if let topAccent = spec.topAccent {
+                mosaic.cardTopAccentEnabled = true
+                mosaic.cardTopAccentColor = MarkdownColorRecord(color: markdownHexColor(topAccent), semanticColor: nil)
+            }
+            if let connector = spec.connector {
+                mosaic.connectorColor = MarkdownColorRecord(color: markdownHexColor(connector), semanticColor: nil)
+            }
+            layout.mosaic = mosaic
+            style.lectureLayout = layout
+
+            presets.append(Preset(
+                style: MarkdownDocumentStyleRecord(style: style),
+                appearance: MarkdownCourseAppearance(
+                    colorScheme: spec.dark ? .dark : .light,
+                    background: MarkdownColorRecord(color: markdownHexColor(spec.paper), semanticColor: nil)
+                ),
+                name: spec.name,
+                designTemplateId: spec.id
             ))
         }
     }
@@ -1622,6 +1947,7 @@ final class MarkdownEditorSettingsCenter: ObservableObject {
         lessonPresets.installInkBlue()
         lessonPresets.installSlate()
         lessonPresets.installStructuredPresets()
+        lessonPresets.installDesignGalleryPresets()
         let oldDepth = UserDefaults.standard.object(forKey: "MarkdownEditor.tocMaxLevel") as? Int ?? 3
         lessonPresets.migrateSharedSettings(quickInput: quickInputSettings, tocMaxLevel: min(6, max(1, oldDepth)))
         if savedPresets != nil, lessonPresets != previousPresets {
@@ -4412,6 +4738,30 @@ struct MarkdownStyleSettingsView: View {
         let value = mosaic.wrappedValue
         return DisclosureGroup("错落卡片细节") {
             VStack(alignment: .leading, spacing: 10) {
+                Picker("结构布局", selection: Binding(
+                    get: { mosaic.wrappedValue.layoutStyle ?? .standard },
+                    set: { mosaic.wrappedValue.layoutStyle = $0 }
+                )) {
+                    ForEach(MarkdownLectureLayout.Mosaic.LayoutStyle.allCases) { item in
+                        Text(item.label).tag(item)
+                    }
+                }
+                if [.editorialIndex, .marginNotes, .glossary, .cornell, .swissGrid].contains(value.layoutStyle ?? .standard) {
+                    lectureNumber("侧栏/分栏宽度", Binding(
+                        get: { mosaic.wrappedValue.splitRatio ?? 156 },
+                        set: { mosaic.wrappedValue.splitRatio = $0 }
+                    ), range: 96...360)
+                }
+                Toggle("卡片顶部色条", isOn: Binding(
+                    get: { mosaic.wrappedValue.cardTopAccentEnabled ?? false },
+                    set: { mosaic.wrappedValue.cardTopAccentEnabled = $0 }
+                ))
+                if value.cardTopAccentEnabled == true {
+                    ColorPicker("顶条颜色", selection: lectureColor(mosaic.cardTopAccentColor, fallback: 0x2563EB), supportsOpacity: false)
+                }
+                if [.treeOutline, .swissGrid, .marginNotes, .cornell, .editorialIndex].contains(value.layoutStyle ?? .standard) {
+                    ColorPicker("结构线/连接线颜色", selection: lectureColor(mosaic.connectorColor, fallback: 0x94A3B8), supportsOpacity: false)
+                }
                 Picker("每行最多框数", selection: mosaic.columns) {
                     ForEach(1...4, id: \.self) { Text("\($0)").tag($0) }
                 }
@@ -4626,6 +4976,21 @@ struct MarkdownStyleSettingsView: View {
             }
             if appearance.numberMode == .fixed {
                 ColorPicker("固定编号颜色", selection: lectureColor(level.numberColor, fallback: 0x566C82), supportsOpacity: false)
+            }
+            Divider()
+            Picker("标题徽章样式", selection: Binding(
+                get: { level.wrappedValue.badgeStyle ?? .off },
+                set: { level.wrappedValue.badgeStyle = $0 }
+            )) {
+                ForEach(MarkdownLectureLayout.BadgeStyle.allCases) { badge in
+                    Text(badge.label).tag(badge)
+                }
+            }
+            if (appearance.badgeStyle ?? .off) != .off {
+                HStack {
+                    ColorPicker("徽章底色", selection: lectureColor(level.badgeFill, fallback: 0xFEF3C7), supportsOpacity: true)
+                    ColorPicker("徽章边框/强调色", selection: lectureColor(level.badgeBorder, fallback: 0xD97706), supportsOpacity: false)
+                }
             }
         }
         .padding(12)

@@ -481,3 +481,166 @@ main { position: relative; }
 
 .md-singlelist-table body,
 .md-singlelist-table .cm-editor .cm-gutters { background: transparent; }
+
+/* ===== 文档样式驱动的标题徽章系统（H3/H4/H5，零硬编码段前/字号/颜色） ===== */
+:root[data-badge3="pill"] .cm-editor .md-h3,
+:root[data-badge4="pill"] .cm-editor .md-h4,
+:root[data-badge5="pill"] .cm-editor .md-h5 {
+  display: inline-block;
+  padding: 2px 11px;
+  border-radius: 999px;
+  background: var(--badge-fill);
+  border: 1px solid var(--badge-border);
+}
+:root[data-badge3="solid"] .cm-editor .md-h3,
+:root[data-badge4="solid"] .cm-editor .md-h4,
+:root[data-badge5="solid"] .cm-editor .md-h5 {
+  display: inline-block;
+  padding: 2px 10px;
+  border-radius: 6px;
+  background: var(--badge-fill);
+  border: 1px solid var(--badge-border);
+}
+:root[data-badge3="leftBar"] .cm-editor .md-h3,
+:root[data-badge4="leftBar"] .cm-editor .md-h4,
+:root[data-badge5="leftBar"] .cm-editor .md-h5 {
+  display: inline-block;
+  padding: 2px 10px;
+  border-radius: 4px;
+  background: var(--badge-fill);
+  border-inline-start: 4px solid var(--badge-border);
+}
+:root[data-badge3="banner"] .cm-editor .md-h3,
+:root[data-badge4="banner"] .cm-editor .md-h4,
+:root[data-badge5="banner"] .cm-editor .md-h5 {
+  display: block;
+  padding: 8px 14px;
+  border-radius: 10px;
+  background: var(--badge-fill);
+  border-inline-start: 4px solid var(--badge-border);
+}
+:root[data-badge3="underline"] .cm-editor .md-h3,
+:root[data-badge4="underline"] .cm-editor .md-h4,
+:root[data-badge5="underline"] .cm-editor .md-h5 {
+  display: inline-block;
+  padding-bottom: 3px;
+  border-bottom: 3px solid var(--badge-border);
+}
+.cm-editor .md-h3 { --badge-fill: var(--lecture-badge-fill-3, transparent); --badge-border: var(--lecture-badge-border-3, currentColor); }
+.cm-editor .md-h4 { --badge-fill: var(--lecture-badge-fill-4, transparent); --badge-border: var(--lecture-badge-border-4, currentColor); }
+.cm-editor .md-h5 { --badge-fill: var(--lecture-badge-fill-5, transparent); --badge-border: var(--lecture-badge-border-5, currentColor); }
+
+/* ===== 文档样式驱动的结构化拓扑布局（全部原生可编辑） ===== */
+/* 卡片顶部色条（方案 07 看板等） */
+.md-structure-panel[data-top-accent="1"] .md-mosaic-card[data-level="5"] {
+  border-top: 4px solid var(--mosaic-top-accent, #2563eb);
+}
+
+/* 01 左栏索引（editorialIndex） & 10 瑞士网格（swissGrid） */
+.md-structure-panel[data-layout="editorialIndex"] .md-mosaic-card[data-level="4"],
+.md-structure-panel[data-layout="swissGrid"] .md-mosaic-card[data-level="4"] {
+  display: grid;
+  grid-template-columns: var(--mosaic-split, 132px) minmax(0, 1fr);
+  column-gap: 18px;
+  align-items: start;
+}
+.md-structure-panel[data-layout="editorialIndex"] .md-mosaic-card[data-level="4"] > .md-mosaic-leaf[data-level="4"],
+.md-structure-panel[data-layout="swissGrid"] .md-mosaic-card[data-level="4"] > .md-mosaic-leaf[data-level="4"] {
+  grid-column: 1;
+}
+.md-structure-panel[data-layout="editorialIndex"] .md-mosaic-card[data-level="4"] > :not(.md-mosaic-leaf[data-level="4"]),
+.md-structure-panel[data-layout="swissGrid"] .md-mosaic-card[data-level="4"] > :not(.md-mosaic-leaf[data-level="4"]) {
+  grid-column: 2;
+}
+.md-structure-panel[data-layout="swissGrid"] .md-mosaic-card[data-level="4"] {
+  border-radius: 0;
+  border-color: var(--mosaic-connector, #111);
+}
+
+/* 02 & 06 双列 Bento 卡片（bentoGrid） */
+.md-structure-panel[data-layout="bentoGrid"] .md-mosaic-card[data-level="4"] > .md-mosaic-grid {
+  margin-top: 8px;
+}
+.md-structure-panel[data-layout="bentoGrid"] .md-mosaic-card[data-level="5"] {
+  background: color-mix(in srgb, var(--paper) 55%, var(--mosaic-bg, transparent));
+}
+
+/* 03 右侧独立批注栏（marginNotes） */
+.md-structure-panel[data-layout="marginNotes"] .md-mosaic-card[data-level="4"] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--mosaic-split, 230px);
+  column-gap: 20px;
+  align-items: start;
+}
+.md-structure-panel[data-layout="marginNotes"] .md-mosaic-card[data-level="4"] > * {
+  grid-column: 1;
+}
+.md-structure-panel[data-layout="marginNotes"] .md-mosaic-card[data-level="4"] > :is(.md-mosaic-leaf[data-level="7"], .md-mosaic-leaf[data-level="8"], .md-mosaic-leaf[data-level="9"], .md-mosaic-leaf[data-level="10"], .md-mosaic-leaf[data-level="11"]) {
+  grid-column: 2;
+  padding-inline-start: 14px;
+  border-inline-start: 1px solid var(--mosaic-connector, var(--line));
+}
+
+/* 04 词条对照（glossary） & 09 康奈尔三分（cornell） */
+.md-structure-panel[data-layout="glossary"] .md-mosaic-card[data-level="5"],
+.md-structure-panel[data-layout="cornell"] .md-mosaic-card[data-level="5"] {
+  display: grid;
+  grid-template-columns: var(--mosaic-split, 156px) minmax(0, 1fr);
+  column-gap: 16px;
+  align-items: start;
+}
+.md-structure-panel[data-layout="glossary"] .md-mosaic-card[data-level="5"] > .md-mosaic-leaf[data-level="5"],
+.md-structure-panel[data-layout="cornell"] .md-mosaic-card[data-level="5"] > .md-mosaic-leaf[data-level="5"] {
+  grid-column: 1;
+}
+.md-structure-panel[data-layout="cornell"] .md-mosaic-card[data-level="5"] > .md-mosaic-leaf[data-level="5"] {
+  padding-inline-end: 12px;
+  border-inline-end: 1px solid var(--mosaic-connector, var(--line));
+}
+.md-structure-panel[data-layout="glossary"] .md-mosaic-card[data-level="5"] > :not(.md-mosaic-leaf[data-level="5"]),
+.md-structure-panel[data-layout="cornell"] .md-mosaic-card[data-level="5"] > :not(.md-mosaic-leaf[data-level="5"]) {
+  grid-column: 2;
+}
+
+/* 07 横向泳道看板（kanban） */
+.md-structure-panel[data-layout="kanban"] .md-mosaic-card[data-level="4"] {
+  background: color-mix(in srgb, var(--paper) 88%, var(--ink) 6%);
+  border-color: var(--mosaic-connector, var(--line));
+}
+.md-structure-panel[data-layout="kanban"] .md-mosaic-card[data-level="5"] {
+  background: var(--mosaic-bg, #ffffff);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
+}
+
+/* 08 树状脉络大纲（treeOutline） */
+.md-structure-panel[data-layout="treeOutline"] .md-mosaic-card[data-level="4"],
+.md-structure-panel[data-layout="treeOutline"] .md-mosaic-card[data-level="5"] {
+  position: relative;
+  margin-inline-start: 18px;
+  padding-inline-start: 18px;
+  border-inline-start: 2px solid var(--mosaic-connector, #7dd3fc);
+  border-radius: 0;
+}
+.md-structure-panel[data-layout="treeOutline"] .md-mosaic-card[data-level="4"]::before,
+.md-structure-panel[data-layout="treeOutline"] .md-mosaic-card[data-level="5"]::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0;
+  top: 20px;
+  width: 14px;
+  height: 2px;
+  background: var(--mosaic-connector, #7dd3fc);
+}
+
+@media (max-width: 680px) {
+  .md-structure-panel[data-layout="editorialIndex"] .md-mosaic-card[data-level="4"],
+  .md-structure-panel[data-layout="swissGrid"] .md-mosaic-card[data-level="4"],
+  .md-structure-panel[data-layout="marginNotes"] .md-mosaic-card[data-level="4"],
+  .md-structure-panel[data-layout="glossary"] .md-mosaic-card[data-level="5"],
+  .md-structure-panel[data-layout="cornell"] .md-mosaic-card[data-level="5"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .md-structure-panel .md-mosaic-card > * {
+    grid-column: 1 !important;
+  }
+}

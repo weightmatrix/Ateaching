@@ -473,6 +473,7 @@ export function createStructuredLecture({createEditor, edit, moved, highlight, r
       mode = undefined
       signature = undefined
       panel = element("div", "md-structure-panel")
+      panel.dataset.layout = document.documentElement.dataset.mosaicLayout || "standard"
       panel.hidden = true
       panel.addEventListener("wheel", edgeWheel, {passive: false})
       panel.addEventListener("scroll", () => {
@@ -523,6 +524,19 @@ export function createStructuredLecture({createEditor, edit, moved, highlight, r
       panel.scrollTop += top - panel.getBoundingClientRect().top + inset
     },
     configure(properties) {
+      const rootEl = document.documentElement
+      const layout = properties["--mosaic-layout"] || "standard"
+      rootEl.dataset.mosaicLayout = layout
+      if (panel) {
+        panel.dataset.layout = layout
+        if (properties["--mosaic-top-accent"]) panel.dataset.topAccent = "1"
+        else delete panel.dataset.topAccent
+      }
+      for (let lv = 1; lv <= 6; lv++) {
+        const badge = properties["--lecture-badge-" + lv]
+        if (badge && badge !== "off") rootEl.dataset["badge" + lv] = badge
+        else delete rootEl.dataset["badge" + lv]
+      }
       const next = properties["--mosaic-roles"] ?? ""
       if (next === settings) return
       settings = next
