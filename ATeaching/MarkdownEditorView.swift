@@ -2470,6 +2470,8 @@ struct MarkdownEditorView: View {
 
     @State private var classroomMotherDeletion: ClassroomMotherDeletion?
     @State private var confirmsClassroomMotherDeletion = false
+    @State private var menuH3Deletion: (title: String, pending: PendingMotherH3Delete)?
+    @State private var confirmsMenuH3Deletion = false
     @State private var pendingMotherH3Delete: PendingMotherH3Delete?
     @State private var pendingMotherH3DeleteTask: Task<Void, Never>?
     @State private var lessonPlanEditSession: TeachingMarkdownLabStorage.LessonPlanEditSession?
@@ -2730,6 +2732,7 @@ struct MarkdownEditorView: View {
             lessonPlanSourceReady: !isLessonPlanMother || lessonDocument != nil,
             lessonDocument: isLessonLab ? lessonDocument : nil,
             onProtectedH3EditBlocked: showProtectedH3EditBlockedToast,
+            onRequestPackageDelete: isLessonLab ? { requestMenuH3Deletion(at: $0) } : nil,
             onRequestMotherDeleteLine: allowsClassroomMotherDeletion ? { requestClassroomMotherDeletion(at: $0) } : nil,
             onScroll: onScroll
         )
@@ -2789,6 +2792,21 @@ struct MarkdownEditorView: View {
 
     var body: some View {
         editorContent
+            .alert("从当前文档删除 H3 包？", isPresented: $confirmsMenuH3Deletion,
+                   presenting: menuH3Deletion) { target in
+                Button("取消", role: .cancel) { menuH3Deletion = nil }
+                Button("确认删除", role: .destructive) {
+                    menuH3Deletion = nil
+                    textKit2CommitBridge.commitPendingText()
+                    guard markdownSource == target.pending.previousSource else {
+                        cloudFileError = "文档已变化，请重新选择要删除的 H3 包。"
+                        return
+                    }
+                    confirmPendingMotherH3Delete(target.pending)
+                }
+            } message: { target in
+                Text("将从「\(documentTitle)」删除「\(target.title)」整包。")
+            }
             .alert("删除母本中的 H3 包？", isPresented: $confirmsClassroomMotherDeletion,
                    presenting: classroomMotherDeletion) { target in
                 Button("取消", role: .cancel) { classroomMotherDeletion = nil }
@@ -3030,7 +3048,8 @@ struct MarkdownEditorView: View {
         .onChange(of: markdownSource) { previous, newSource in
             if isLessonLab, let lessonDocument, lessonDocument.packages.contains(where: { $0.id != nil }),
                TeachingMarkdownLabDocument.possibleH3Count(in: newSource.text)
-                < TeachingMarkdownLabDocument.possibleH3Count(in: previous.text) {
+                < TeachingMarkdownLabDocument.possibleH3Count(in: previous.text),
+               newSource.text != lessonDocument.editorText {
                 do {
                     if let result = try lessonDocument.removingPackagesMissingHeadingWithSourceIDs(
                         from: previous.text,
@@ -3502,6 +3521,25 @@ struct MarkdownEditorView: View {
         } catch {
             cloudFileError = error.localizedDescription
         }
+    }
+
+    // Resolve the visible line before editing so autosave never sees a missing registered heading.
+    private func requestMenuH3Deletion(at line: Int) -> Bool {
+        guard let lessonDocument, pendingMotherH3Delete == nil else { return true }
+        do {
+            let baseline = try lessonDocument.storingEditorText(markdownSource.text)
+            guard let package = baseline.registeredPackage(atEditorLine: line),
+                  let id = package.id else { return false }
+            let cleaned = try TeachingMarkdownLabDocument(source: baseline.removingPackage(id: id).source)
+            menuH3Deletion = (package.title, PendingMotherH3Delete(
+                previousSource: markdownSource, cleanedDocument: cleaned,
+                removedSourceIDs: package.source.map { [$0.id] } ?? []
+            ))
+            confirmsMenuH3Deletion = true
+        } catch {
+            cloudFileError = error.localizedDescription
+        }
+        return true
     }
 
     private func promptMotherH3Delete(

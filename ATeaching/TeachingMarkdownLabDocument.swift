@@ -70,6 +70,17 @@ nonisolated struct TeachingMarkdownLabDocument {
         return lines
     }
 
+    func registeredPackage(atEditorLine line: Int) -> Package? {
+        var hidden = 0
+        for package in packages {
+            if package.headingLineIndex + 1 - hidden == line {
+                return package.id == nil ? nil : package
+            }
+            if package.metadataLine != nil { hidden += 1 }
+        }
+        return nil
+    }
+
     func protectedH3EditorLines(in currentEditorText: String) -> Set<Int> {
         if currentEditorText == editorText { return protectedH3EditorLines }
         if let updated = try? storingEditorText(currentEditorText) {

@@ -45,6 +45,7 @@ struct ImmersiveMarkdownEditor: View {
     var lessonPlanSourceReady = true
     var lessonDocument: TeachingMarkdownLabDocument? = nil
     var onProtectedH3EditBlocked: ((Bool) -> Void)? = nil
+    var onRequestPackageDelete: ((Int) -> Bool)? = nil
     var onRequestMotherDeleteLine: ((Int) -> Void)? = nil
     var onScroll: (Int) -> Void
 
@@ -67,6 +68,7 @@ struct ImmersiveMarkdownEditor: View {
                 isLessonLab: isLessonLab, isLessonPlanMother: isLessonPlanMother, isSingleListTable: isSingleListTable,
                 lessonPlanOpenID: lessonPlanOpenID, lessonPlanSourceReady: lessonPlanSourceReady,
                 lessonDocument: lessonDocument, onProtectedH3EditBlocked: onProtectedH3EditBlocked,
+                onRequestPackageDelete: onRequestPackageDelete,
                 onRequestMotherDeleteLine: onRequestMotherDeleteLine,
                 onScroll: onScroll, onFailure: { failed = true }
             )
@@ -155,6 +157,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
     let lessonPlanSourceReady: Bool
     let lessonDocument: TeachingMarkdownLabDocument?
     let onProtectedH3EditBlocked: ((Bool) -> Void)?
+    let onRequestPackageDelete: ((Int) -> Bool)?
     let onRequestMotherDeleteLine: ((Int) -> Void)?
     let onScroll: (Int) -> Void
     let onFailure: () -> Void
@@ -750,6 +753,10 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                      ["line": lineNumber, "text": text, "epoch": epoch])
             case "packageDelete":
                 guard let pkg = headingPackageRange(at: lineNumber) else { return }
+                if pkg.text.hasPrefix("### "), let request = parent.onRequestPackageDelete {
+                    parent.commitBridge.commitPendingText()
+                    if request(pkg.startLine) { return }
+                }
                 send("window.immersive.replaceLinesFromHost(startLine, endLine, text, epoch)",
                      ["startLine": pkg.startLine, "endLine": pkg.endLine, "text": "", "epoch": epoch])
             case "motherDelete":
