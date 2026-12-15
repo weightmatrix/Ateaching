@@ -974,7 +974,7 @@ const preview = ViewPlugin.fromClass(class {
       return "calc(" + units + " * var(--lecture-number-size,1em))"
     }
     const paintedListMarkers = new Set()
-    const drawClassroomListMarker = (line, end, label, ordered) => {
+    const drawClassroomListMarker = (line, end, label, ordered, imageOnly = false) => {
       if (paintedListMarkers.has(line.from)) return
       paintedListMarkers.add(line.from)
       const width = classroomMarkerWidth(label)
@@ -987,7 +987,7 @@ const preview = ViewPlugin.fromClass(class {
         class: "md-list-hanging md-classroom-list-marker" + (ordered ? " md-classroom-list-number" : ""),
         attributes
       }).range(line.from))
-      if (label) {
+      if (label && !imageOnly) {
         const widget = new LevelPrefixWidget(label, "md-classroom-list-label")
         result.push(Decoration.widget({widget, side: -20}).range(line.from))
       }
@@ -1210,12 +1210,6 @@ const preview = ViewPlugin.fromClass(class {
           while (end < line.to && /[ \t]/.test(state.sliceDoc(end, end + 1))) end++
           const active = editing(from, to)
           const item = node.node.parent
-          const paragraph = item?.getChild("Paragraph")
-          if (classroomHierarchy && paragraph && isImageOnlyParagraph(paragraph)) {
-            layoutAfterPreviousContent(from, line.to, visible)
-            concealHierarchy(/^\s*$/.test(state.sliceDoc(line.from, from)) ? line.from : from, end)
-            return false
-          }
           const task = item?.getChild("Task")
           if (end === line.to && !task && !item?.getChild("Paragraph")) {
             let depth = 0
@@ -1246,7 +1240,10 @@ const preview = ViewPlugin.fromClass(class {
             const prefix = state.sliceDoc(line.from, from)
             const standaloneMarker = /^[ \t]*$/.test(prefix)
             if (classroomHierarchy && standaloneMarker) {
-              drawClassroomListMarker(line, end, label, ordered)
+              // Reserve the same marker space as text without painting a label on image rows.
+              const imageOnly = isImageOnlyText(line.text.slice(end - line.from))
+              if (imageOnly) layoutBlock(line.from, line.to, bodyLevel(1, from), visible)
+              drawClassroomListMarker(line, end, label, ordered, imageOnly)
               return false
             }
             if (standaloneMarker) {
