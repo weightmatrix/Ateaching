@@ -153,8 +153,7 @@ const protectImageLinks = EditorState.transactionFilter.of(tr => {
           const suffix = node.name === "Image" ? imageWidthSuffix.exec(doc.sliceString(imageEnd, lineEnd)) : null
           const tokenFrom = node.from
           const tokenTo = imageEnd + (suffix ? suffix[0].length : 0)
-          if (to < tokenFrom || from > tokenTo) return
-          if (from === to && (from === tokenFrom || from === tokenTo)) return
+          if (to <= tokenFrom || from >= tokenTo) return
           if (suffix && from > imageEnd && to < tokenTo) {
             const suffixText = suffix[0]
             let offset = imageEnd
