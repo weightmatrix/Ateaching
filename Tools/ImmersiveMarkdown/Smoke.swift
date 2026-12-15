@@ -84,6 +84,7 @@ import WebKit
                 try await checkHierarchyTabAndMarkerColor()
                 try await checkHTMLAndQuickInput()
                 try await checkImageAndMenu()
+                try await checkClassroomJoin()
                 try await checkImageDeletion()
                 try await checkTableWrapping()
                 try await checkBlockAppearance()
@@ -430,6 +431,28 @@ import WebKit
             exit(13)
         }
         print("PASS: right-click preserves insertion point and pasted image token previews at its requested width")
+    }
+
+    private func checkClassroomJoin() async throws {
+        let before = "- 上行"
+        let prefix = "\n  - "
+        let source = before + prefix + "甲![图](a.png){width=200}乙\n- 下一行"
+        let count = edits.count
+        _ = try await view.callAsyncJavaScript("""
+        window.immersive.open(source, 81, 0, null, false, false, true);
+        const input = document.querySelector('.cm-content');
+        input.focus();
+        window.immersive.reveal(offset, -1, -1);
+        input.dispatchEvent(new KeyboardEvent('keydown', {key:'Backspace', keyCode:8, bubbles:true, cancelable:true}));
+        """, arguments: ["source": source, "offset": (before + prefix).utf16.count], contentWorld: .page)
+        try await Task.sleep(for: .milliseconds(100))
+        guard edits.count == count + 1, let changes = edits.last, changes.count == 1,
+              let edit = changes.first, edit[0] as? Int == before.utf16.count,
+              edit[1] as? Int == (before + prefix).utf16.count, edit[2] as? String == "" else {
+            print("Classroom join failed:", Array(edits.dropFirst(count)))
+            exit(81)
+        }
+        print("PASS: classroom Backspace removed only the newline and list prefix")
     }
 
     private func checkImageDeletion() async throws {

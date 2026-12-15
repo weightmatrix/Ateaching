@@ -351,10 +351,13 @@ export function classroomBackspace(view, isProtected, notifyProtected) {
     return true
   }
 
-  const next = line.number < doc.lines ? doc.line(line.number + 1) : null
+  // Join at the visible text boundary, leaving image tokens and their width suffixes intact.
+  const contentStart = line.from + prefix.length
+  if (line.number === 1 && contentStart < line.to) return true
   const previous = line.number > 1 ? doc.line(line.number - 1) : null
-  const from = next ? line.from : (previous?.to ?? line.from)
-  const to = next?.from ?? line.to
+  const next = !previous && doc.lines > 1 ? doc.line(2) : null
+  const from = previous?.to ?? line.from
+  const to = next?.from ?? contentStart
   const anchor = previous?.to ?? (next ? (classroomMarker(state, next)?.length ?? 0) : 0)
   view.dispatch({
     changes: {from, to}, selection: EditorSelection.cursor(anchor),
