@@ -1008,6 +1008,8 @@ const preview = ViewPlugin.fromClass(class {
         const sample = document.createElement("div")
         sample.className = "cm-line " + lineStyle
         sample.style.cssText = "position:absolute;visibility:hidden;white-space:pre;pointer-events:none"
+        const level = Number(lineStyle.match(/md-h([1-6])$/)?.[1] ?? 12)
+        sample.style.fontWeight = "var(--layout-" + level + "-weight," + (level === 12 ? 400 : 650) + ")"
         const widget = (classroomHierarchy && lineStyle.startsWith("md-heading")
           ? new ClassroomHeadingPrefixWidget(label) : new LevelPrefixWidget(label, "md-level-prefix md-heading-prefix")).toDOM()
         sample.append(widget)
@@ -1017,6 +1019,14 @@ const preview = ViewPlugin.fromClass(class {
         prefixWidths.set(key, width)
       }
       return prefixWidths.get(key)
+    }
+    const hangPrefix = (position, label, level) => {
+      const align = document.documentElement.style.getPropertyValue("--layout-" + level + "-align")
+      if (align === "center" || align === "right") return
+      const width = prefixWidth(label, level === 12 ? "md-quote" : "md-heading md-h" + level)
+      result.push(Decoration.line({class: "md-prefix-hanging", attributes: {
+        style: "--md-prefix-width:" + width + "px"
+      }}).range(position))
     }
     const previousLineLayout = (from, alignContent = false) => {
       const tree = syntaxTree(state)
@@ -1111,6 +1121,7 @@ const preview = ViewPlugin.fromClass(class {
           if (from >= visible.from && from <= visible.to && (classroomHierarchy || !editing(from, to))) {
             const label = headingLabel(level, from)
             if (label) {
+              if (classroomHierarchy) hangPrefix(from, label, level)
               result.push(Decoration.widget({
                 widget: classroomHierarchy ? new ClassroomHeadingPrefixWidget(label)
                   : new LevelPrefixWidget(label, "md-level-prefix md-heading-prefix"),
@@ -1406,6 +1417,7 @@ const preview = ViewPlugin.fromClass(class {
           while (end < line.to && /[ \t]/.test(state.sliceDoc(end, end + 1))) end++
           const first = /^[ \t]*$/.test(state.sliceDoc(line.from, from))
           const label = first ? levelPrefixLabel(levelPrefixes[11], 1) : ""
+          if (label) hangPrefix(line.from, label, 12)
           concealHierarchy(first ? line.from : from, end,
             label ? new LevelPrefixWidget(label, "md-level-prefix md-heading-prefix") : undefined)
           return

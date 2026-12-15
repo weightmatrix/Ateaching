@@ -163,6 +163,12 @@ html:not(.md-editor-indicator-off, .md-editor-indicator-wash) .cm-editor .md-cla
 .md-link { color: #3979cd; text-decoration: underline; }
 .cm-editor .md-image-source { font: inherit; color: inherit; overflow-wrap: anywhere; }
 .cm-editor .md-quote { color: var(--comment-color, var(--muted)); font-family: var(--comment-font, inherit); font-size: var(--comment-size, inherit); position: relative; padding-inline-start: calc(27px + var(--md-indent, 0px)); }
+.md-lecture-editor .cm-editor .cm-line.md-prefix-hanging:not(.md-image-only) {
+  padding-inline-start: calc(12px + var(--md-indent, 0px) + var(--lecture-row-inset, 0px) + var(--md-prefix-width) + var(--md-quote-gap, 0px));
+  text-indent: calc(-1 * var(--md-prefix-width));
+}
+.md-lecture-editor .cm-editor .md-prefix-hanging.md-quote { --md-quote-gap: 15px; }
+.md-lecture-editor .cm-editor .md-prefix-hanging .md-heading-prefix { text-indent: 0; }
 .cm-editor .md-quote::before { content: ""; position: absolute; inset-block: 0; inset-inline-start: calc(12px + var(--md-indent, 0px)); inline-size: 2px; background: var(--list-marker-color, #d9474b); pointer-events: none; }
 .cm-editor .md-rule { border-bottom: 1px solid var(--line); }
 .cm-editor .md-setext-marker { font-size: 1px; line-height: 1px; }
