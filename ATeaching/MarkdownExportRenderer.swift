@@ -842,6 +842,21 @@ private extension MarkdownExportRenderer {
     static let a4Height: CGFloat = 841.89
     static let a4Margin: CGFloat = 36
 
+    static func exportContentWidth(for style: MarkdownDocumentStyle, scale: Double) -> CGFloat {
+        let clampedScale = max(0.25, min(2.0, scale))
+        let multiplier = 0.6 / clampedScale
+        let lecture = style.lectureLayout
+        let baseWidth: Double
+        if lecture.limitsWidth {
+            let inner = min(1400, max(420, lecture.width))
+            let padding = min(64, max(0, lecture.sidePadding)) * 2
+            baseWidth = inner + padding
+        } else {
+            baseWidth = 960
+        }
+        return max(360, CGFloat((baseWidth * multiplier).rounded()))
+    }
+
     @MainActor
     static func makeImmersiveExportWebView(
         baseURL: URL?,
@@ -889,10 +904,9 @@ private extension MarkdownExportRenderer {
         compressesImages: Bool,
         recordStage: ((String) -> Void)?
     ) async throws -> Data {
-        let clampedScale = max(0.25, min(2.0, scale))
         let printableWidth = a4Width - a4Margin * 2
         let printableHeight = a4Height - a4Margin * 2
-        let contentWidth = max(360, (printableWidth / CGFloat(clampedScale)).rounded())
+        let contentWidth = exportContentWidth(for: style, scale: scale)
         let pageContentHeight = (printableHeight / (printableWidth / contentWidth)).rounded()
 
         recordStage?("初始化沉浸式 Web 导出引擎")
@@ -1004,10 +1018,9 @@ private extension MarkdownExportRenderer {
         scale: Double,
         isLessonMode: Bool
     ) throws -> Data {
-        let clampedScale = max(0.25, min(2.0, scale))
         let printableWidth = a4Width - a4Margin * 2
         let printableHeight = a4Height - a4Margin * 2
-        let contentWidth = max(360, (printableWidth / CGFloat(clampedScale)).rounded())
+        let contentWidth = exportContentWidth(for: style, scale: scale)
         let pageContentHeight = (printableHeight / (printableWidth / contentWidth)).rounded()
 
         let (webView, readyHandler) = try makeImmersiveExportWebView(
