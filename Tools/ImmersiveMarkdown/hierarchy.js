@@ -199,6 +199,11 @@ function selectionTouchesProtectedHeading(state, range, isProtected) {
   if (range.empty) return false
   const {doc} = state
   const first = doc.lineAt(range.from), last = doc.lineAt(range.to)
+  if (first.number === last.number) {
+    if (!isProtected(state, first.number)) return false
+    const prefix = classroomMarker(state, first)
+    return range.from < first.from + (prefix?.length ?? 0)
+  }
   for (let row = first.number; row <= last.number; row++) {
     if (range.to > doc.line(row).from && isProtected(state, row)) return true
   }
