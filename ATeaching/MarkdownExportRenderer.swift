@@ -749,6 +749,44 @@ private extension WKWebView {
         if let outputError { throw outputError }
         return outputData ?? Data()
     }
+
+    func markdownTakeSnapshotSync(configuration: WKSnapshotConfiguration, timeout: TimeInterval) throws -> CGImage {
+        var outputImage: CGImage?
+        var outputError: Error?
+        var settled = false
+        takeSnapshot(with: configuration) { image, error in
+            if let error {
+                outputError = error
+            } else if let image {
+                #if os(macOS)
+                outputImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+                #else
+                outputImage = image.cgImage
+                #endif
+            }
+            settled = true
+        }
+        let deadline = Date().addingTimeInterval(timeout)
+        while !settled && Date() < deadline {
+            RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01))
+        }
+        if !settled {
+            throw NSError(
+                domain: "MarkdownExportRenderer",
+                code: -3,
+                userInfo: [NSLocalizedDescriptionKey: "生成 Markdown PDF 截图超时。"]
+            )
+        }
+        if let outputError { throw outputError }
+        guard let outputImage else {
+            throw NSError(
+                domain: "MarkdownExportRenderer",
+                code: -4,
+                userInfo: [NSLocalizedDescriptionKey: "无法获取页面渲染图像。"]
+            )
+        }
+        return outputImage
+    }
 }
 
 private final class ImmersiveExportReadyHandler: NSObject, WKScriptMessageHandler {
@@ -939,17 +977,22 @@ private extension MarkdownExportRenderer {
         ) as? [String: Any]
         let (slices, bgColor) = parseExportPageLayout(layoutResult, fallbackHeight: webView.frame.height)
 
-        recordStage?("逐页生成矢量 PDF（共 \(slices.count) 页）")
-        var pagePDFs: [(Data, CGSize)] = []
-        pagePDFs.reserveCapacity(slices.count)
+        recordStage?("逐页渲染高清分页 PDF（共 \(slices.count) 页）")
+        var pageImages: [(CGImage, CGSize)] = []
+        pageImages.reserveCapacity(slices.count)
         for slice in slices {
-            let config = WKPDFConfiguration()
+            let config = WKSnapshotConfiguration()
             config.rect = CGRect(x: 0, y: slice.y, width: contentWidth, height: slice.height)
-            config.allowTransparentBackground = false
-            let data = try await webView.markdownCreatePDF(configuration: config, timeout: .seconds(60))
-            pagePDFs.append((data, CGSize(width: contentWidth, height: slice.height)))
+            config.snapshotWidth = NSNumber(value: Double(contentWidth * 2))
+            let snapshot = try await webView.takeSnapshot(configuration: config)
+            #if os(macOS)
+            guard let cgImage = snapshot.cgImage(forProposedRect: nil, context: nil, hints: nil) else { continue }
+            #else
+            guard let cgImage = snapshot.cgImage else { continue }
+            #endif
+            pageImages.append((cgImage, CGSize(width: contentWidth, height: slice.height)))
         }
-        return try composePaginatedA4PDF(pagePDFs: pagePDFs, backgroundColor: bgColor)
+        return try composePaginatedA4SnapshotPDF(pageImages: pageImages, backgroundColor: bgColor)
     }
 
     @MainActor
@@ -1058,16 +1101,16 @@ private extension MarkdownExportRenderer {
         ) as? [String: Any]
         let (slices, bgColor) = parseExportPageLayout(layoutResult, fallbackHeight: webView.frame.height)
 
-        var pagePDFs: [(Data, CGSize)] = []
-        pagePDFs.reserveCapacity(slices.count)
+        var pageImages: [(CGImage, CGSize)] = []
+        pageImages.reserveCapacity(slices.count)
         for slice in slices {
-            let config = WKPDFConfiguration()
+            let config = WKSnapshotConfiguration()
             config.rect = CGRect(x: 0, y: slice.y, width: contentWidth, height: slice.height)
-            config.allowTransparentBackground = false
-            let data = try webView.markdownCreatePDFSync(configuration: config, timeout: 60)
-            pagePDFs.append((data, CGSize(width: contentWidth, height: slice.height)))
+            config.snapshotWidth = NSNumber(value: Double(contentWidth * 2))
+            let cgImage = try webView.markdownTakeSnapshotSync(configuration: config, timeout: 60)
+            pageImages.append((cgImage, CGSize(width: contentWidth, height: slice.height)))
         }
-        return try composePaginatedA4PDF(pagePDFs: pagePDFs, backgroundColor: bgColor)
+        return try composePaginatedA4SnapshotPDF(pageImages: pageImages, backgroundColor: bgColor)
     }
 
     static func parseExportPageLayout(
@@ -1102,8 +1145,8 @@ private extension MarkdownExportRenderer {
         )
     }
 
-    static func composePaginatedA4PDF(
-        pagePDFs: [(Data, CGSize)],
+    static func composePaginatedA4SnapshotPDF(
+        pageImages: [(CGImage, CGSize)],
         backgroundColor: CGColor
     ) throws -> Data {
         let output = NSMutableData()
@@ -1118,28 +1161,21 @@ private extension MarkdownExportRenderer {
         }
         let printableWidth = a4Width - a4Margin * 2
         let printableHeight = a4Height - a4Margin * 2
-        for (data, sourceSize) in pagePDFs {
-            guard let provider = CGDataProvider(data: data as CFData),
-                  let pdfDoc = CGPDFDocument(provider),
-                  let page = pdfDoc.page(at: 1) else { continue }
+        for (image, sourceSize) in pageImages {
             context.beginPDFPage(nil)
             context.setFillColor(backgroundColor)
             context.fill(mediaBox)
 
-            let box = page.getBoxRect(.mediaBox)
-            let srcW = max(1, box.width > 0 ? box.width : sourceSize.width)
-            let srcH = max(1, box.height > 0 ? box.height : sourceSize.height)
+            let srcW = max(1, sourceSize.width)
+            let srcH = max(1, sourceSize.height)
             let scale = min(printableWidth / srcW, printableHeight / srcH)
             let drawW = srcW * scale
             let drawH = srcH * scale
             let drawX = a4Margin + (printableWidth - drawW) / 2
             let drawY = a4Height - a4Margin - drawH
 
-            context.saveGState()
-            context.translateBy(x: drawX, y: drawY)
-            context.scaleBy(x: scale, y: scale)
-            context.drawPDFPage(page)
-            context.restoreGState()
+            context.interpolationQuality = .high
+            context.draw(image, in: CGRect(x: drawX, y: drawY, width: drawW, height: drawH))
             context.endPDFPage()
         }
         context.closePDF()
