@@ -110,6 +110,14 @@ struct TeachingDebugSettingsView: View {
                             lessonStatisticsEnabled: lessonStatisticsEnabled
                         )
                     }
+                AppSettingsDivider()
+                AppSettingsNavigationRow(
+                    title: "Markdown 试验",
+                    subtitle: "NodeMarkdown 对照入口",
+                    systemImage: "flask"
+                ) {
+                    NodeMarkdownLabEntryView()
+                }
             }
 
             AppSettingsCard(title: "数据迁移与清洗", systemImage: "arrow.triangle.2.circlepath") {

@@ -793,7 +793,6 @@ enum TeachingTab: CaseIterable, Hashable {
     case archive
     case screenCast
     case settings
-    case markdownLab
 
     var title: String {
         switch self {
@@ -807,8 +806,6 @@ enum TeachingTab: CaseIterable, Hashable {
             return "投屏"
         case .settings:
             return "设置"
-        case .markdownLab:
-            return "Markdown 试验"
         }
     }
 
@@ -823,8 +820,6 @@ enum TeachingTab: CaseIterable, Hashable {
             return "rectangle.connected.to.line.below"
         case .settings:
             return "gearshape.fill"
-        case .markdownLab:
-            return "flask"
         }
     }
 
@@ -849,8 +844,6 @@ enum TeachingTab: CaseIterable, Hashable {
             return .blue
         case .settings:
             return .orange
-        case .markdownLab:
-            return .purple
         }
     }
 }
