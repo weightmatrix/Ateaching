@@ -62,93 +62,58 @@ enum MarkdownExportRenderer {
         source: String, style: MarkdownDocumentStyle, baseURL: URL,
         lightweight: Bool = false, htmlTitle: String? = nil, recordStage: ((String) -> Void)? = nil
     ) async throws -> (pdf: Data, html: Data?) {
-        recordStage?("构建 Web 页面")
-        let configuration = WKWebViewConfiguration()
-        let imageLoader = MarkdownLocalImageLoader(
-            directory: baseURL, compressesForExport: lightweight, capturesExportImages: htmlTitle != nil
+        let preferredScheme = style.courseColorScheme?.colorScheme ?? .light
+        let pdfData = try await renderImmersivePaginatedPDFAsync(
+            source: source,
+            style: style,
+            preferredScheme: preferredScheme,
+            baseURL: baseURL,
+            scale: 0.6,
+            isLessonMode: true,
+            compressesImages: lightweight,
+            recordStage: recordStage
         )
-        configuration.setURLSchemeHandler(imageLoader, forURLScheme: "ateaching-md-image")
-        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 960, height: 1400), configuration: configuration)
-        let loader = MarkdownExportWebViewLoader()
-        webView.navigationDelegate = loader
-        var html = renderedHTML(
-            source: source, style: style,
-            preferredScheme: style.courseColorScheme?.colorScheme ?? .light,
-            usesLocalImages: true, embedsKaTeXFonts: htmlTitle != nil
-        )
-        if lightweight {
-            let css = """
-            <style>
-            #md-root { overflow-wrap: anywhere; }
-            #md-root :is(pre, pre code) { white-space: pre-wrap !important; }
-            #md-root :is(img, svg, table, .katex-display) { max-inline-size: 100%; }
-            #md-root :is(img, svg) { max-block-size: 1100px; object-fit: contain; }
-            #md-root table { table-layout: fixed; }
-            #md-root .katex-display { overflow-x: auto; }
-            </style>
-            """
-            html = html.replacingOccurrences(of: "</head>", with: css + "</head>")
-        }
-        recordStage?("加载 Web 页面（\(html.utf8.count) 字节）")
-        webView.loadHTMLString(html, baseURL: Bundle.main.resourceURL)
-        try await loader.waitUntilFinished(timeout: 60)
-        recordStage?("等待字体、图片和图表")
-        _ = try await webView.evaluateJavaScript("""
-            (() => {
-                const images = Array.from(document.images);
-                images.forEach(image => image.loading = 'eager');
-                Promise.allSettled([document.fonts.ready, ...images.map(image => image.decode())])
-                    .then(() => { window.markdownExportAssetsReady = true; });
-                return true;
-            })();
-            """)
-        let deadline = Date().addingTimeInterval(20)
-        var assetsReady = false
-        while Date() < deadline {
-            let ready = try await webView.evaluateJavaScript(
-                "window.markdownExportAssetsReady === true && window.markdownRenderer.pendingDiagramCount() === 0"
-            ) as? Bool
-            if ready == true {
-                assetsReady = true
-                break
-            }
-            try await Task.sleep(for: .milliseconds(20))
-        }
         let htmlData: Data?
         if let htmlTitle {
+            recordStage?("构建便携 HTML")
+            let configuration = WKWebViewConfiguration()
+            let imageLoader = MarkdownLocalImageLoader(
+                directory: baseURL, compressesForExport: lightweight, capturesExportImages: true
+            )
+            configuration.setURLSchemeHandler(imageLoader, forURLScheme: "ateaching-md-image")
+            let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 960, height: 1400), configuration: configuration)
+            let loader = MarkdownExportWebViewLoader()
+            webView.navigationDelegate = loader
+            let html = renderedHTML(
+                source: source, style: style,
+                preferredScheme: preferredScheme,
+                usesLocalImages: true, embedsKaTeXFonts: true
+            )
+            webView.loadHTMLString(html, baseURL: Bundle.main.resourceURL)
+            try await loader.waitUntilFinished(timeout: 60)
+            _ = try await webView.evaluateJavaScript("""
+                (() => {
+                    const images = Array.from(document.images);
+                    images.forEach(image => image.loading = 'eager');
+                    Promise.allSettled([document.fonts.ready, ...images.map(image => image.decode())])
+                        .then(() => { window.markdownExportAssetsReady = true; });
+                    return true;
+                })();
+                """)
+            let deadline = Date().addingTimeInterval(20)
+            while Date() < deadline {
+                let ready = try await webView.evaluateJavaScript(
+                    "window.markdownExportAssetsReady === true && window.markdownRenderer.pendingDiagramCount() === 0"
+                ) as? Bool
+                if ready == true { break }
+                try await Task.sleep(for: .milliseconds(20))
+            }
             recordStage?("提取整份 HTML")
             htmlData = try await portableLessonHTML(in: webView, title: htmlTitle, images: imageLoader.exportImageDataURLs)
         } else {
             htmlData = nil
         }
-        // WebKit's vector PDF capture can paint transparent gradient edges black.
-        if lightweight, let highlight = style.lectureLayout.highlight, highlight.shape != .rounded {
-            _ = try await webView.callAsyncJavaScript("""
-                const printStyle = document.createElement('style');
-                printStyle.textContent = '#md-root :is(mark, .md-highlight, .md-level-inline) {' +
-                    'background: var(--md-highlight-color);' +
-                    (brush ? 'border-radius: 20% 12% 18% 10% / 26% 36% 20% 34%;' : '') + '}';
-                document.head.append(printStyle);
-                """, arguments: ["brush": highlight.shape == .brush], contentWorld: .page)
-        }
-        recordStage?(assetsReady ? "测量页面和识别渐变" : "资源等待超时，测量页面和识别渐变")
-        let contentSize = try await webView.evaluateJavaScript(pdfContentSizeScript)
-        if lightweight {
-            let pdf = try await renderCompactPDF(
-                from: webView, contentSize: contentSize, exportJPEGs: imageLoader.exportJPEGs, recordStage: recordStage
-            )
-            return (pdf, htmlData)
-        }
-        let pdf = pdfConfiguration(for: webView, contentSize: contentSize)
-        let hasGradientHighlight = try await webView.evaluateJavaScript("""
-            Array.from(document.querySelectorAll('#md-root :is(mark, .md-highlight, .md-level-inline)'))
-                .some(element => getComputedStyle(element).backgroundImage.includes('gradient('))
-            """) as? Bool
-        if hasGradientHighlight == true {
-            return (try await renderCompositedPDF(from: webView, bounds: webView.bounds, recordStage: recordStage), htmlData)
-        }
-        recordStage?("生成矢量 PDF（\(Int(webView.bounds.width)) × \(Int(webView.bounds.height)) pt）")
-        return (try await webView.pdf(configuration: pdf), htmlData)
+        return (pdfData, htmlData)
     }
 
     @MainActor
@@ -585,16 +550,13 @@ enum MarkdownExportRenderer {
         baseURL: URL?,
         scale: Double = 0.6
     ) throws -> Data {
-        let webView = try loadedWebView(
+        try renderImmersivePaginatedPDFSync(
             source: source,
             style: style,
             preferredScheme: preferredScheme,
             baseURL: baseURL,
-            scale: scale
-        )
-        let contentSize = webView.markdownEvaluateJavaScriptSync(pdfContentSizeScript, timeout: 5)
-        return try webView.markdownCreatePDFSync(
-            configuration: pdfConfiguration(for: webView, contentSize: contentSize), timeout: 60
+            scale: scale,
+            isLessonMode: style.showsLessonHeadingBands
         )
     }
 
@@ -786,6 +748,402 @@ private extension WKWebView {
         }
         if let outputError { throw outputError }
         return outputData ?? Data()
+    }
+}
+
+private final class ImmersiveExportReadyHandler: NSObject, WKScriptMessageHandler {
+    private(set) var isReady = false
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let body = message.body as? [String: Any], (body["kind"] as? String) == "ready" else { return }
+        isReady = true
+        continuation?.resume()
+        continuation = nil
+    }
+
+    @MainActor
+    func waitUntilReady(timeout: TimeInterval) async throws {
+        if isReady { return }
+        let deadline = Date().addingTimeInterval(timeout)
+        while !isReady && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        guard isReady else {
+            throw NSError(
+                domain: "MarkdownExportRenderer",
+                code: -10,
+                userInfo: [NSLocalizedDescriptionKey: "沉浸式导出渲染器初始化超时。"]
+            )
+        }
+    }
+
+    @MainActor
+    func waitSynchronouslyUntilReady(timeout: TimeInterval) throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !isReady && Date() < deadline {
+            RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01))
+        }
+        guard isReady else {
+            throw NSError(
+                domain: "MarkdownExportRenderer",
+                code: -10,
+                userInfo: [NSLocalizedDescriptionKey: "沉浸式导出渲染器初始化超时。"]
+            )
+        }
+    }
+}
+
+private struct ExportPageSlice {
+    let y: CGFloat
+    let height: CGFloat
+}
+
+private extension MarkdownExportRenderer {
+    static let a4Width: CGFloat = 595.28
+    static let a4Height: CGFloat = 841.89
+    static let a4Margin: CGFloat = 36
+
+    @MainActor
+    static func makeImmersiveExportWebView(
+        baseURL: URL?,
+        contentWidth: CGFloat,
+        compressesImages: Bool
+    ) throws -> (WKWebView, ImmersiveExportReadyHandler) {
+        guard let bundleDir = Bundle.main.url(forResource: "ImmersiveMarkdown", withExtension: "bundle") else {
+            throw NSError(
+                domain: "MarkdownExportRenderer",
+                code: -11,
+                userInfo: [NSLocalizedDescriptionKey: "缺少 ImmersiveMarkdown.bundle 资源。"]
+            )
+        }
+        let configuration = WKWebViewConfiguration()
+        let readyHandler = ImmersiveExportReadyHandler()
+        configuration.userContentController.add(readyHandler, name: "immersive")
+        if let baseURL {
+            let imageLoader = MarkdownLocalImageLoader(
+                directory: baseURL,
+                compressesForExport: compressesImages,
+                capturesExportImages: false
+            )
+            configuration.setURLSchemeHandler(imageLoader, forURLScheme: "ateaching-md-image")
+        }
+        let webView = WKWebView(
+            frame: CGRect(x: 0, y: 0, width: contentWidth, height: 2400),
+            configuration: configuration
+        )
+        #if os(macOS)
+        webView.setValue(false, forKey: "drawsBackground")
+        #endif
+        let indexURL = bundleDir.appendingPathComponent("index.html")
+        webView.loadFileURL(indexURL, allowingReadAccessTo: bundleDir)
+        return (webView, readyHandler)
+    }
+
+    @MainActor
+    static func renderImmersivePaginatedPDFAsync(
+        source: String,
+        style: MarkdownDocumentStyle,
+        preferredScheme: ColorScheme?,
+        baseURL: URL?,
+        scale: Double,
+        isLessonMode: Bool,
+        compressesImages: Bool,
+        recordStage: ((String) -> Void)?
+    ) async throws -> Data {
+        let clampedScale = max(0.25, min(2.0, scale))
+        let printableWidth = a4Width - a4Margin * 2
+        let printableHeight = a4Height - a4Margin * 2
+        let contentWidth = max(360, (printableWidth / CGFloat(clampedScale)).rounded())
+        let pageContentHeight = (printableHeight / (printableWidth / contentWidth)).rounded()
+
+        recordStage?("初始化沉浸式 Web 导出引擎")
+        let (webView, readyHandler) = try makeImmersiveExportWebView(
+            baseURL: baseURL,
+            contentWidth: contentWidth,
+            compressesImages: compressesImages
+        )
+        defer { webView.configuration.userContentController.removeScriptMessageHandler(forName: "immersive") }
+        try await readyHandler.waitUntilReady(timeout: 30)
+
+        let dark = preferredScheme == .dark
+        let styleArgs = style.immersiveWebStyleArguments(dark: dark)
+        let properties = styleArgs["properties"] as? [String: String] ?? [:]
+        let prefixes = styleArgs["prefixes"] as? [[String]] ?? []
+
+        recordStage?("加载同款样式与文档内容")
+        _ = try await webView.callAsyncJavaScript(
+            """
+            window.immersive.open(source, 1, 0, "", false, false, lessonMode, [], 0, false);
+            window.immersive.style(properties, dark, false, prefixes);
+            return window.immersive.prepareExport();
+            """,
+            arguments: [
+                "source": source,
+                "lessonMode": isLessonMode,
+                "properties": properties,
+                "dark": dark,
+                "prefixes": prefixes
+            ],
+            contentWorld: .page
+        )
+
+        recordStage?("展开完整文档并等待图片与字体")
+        var currentHeight: CGFloat = 2400
+        for _ in 0..<14 {
+            let info = try await webView.callAsyncJavaScript("return window.immersive.prepareExport();", contentWorld: .page) as? [String: Any]
+            let measuredHeight = CGFloat((info?["height"] as? NSNumber)?.doubleValue ?? Double(currentHeight))
+            let complete = (info?["complete"] as? Bool) ?? false
+            let neededHeight = max(measuredHeight + 240, complete ? measuredHeight + 64 : currentHeight + 4000)
+            if neededHeight > currentHeight + 4 {
+                currentHeight = neededHeight
+                webView.frame = CGRect(x: 0, y: 0, width: contentWidth, height: currentHeight)
+                try await Task.sleep(for: .milliseconds(35))
+            } else if !complete {
+                currentHeight += 4000
+                webView.frame = CGRect(x: 0, y: 0, width: contentWidth, height: currentHeight)
+                try await Task.sleep(for: .milliseconds(35))
+            } else {
+                break
+            }
+        }
+
+        _ = try await webView.callAsyncJavaScript(
+            """
+            const imgs = Array.from(document.images || []);
+            imgs.forEach(img => { img.loading = 'eager'; });
+            await Promise.allSettled([
+                document.fonts ? document.fonts.ready : Promise.resolve(),
+                ...imgs.map(img => img.complete ? Promise.resolve() : new Promise(resolve => {
+                    img.addEventListener('load', resolve, {once: true});
+                    img.addEventListener('error', resolve, {once: true});
+                }))
+            ]);
+            return window.immersive.prepareExport();
+            """,
+            contentWorld: .page
+        )
+        try await Task.sleep(for: .milliseconds(40))
+        if let finalInfo = try await webView.callAsyncJavaScript("return window.immersive.prepareExport();", contentWorld: .page) as? [String: Any],
+           let finalH = (finalInfo["height"] as? NSNumber)?.doubleValue,
+           CGFloat(finalH) + 64 > webView.frame.height {
+            webView.frame = CGRect(x: 0, y: 0, width: contentWidth, height: CGFloat(finalH) + 64)
+            try await Task.sleep(for: .milliseconds(30))
+        }
+
+        recordStage?("计算自然分页边界")
+        let layoutResult = try await webView.callAsyncJavaScript(
+            "return window.immersive.exportPageRects(pageHeight);",
+            arguments: ["pageHeight": Double(pageContentHeight)],
+            contentWorld: .page
+        ) as? [String: Any]
+        let (slices, bgColor) = parseExportPageLayout(layoutResult, fallbackHeight: webView.frame.height)
+
+        recordStage?("逐页生成矢量 PDF（共 \(slices.count) 页）")
+        var pagePDFs: [(Data, CGSize)] = []
+        pagePDFs.reserveCapacity(slices.count)
+        for slice in slices {
+            let config = WKPDFConfiguration()
+            config.rect = CGRect(x: 0, y: slice.y, width: contentWidth, height: slice.height)
+            config.allowTransparentBackground = false
+            let data = try await webView.markdownCreatePDF(configuration: config, timeout: .seconds(60))
+            pagePDFs.append((data, CGSize(width: contentWidth, height: slice.height)))
+        }
+        return try composePaginatedA4PDF(pagePDFs: pagePDFs, backgroundColor: bgColor)
+    }
+
+    @MainActor
+    static func renderImmersivePaginatedPDFSync(
+        source: String,
+        style: MarkdownDocumentStyle,
+        preferredScheme: ColorScheme?,
+        baseURL: URL?,
+        scale: Double,
+        isLessonMode: Bool
+    ) throws -> Data {
+        let clampedScale = max(0.25, min(2.0, scale))
+        let printableWidth = a4Width - a4Margin * 2
+        let printableHeight = a4Height - a4Margin * 2
+        let contentWidth = max(360, (printableWidth / CGFloat(clampedScale)).rounded())
+        let pageContentHeight = (printableHeight / (printableWidth / contentWidth)).rounded()
+
+        let (webView, readyHandler) = try makeImmersiveExportWebView(
+            baseURL: baseURL,
+            contentWidth: contentWidth,
+            compressesImages: false
+        )
+        defer { webView.configuration.userContentController.removeScriptMessageHandler(forName: "immersive") }
+        try readyHandler.waitSynchronouslyUntilReady(timeout: 30)
+
+        let dark = preferredScheme == .dark
+        let styleArgs = style.immersiveWebStyleArguments(dark: dark)
+        let properties = styleArgs["properties"] as? [String: String] ?? [:]
+        let prefixes = styleArgs["prefixes"] as? [[String]] ?? []
+
+        let payloadData = try JSONSerialization.data(withJSONObject: [
+            "source": source,
+            "lessonMode": isLessonMode,
+            "properties": properties,
+            "dark": dark,
+            "prefixes": prefixes
+        ])
+        let payloadJSON = String(decoding: payloadData, as: UTF8.self)
+        _ = webView.markdownEvaluateJavaScriptSync(
+            """
+            (() => {
+                const p = \(payloadJSON);
+                window.immersive.open(p.source, 1, 0, "", false, false, p.lessonMode, [], 0, false);
+                window.immersive.style(p.properties, p.dark, false, p.prefixes);
+                return window.immersive.prepareExport();
+            })();
+            """,
+            timeout: 15
+        )
+
+        var currentHeight: CGFloat = 2400
+        for _ in 0..<14 {
+            let info = webView.markdownEvaluateJavaScriptSync("window.immersive.prepareExport()", timeout: 10) as? [String: Any]
+            let measuredHeight = CGFloat((info?["height"] as? NSNumber)?.doubleValue ?? Double(currentHeight))
+            let complete = (info?["complete"] as? Bool) ?? false
+            let neededHeight = max(measuredHeight + 240, complete ? measuredHeight + 64 : currentHeight + 4000)
+            if neededHeight > currentHeight + 4 {
+                currentHeight = neededHeight
+                webView.frame = CGRect(x: 0, y: 0, width: contentWidth, height: currentHeight)
+                RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.035))
+            } else if !complete {
+                currentHeight += 4000
+                webView.frame = CGRect(x: 0, y: 0, width: contentWidth, height: currentHeight)
+                RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.035))
+            } else {
+                break
+            }
+        }
+
+        _ = webView.markdownEvaluateJavaScriptSync(
+            """
+            (() => {
+                const imgs = Array.from(document.images || []);
+                imgs.forEach(img => { img.loading = 'eager'; });
+                window.__exportAssetsDone = false;
+                Promise.allSettled([
+                    document.fonts ? document.fonts.ready : Promise.resolve(),
+                    ...imgs.map(img => img.complete ? Promise.resolve() : new Promise(resolve => {
+                        img.addEventListener('load', resolve, {once: true});
+                        img.addEventListener('error', resolve, {once: true});
+                    }))
+                ]).then(() => { window.__exportAssetsDone = true; });
+                return true;
+            })();
+            """,
+            timeout: 5
+        )
+        let assetDeadline = Date().addingTimeInterval(20)
+        while Date() < assetDeadline {
+            if (webView.markdownEvaluateJavaScriptSync("window.__exportAssetsDone === true", timeout: 2) as? Bool) == true {
+                break
+            }
+            RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.02))
+        }
+        RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.04))
+        if let finalInfo = webView.markdownEvaluateJavaScriptSync("window.immersive.prepareExport()", timeout: 10) as? [String: Any],
+           let finalH = (finalInfo["height"] as? NSNumber)?.doubleValue,
+           CGFloat(finalH) + 64 > webView.frame.height {
+            webView.frame = CGRect(x: 0, y: 0, width: contentWidth, height: CGFloat(finalH) + 64)
+            RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.03))
+        }
+
+        let layoutResult = webView.markdownEvaluateJavaScriptSync(
+            "window.immersive.exportPageRects(\(Double(pageContentHeight)))",
+            timeout: 10
+        ) as? [String: Any]
+        let (slices, bgColor) = parseExportPageLayout(layoutResult, fallbackHeight: webView.frame.height)
+
+        var pagePDFs: [(Data, CGSize)] = []
+        pagePDFs.reserveCapacity(slices.count)
+        for slice in slices {
+            let config = WKPDFConfiguration()
+            config.rect = CGRect(x: 0, y: slice.y, width: contentWidth, height: slice.height)
+            config.allowTransparentBackground = false
+            let data = try webView.markdownCreatePDFSync(configuration: config, timeout: 60)
+            pagePDFs.append((data, CGSize(width: contentWidth, height: slice.height)))
+        }
+        return try composePaginatedA4PDF(pagePDFs: pagePDFs, backgroundColor: bgColor)
+    }
+
+    static func parseExportPageLayout(
+        _ raw: [String: Any]?,
+        fallbackHeight: CGFloat
+    ) -> ([ExportPageSlice], CGColor) {
+        let bgString = raw?["background"] as? String ?? "rgb(255, 255, 255)"
+        let bgColor = parseCSSRGBColor(bgString) ?? CGColor(red: 1, green: 1, blue: 1, alpha: 1)
+        let rawPages = raw?["pages"] as? [[String: Any]] ?? []
+        let slices: [ExportPageSlice] = rawPages.compactMap { entry in
+            guard let y = (entry["y"] as? NSNumber)?.doubleValue,
+                  let h = (entry["height"] as? NSNumber)?.doubleValue,
+                  h > 0 else { return nil }
+            return ExportPageSlice(y: CGFloat(y), height: CGFloat(h))
+        }
+        if slices.isEmpty {
+            return ([ExportPageSlice(y: 0, height: max(1, fallbackHeight))], bgColor)
+        }
+        return (slices, bgColor)
+    }
+
+    static func parseCSSRGBColor(_ css: String) -> CGColor? {
+        let nums = css.split { !$0.isNumber && $0 != "." }.compactMap { Double($0) }
+        guard nums.count >= 3 else { return nil }
+        let alpha = nums.count >= 4 ? nums[3] : 1.0
+        if alpha <= 0.01 { return CGColor(red: 1, green: 1, blue: 1, alpha: 1) }
+        return CGColor(
+            red: CGFloat(min(1, max(0, nums[0] / 255))),
+            green: CGFloat(min(1, max(0, nums[1] / 255))),
+            blue: CGFloat(min(1, max(0, nums[2] / 255))),
+            alpha: CGFloat(min(1, max(0, alpha)))
+        )
+    }
+
+    static func composePaginatedA4PDF(
+        pagePDFs: [(Data, CGSize)],
+        backgroundColor: CGColor
+    ) throws -> Data {
+        let output = NSMutableData()
+        var mediaBox = CGRect(x: 0, y: 0, width: a4Width, height: a4Height)
+        guard let consumer = CGDataConsumer(data: output as CFMutableData),
+              let context = CGContext(consumer: consumer, mediaBox: &mediaBox, nil) else {
+            throw NSError(
+                domain: "MarkdownExportRenderer",
+                code: -12,
+                userInfo: [NSLocalizedDescriptionKey: "无法创建分页 PDF 上下文。"]
+            )
+        }
+        let printableWidth = a4Width - a4Margin * 2
+        let printableHeight = a4Height - a4Margin * 2
+        for (data, sourceSize) in pagePDFs {
+            guard let provider = CGDataProvider(data: data as CFData),
+                  let pdfDoc = CGPDFDocument(provider),
+                  let page = pdfDoc.page(at: 1) else { continue }
+            context.beginPDFPage(nil)
+            context.setFillColor(backgroundColor)
+            context.fill(mediaBox)
+
+            let box = page.getBoxRect(.mediaBox)
+            let srcW = max(1, box.width > 0 ? box.width : sourceSize.width)
+            let srcH = max(1, box.height > 0 ? box.height : sourceSize.height)
+            let scale = min(printableWidth / srcW, printableHeight / srcH)
+            let drawW = srcW * scale
+            let drawH = srcH * scale
+            let drawX = a4Margin + (printableWidth - drawW) / 2
+            let drawY = a4Height - a4Margin - drawH
+
+            context.saveGState()
+            context.translateBy(x: drawX, y: drawY)
+            context.scaleBy(x: scale, y: scale)
+            context.drawPDFPage(page)
+            context.restoreGState()
+            context.endPDFPage()
+        }
+        context.closePDF()
+        return output as Data
     }
 }
 #endif

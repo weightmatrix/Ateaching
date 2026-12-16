@@ -408,30 +408,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
         }
 
         private func documentStyleArguments() -> [String: Any] {
-            var properties = parent.style.webLayoutProperties
-            setStyle(parent.style.plainBody, for: "plain-body", properties: &properties)
-            setStyle(parent.style.body, for: "body", properties: &properties)
-            for (index, role) in MarkdownStyleRole.bodyLevels.enumerated().dropFirst() {
-                setStyle(parent.style.style(for: role), for: "body\(index + 1)", properties: &properties)
-            }
-            setStyle(parent.style.comment, for: "comment", properties: &properties)
-            for level in 1...6 {
-                setStyle(parent.style.headingStyle(level: level), for: "h\(level)", properties: &properties)
-            }
-            return [
-                "properties": properties, "dark": parent.dark,
-                "lineNumbers": parent.style.immersiveShowsLineNumbers,
-                "prefixes": parent.style.displayedLevelPrefixes
-            ]
-        }
-
-        private func setStyle(_ role: MarkdownRoleStyle, for name: String, properties: inout [String: String]) {
-            properties["--\(name)-font"] = markdownWebCSSFontFamily(role.fontName)
-            properties["--\(name)-size"] = "\(role.fontSize)px"
-            guard role.semanticColor != .adaptiveBlackWhite,
-                  let components = role.renderedColor.cgColor?.components else { return }
-            let rgb = components.count >= 3 ? Array(components.prefix(3)) : Array(repeating: components.first ?? 0, count: 3)
-            properties["--\(name)-color"] = "rgb(\(rgb.map { String(Int((min(1, max(0, $0)) * 255).rounded())) }.joined(separator: ",")))"
+            parent.style.immersiveWebStyleArguments(dark: parent.dark)
         }
 
         private func recordOpen(_ stage: String, detail: String = "", since: ContinuousClock.Instant? = nil) {
@@ -1153,5 +1130,36 @@ nonisolated enum TeachingRuntimeLog {
         Task.detached(priority: .utility) {
             MarkdownLocalImageLoader.appendRuntimeLog(entry)
         }
+    }
+}
+
+
+extension MarkdownDocumentStyle {
+    func immersiveWebStyleArguments(dark: Bool) -> [String: Any] {
+        var properties = webLayoutProperties
+        Self.applyImmersiveRoleStyle(plainBody, for: "plain-body", properties: &properties)
+        Self.applyImmersiveRoleStyle(body, for: "body", properties: &properties)
+        for (index, role) in MarkdownStyleRole.bodyLevels.enumerated().dropFirst() {
+            Self.applyImmersiveRoleStyle(style(for: role), for: "body\(index + 1)", properties: &properties)
+        }
+        Self.applyImmersiveRoleStyle(comment, for: "comment", properties: &properties)
+        for level in 1...6 {
+            Self.applyImmersiveRoleStyle(headingStyle(level: level), for: "h\(level)", properties: &properties)
+        }
+        return [
+            "properties": properties,
+            "dark": dark,
+            "lineNumbers": immersiveShowsLineNumbers,
+            "prefixes": displayedLevelPrefixes
+        ]
+    }
+
+    private static func applyImmersiveRoleStyle(_ role: MarkdownRoleStyle, for name: String, properties: inout [String: String]) {
+        properties["--\(name)-font"] = markdownWebCSSFontFamily(role.fontName)
+        properties["--\(name)-size"] = "\(role.fontSize)px"
+        guard role.semanticColor != .adaptiveBlackWhite,
+              let components = role.renderedColor.cgColor?.components else { return }
+        let rgb = components.count >= 3 ? Array(components.prefix(3)) : Array(repeating: components.first ?? 0, count: 3)
+        properties["--\(name)-color"] = "rgb(\(rgb.map { String(Int((min(1, max(0, $0)) * 255).rounded())) }.joined(separator: ",")))"
     }
 }

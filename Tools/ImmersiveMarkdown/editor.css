@@ -650,3 +650,36 @@ main { position: relative; }
     grid-column: 1 !important;
   }
 }
+
+
+/* Export mode: full-document render using the exact same editor styles, without editing chrome */
+html.md-export-mode,
+html.md-export-mode body,
+html.md-export-mode #editor,
+html.md-export-mode .cm-editor,
+html.md-export-mode .cm-scroller {
+  height: auto !important;
+  min-height: 0 !important;
+  overflow: visible !important;
+  -webkit-print-color-adjust: exact !important;
+  print-color-adjust: exact !important;
+}
+html.md-export-mode .cm-content {
+  padding-top: 8px !important;
+  padding-bottom: 16px !important;
+}
+html.md-export-mode .cm-cursorLayer,
+html.md-export-mode .cm-selectionLayer,
+html.md-export-mode .cm-gutters,
+html.md-export-mode .md-fold-marker,
+html.md-export-mode #scroll-thumb {
+  display: none !important;
+}
+html.md-export-mode .cm-activeLine {
+  background: transparent !important;
+}
+html.md-export-mode img,
+html.md-export-mode svg,
+html.md-export-mode table {
+  max-width: 100% !important;
+}

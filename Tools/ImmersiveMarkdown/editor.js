@@ -2193,6 +2193,92 @@ window.immersive = {
         editor.state.doc.toString() === source.replace(/\r\n?/g, "\n")) {
       editor.dispatch({effects: setProtectedH3Rows.of(lines)})
     }
+  },
+  prepareExport() {
+    document.documentElement.classList.add("md-export-mode")
+    if (structuredLecture.isReading) {
+      structuredLecture.setMode(undefined, 0, false)
+    }
+    if (!editor) return {width: 0, height: 0, complete: false}
+    ensureSyntaxTree(editor.state, editor.state.doc.length, 5000)
+    editor.dispatch({effects: refreshPreviewDecorations.of(null)})
+    editor.requestMeasure()
+    const root = editor.contentDOM
+    const rect = root.getBoundingClientRect()
+    const totalHeight = Math.ceil(Math.max(
+      editor.contentHeight + 32,
+      rect.height + 24
+    ))
+    const totalWidth = Math.ceil(Math.max(document.documentElement.clientWidth, rect.width, 1))
+    const complete = editor.viewport.from === 0 && editor.viewport.to >= editor.state.doc.length
+    return {width: totalWidth, height: totalHeight, complete}
+  },
+  exportPageRects(pageContentHeight) {
+    const maxH = Math.max(120, Number(pageContentHeight) || 1000)
+    const scrollY = window.scrollY || 0
+    const lines = Array.from(document.querySelectorAll(".cm-content > .cm-line, .cm-content > .cm-widgetBuffer, .cm-content > div"))
+      .filter(el => el.classList.contains("cm-line") || el.classList.contains("md-table-wrap") || el.classList.contains("md-diagram") || el.classList.contains("md-math-block"))
+    const contentRect = editor?.contentDOM?.getBoundingClientRect()
+    const totalHeight = Math.ceil(Math.max(
+      contentRect ? contentRect.height + 24 : 0,
+      editor ? editor.contentHeight + 32 : 0
+    ))
+    const background = getComputedStyle(document.body).backgroundColor || "rgb(255, 255, 255)"
+    if (!lines.length || totalHeight <= maxH) {
+      return {pages: [{y: 0, height: Math.max(1, totalHeight)}], totalHeight, background}
+    }
+    const items = []
+    for (const el of lines) {
+      const r = el.getBoundingClientRect()
+      if (r.height <= 0) continue
+      const top = Math.max(0, r.top + scrollY)
+      const bottom = Math.max(top, r.bottom + scrollY)
+      const isHeading = !!(el.querySelector(".md-h1, .md-h2, .md-h3, .md-h4, .md-h5, .md-h6") ||
+        /\bmd-h[1-6]\b/.test(el.className))
+      items.push({top, bottom, height: bottom - top, isHeading})
+    }
+    items.sort((a, b) => a.top - b.top)
+    if (!items.length) {
+      return {pages: [{y: 0, height: Math.max(1, totalHeight)}], totalHeight, background}
+    }
+    const pages = []
+    let pageStart = 0
+    let lastEnd = 0
+    let lastItemWasHeading = false
+    let lastHeadingTop = 0
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i]
+      if (item.bottom - pageStart > maxH && lastEnd > pageStart) {
+        let breakY = item.top
+        if (lastItemWasHeading && lastHeadingTop > pageStart + maxH * 0.25) {
+          breakY = lastHeadingTop
+        }
+        const h = Math.max(1, Math.ceil(breakY - pageStart))
+        pages.push({y: Math.floor(pageStart), height: h})
+        pageStart = breakY
+      }
+      if (item.bottom - pageStart > maxH) {
+        // Oversized single block (e.g., very tall image/table): slice cleanly
+        let cursor = pageStart
+        while (item.bottom - cursor > maxH) {
+          pages.push({y: Math.floor(cursor), height: Math.ceil(maxH)})
+          cursor += maxH
+        }
+        pageStart = cursor
+      }
+      lastEnd = Math.max(lastEnd, item.bottom)
+      if (item.isHeading) {
+        lastItemWasHeading = true
+        lastHeadingTop = item.top
+      } else {
+        lastItemWasHeading = false
+      }
+    }
+    const finalBottom = Math.ceil(lastEnd + 16)
+    if (finalBottom > pageStart) {
+      pages.push({y: Math.floor(pageStart), height: Math.ceil(Math.min(maxH, finalBottom - pageStart))})
+    }
+    return {pages, totalHeight: finalBottom, background}
   }
 }
 window.addEventListener("error", event => {
