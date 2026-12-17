@@ -9,9 +9,23 @@ struct TeachingPDFSettingsView: View {
     var body: some View {
         AppSettingsPage(
             title: "PDF设置",
-            subtitle: "统一管理纸张、边距、分页方式和NodeMarkdown导出比例"
+            subtitle: "统一管理即见即所得模式、固定导出宽度、纸张、边距与分页方式"
         ) {
+            AppSettingsCard(title: "即见即所得", systemImage: "eye") {
+                Toggle("开启即见即所得", isOn: $settings.wysiwygExportEnabled)
+                Text("开启后，编辑页导出直接取当前窗口实际宽度（1:1 所见即所得），后台导出对齐 1120px；下方另外的所有 PDF 设置均无效。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+
             AppSettingsCard(title: "页面", systemImage: "doc.richtext") {
+                LabeledContent("固定导出宽度（px）") {
+                    TextField("1120", value: $settings.fixedExportWidth, format: .number.precision(.fractionLength(0)))
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 120)
+                }
+                Slider(value: $settings.fixedExportWidth, in: 420...2000, step: 10)
+
                 Picker("PDF纸张", selection: $settings.paperPreset) {
                     Text("A4").tag(TeachingPDFExportSettings.PaperPreset.a4)
                     Text("Letter").tag(TeachingPDFExportSettings.PaperPreset.letter)
@@ -69,6 +83,8 @@ struct TeachingPDFSettingsView: View {
                 }
                 Slider(value: $settings.nodeMarkdownScalePercent, in: 10...100, step: 1)
             }
+            .disabled(settings.wysiwygExportEnabled)
+            .opacity(settings.wysiwygExportEnabled ? 0.45 : 1)
             AppSettingsStatusMessage(message: statusMessage)
         }
         .toolbar {

@@ -2415,6 +2415,7 @@ struct MarkdownEditorView: View {
     @State private var lessonInkTool: TeachingAnnotationTool?
     @State private var showsLessonWhiteboard = false
     @State private var lessonInkClearToken = 0
+    @State private var editorViewportWidth: CGFloat = 0
     @AppStorage(TeachingAnnotationInk.colorKey) private var lessonInkColor = Data()
     @AppStorage(TeachingAnnotationInk.widthKey) private var lessonInkWidth = TeachingAnnotationInk.defaultWidth
     @Environment(\.colorScheme) private var currentColorScheme
@@ -2736,6 +2737,7 @@ struct MarkdownEditorView: View {
             onRequestMotherDeleteLine: allowsClassroomMotherDeletion ? { requestClassroomMotherDeletion(at: $0) } : nil,
             onScroll: onScroll
         )
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { editorViewportWidth = $0 }
         .overlay(alignment: .top) {
             VStack(spacing: 8) {
                 if let pending = pendingMotherH3Delete {
@@ -4354,7 +4356,8 @@ struct MarkdownEditorView: View {
             source: markdownText,
             style: style,
             preferredScheme: usesLessonPDFPreset ? (style.courseColorScheme?.colorScheme ?? currentColorScheme) : localPreferredScheme,
-            baseURL: fileURL.deletingLastPathComponent()
+            baseURL: fileURL.deletingLastPathComponent(),
+            editorWidth: editorViewportWidth > 0 ? editorViewportWidth : nil
         )
     }
 
@@ -4378,7 +4381,8 @@ struct MarkdownEditorView: View {
                     style: style,
                     preferredScheme: scheme,
                     baseURL: fileURL.deletingLastPathComponent(),
-                    scale: scale
+                    scale: scale,
+                    editorWidth: editorViewportWidth > 0 ? editorViewportWidth : nil
                 )
             }
         } catch {

@@ -169,6 +169,8 @@ nonisolated struct TeachingPDFExportSettings: Codable, Equatable {
         case landscape
     }
 
+    var wysiwygExportEnabled: Bool
+    var fixedExportWidth: Double
     var paperPreset: PaperPreset
     var paginationStrategy: PaginationStrategy
     var orientation: Orientation
@@ -181,6 +183,8 @@ nonisolated struct TeachingPDFExportSettings: Codable, Equatable {
     var nodeMarkdownScalePercent: Double
 
     init(
+        wysiwygExportEnabled: Bool = false,
+        fixedExportWidth: Double = 1120,
         paperPreset: PaperPreset = .a4,
         paginationStrategy: PaginationStrategy = .paged,
         orientation: Orientation = .portrait,
@@ -192,6 +196,8 @@ nonisolated struct TeachingPDFExportSettings: Codable, Equatable {
         marginRight: Double = 24,
         nodeMarkdownScalePercent: Double = 40
     ) {
+        self.wysiwygExportEnabled = wysiwygExportEnabled
+        self.fixedExportWidth = fixedExportWidth
         self.paperPreset = paperPreset
         self.paginationStrategy = paginationStrategy
         self.orientation = orientation
@@ -204,8 +210,26 @@ nonisolated struct TeachingPDFExportSettings: Codable, Equatable {
         self.nodeMarkdownScalePercent = nodeMarkdownScalePercent
     }
 
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        wysiwygExportEnabled = try container.decodeIfPresent(Bool.self, forKey: .wysiwygExportEnabled) ?? false
+        fixedExportWidth = try container.decodeIfPresent(Double.self, forKey: .fixedExportWidth) ?? 1120
+        paperPreset = try container.decodeIfPresent(PaperPreset.self, forKey: .paperPreset) ?? .a4
+        paginationStrategy = try container.decodeIfPresent(PaginationStrategy.self, forKey: .paginationStrategy) ?? .paged
+        orientation = try container.decodeIfPresent(Orientation.self, forKey: .orientation) ?? .portrait
+        customWidth = try container.decodeIfPresent(Double.self, forKey: .customWidth) ?? 595
+        customHeight = try container.decodeIfPresent(Double.self, forKey: .customHeight) ?? 842
+        marginTop = try container.decodeIfPresent(Double.self, forKey: .marginTop) ?? 24
+        marginBottom = try container.decodeIfPresent(Double.self, forKey: .marginBottom) ?? 24
+        marginLeft = try container.decodeIfPresent(Double.self, forKey: .marginLeft) ?? 24
+        marginRight = try container.decodeIfPresent(Double.self, forKey: .marginRight) ?? 24
+        nodeMarkdownScalePercent = try container.decodeIfPresent(Double.self, forKey: .nodeMarkdownScalePercent) ?? 40
+    }
+
     func normalized() -> TeachingPDFExportSettings {
         TeachingPDFExportSettings(
+            wysiwygExportEnabled: wysiwygExportEnabled,
+            fixedExportWidth: max(420, min(2000, fixedExportWidth)),
             paperPreset: paperPreset,
             paginationStrategy: paginationStrategy,
             orientation: orientation,

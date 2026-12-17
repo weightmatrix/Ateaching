@@ -19,6 +19,13 @@ nonisolated enum TeachingPDFSettingsStore {
         return settings.normalized()
     }
 
+    static func loadEffective(fileManager: FileManager = .default) -> TeachingPDFExportSettings {
+        let dedicated = load(fileManager: fileManager)
+        let snapshot = (try? TeachingStudentSettingsStore.loadStudentSystemSettings(fileManager: fileManager).pdfExportSettings.normalized())
+            ?? TeachingPDFExportSettings()
+        return (dedicated == TeachingPDFExportSettings() ? snapshot : dedicated).normalized()
+    }
+
     static func save(_ settings: TeachingPDFExportSettings, fileManager: FileManager = .default) throws {
         let url = try fileURL(fileManager: fileManager)
         let data = try encoder.encode(settings.normalized())

@@ -14,7 +14,8 @@ enum MarkdownExportRenderer {
         source: String,
         style: MarkdownDocumentStyle,
         preferredScheme: ColorScheme?,
-        baseURL: URL?
+        baseURL: URL?,
+        editorWidth: CGFloat? = nil
     ) throws -> Data {
         switch format {
         case .markdown:
@@ -27,7 +28,7 @@ enum MarkdownExportRenderer {
             #endif
         case .pdf:
             #if os(macOS)
-            return try renderPDFData(source: source, style: style, preferredScheme: preferredScheme, baseURL: baseURL)
+            return try renderPDFData(source: source, style: style, preferredScheme: preferredScheme, baseURL: baseURL, editorWidth: editorWidth)
             #else
             throw CocoaError(.featureUnsupported)
             #endif
@@ -42,7 +43,8 @@ enum MarkdownExportRenderer {
         style: MarkdownDocumentStyle,
         preferredScheme: ColorScheme?,
         baseURL: URL?,
-        scale: Double
+        scale: Double,
+        editorWidth: CGFloat? = nil
     ) throws -> Data {
         #if os(macOS)
         return try renderPDFData(
@@ -50,7 +52,8 @@ enum MarkdownExportRenderer {
             style: style,
             preferredScheme: preferredScheme,
             baseURL: baseURL,
-            scale: scale
+            scale: scale,
+            editorWidth: editorWidth
         )
         #else
         throw CocoaError(.featureUnsupported)
@@ -69,6 +72,7 @@ enum MarkdownExportRenderer {
             preferredScheme: preferredScheme,
             baseURL: baseURL,
             scale: 0.6,
+            editorWidth: nil,
             isLessonMode: true,
             compressesImages: lightweight,
             recordStage: recordStage
@@ -548,7 +552,8 @@ enum MarkdownExportRenderer {
         style: MarkdownDocumentStyle,
         preferredScheme: ColorScheme?,
         baseURL: URL?,
-        scale: Double = 0.6
+        scale: Double = 0.6,
+        editorWidth: CGFloat? = nil
     ) throws -> Data {
         try renderImmersivePaginatedPDFSync(
             source: source,
@@ -556,6 +561,7 @@ enum MarkdownExportRenderer {
             preferredScheme: preferredScheme,
             baseURL: baseURL,
             scale: scale,
+            editorWidth: editorWidth,
             isLessonMode: style.showsLessonHeadingBands
         )
     }
@@ -837,24 +843,69 @@ private struct ExportPageSlice {
     let height: CGFloat
 }
 
+private struct ExportPageSpec {
+    let pageWidth: CGFloat
+    let pageHeight: CGFloat
+    let marginTop: CGFloat
+    let marginBottom: CGFloat
+    let marginLeft: CGFloat
+    let marginRight: CGFloat
+    let contentWidth: CGFloat
+    let singleLongPage: Bool
+
+    var printableWidth: CGFloat { max(120, pageWidth - marginLeft - marginRight) }
+    var printableHeight: CGFloat { max(120, pageHeight - marginTop - marginBottom) }
+    var pageContentHeight: CGFloat { (printableHeight / (printableWidth / contentWidth)).rounded() }
+}
+
 private extension MarkdownExportRenderer {
     static let a4Width: CGFloat = 595.28
     static let a4Height: CGFloat = 841.89
     static let a4Margin: CGFloat = 36
 
-    static func exportContentWidth(for style: MarkdownDocumentStyle, scale: Double) -> CGFloat {
+    static func resolveExportPageSpec(editorWidth: CGFloat?, scale: Double) -> ExportPageSpec {
+        let pdfSettings = TeachingPDFSettingsStore.loadEffective()
+        if pdfSettings.wysiwygExportEnabled {
+            let width = max(360, (editorWidth ?? 1120).rounded())
+            return ExportPageSpec(
+                pageWidth: a4Width,
+                pageHeight: a4Height,
+                marginTop: a4Margin,
+                marginBottom: a4Margin,
+                marginLeft: a4Margin,
+                marginRight: a4Margin,
+                contentWidth: width,
+                singleLongPage: false
+            )
+        }
+        let rawWidth: CGFloat
+        let rawHeight: CGFloat
+        switch pdfSettings.paperPreset {
+        case .a4:
+            rawWidth = a4Width
+            rawHeight = a4Height
+        case .letter:
+            rawWidth = 612
+            rawHeight = 792
+        case .custom:
+            rawWidth = CGFloat(pdfSettings.customWidth)
+            rawHeight = CGFloat(pdfSettings.customHeight)
+        }
+        let pageWidth = pdfSettings.orientation == .landscape ? rawHeight : rawWidth
+        let pageHeight = pdfSettings.orientation == .landscape ? rawWidth : rawHeight
         let clampedScale = max(0.25, min(2.0, scale))
         let multiplier = 0.6 / clampedScale
-        let lecture = style.lectureLayout
-        let baseWidth: Double
-        if lecture.limitsWidth {
-            let inner = min(1400, max(420, lecture.width))
-            let padding = min(64, max(0, lecture.sidePadding)) * 2
-            baseWidth = inner + padding
-        } else {
-            baseWidth = 960
-        }
-        return max(360, CGFloat((baseWidth * multiplier).rounded()))
+        let contentWidth = max(360, CGFloat((pdfSettings.fixedExportWidth * multiplier).rounded()))
+        return ExportPageSpec(
+            pageWidth: pageWidth,
+            pageHeight: pageHeight,
+            marginTop: CGFloat(pdfSettings.marginTop),
+            marginBottom: CGFloat(pdfSettings.marginBottom),
+            marginLeft: CGFloat(pdfSettings.marginLeft),
+            marginRight: CGFloat(pdfSettings.marginRight),
+            contentWidth: contentWidth,
+            singleLongPage: pdfSettings.paginationStrategy == .singleLongPage
+        )
     }
 
     @MainActor
@@ -900,14 +951,14 @@ private extension MarkdownExportRenderer {
         preferredScheme: ColorScheme?,
         baseURL: URL?,
         scale: Double,
+        editorWidth: CGFloat?,
         isLessonMode: Bool,
         compressesImages: Bool,
         recordStage: ((String) -> Void)?
     ) async throws -> Data {
-        let printableWidth = a4Width - a4Margin * 2
-        let printableHeight = a4Height - a4Margin * 2
-        let contentWidth = exportContentWidth(for: style, scale: scale)
-        let pageContentHeight = (printableHeight / (printableWidth / contentWidth)).rounded()
+        let spec = resolveExportPageSpec(editorWidth: editorWidth, scale: scale)
+        let contentWidth = spec.contentWidth
+        let pageContentHeight = spec.singleLongPage ? 1_000_000 : spec.pageContentHeight
 
         recordStage?("初始化沉浸式 Web 导出引擎")
         let (webView, readyHandler) = try makeImmersiveExportWebView(
@@ -1006,7 +1057,7 @@ private extension MarkdownExportRenderer {
             #endif
             pageImages.append((cgImage, CGSize(width: contentWidth, height: slice.height)))
         }
-        return try composePaginatedA4SnapshotPDF(pageImages: pageImages, backgroundColor: bgColor)
+        return try composePaginatedSnapshotPDF(pageImages: pageImages, spec: spec, backgroundColor: bgColor)
     }
 
     @MainActor
@@ -1016,12 +1067,12 @@ private extension MarkdownExportRenderer {
         preferredScheme: ColorScheme?,
         baseURL: URL?,
         scale: Double,
+        editorWidth: CGFloat?,
         isLessonMode: Bool
     ) throws -> Data {
-        let printableWidth = a4Width - a4Margin * 2
-        let printableHeight = a4Height - a4Margin * 2
-        let contentWidth = exportContentWidth(for: style, scale: scale)
-        let pageContentHeight = (printableHeight / (printableWidth / contentWidth)).rounded()
+        let spec = resolveExportPageSpec(editorWidth: editorWidth, scale: scale)
+        let contentWidth = spec.contentWidth
+        let pageContentHeight = spec.singleLongPage ? 1_000_000 : spec.pageContentHeight
 
         let (webView, readyHandler) = try makeImmersiveExportWebView(
             baseURL: baseURL,
@@ -1123,7 +1174,7 @@ private extension MarkdownExportRenderer {
             let cgImage = try webView.markdownTakeSnapshotSync(configuration: config, timeout: 60)
             pageImages.append((cgImage, CGSize(width: contentWidth, height: slice.height)))
         }
-        return try composePaginatedA4SnapshotPDF(pageImages: pageImages, backgroundColor: bgColor)
+        return try composePaginatedSnapshotPDF(pageImages: pageImages, spec: spec, backgroundColor: bgColor)
     }
 
     static func parseExportPageLayout(
@@ -1158,34 +1209,46 @@ private extension MarkdownExportRenderer {
         )
     }
 
-    static func composePaginatedA4SnapshotPDF(
+    static func composePaginatedSnapshotPDF(
         pageImages: [(CGImage, CGSize)],
+        spec: ExportPageSpec,
         backgroundColor: CGColor
     ) throws -> Data {
         let output = NSMutableData()
-        var mediaBox = CGRect(x: 0, y: 0, width: a4Width, height: a4Height)
+        var initialMediaBox = CGRect(x: 0, y: 0, width: spec.pageWidth, height: spec.pageHeight)
         guard let consumer = CGDataConsumer(data: output as CFMutableData),
-              let context = CGContext(consumer: consumer, mediaBox: &mediaBox, nil) else {
+              let context = CGContext(consumer: consumer, mediaBox: &initialMediaBox, nil) else {
             throw NSError(
                 domain: "MarkdownExportRenderer",
                 code: -12,
                 userInfo: [NSLocalizedDescriptionKey: "无法创建分页 PDF 上下文。"]
             )
         }
-        let printableWidth = a4Width - a4Margin * 2
-        let printableHeight = a4Height - a4Margin * 2
+        let printableWidth = spec.printableWidth
+        let printableHeight = spec.printableHeight
         for (image, sourceSize) in pageImages {
-            context.beginPDFPage(nil)
-            context.setFillColor(backgroundColor)
-            context.fill(mediaBox)
-
             let srcW = max(1, sourceSize.width)
             let srcH = max(1, sourceSize.height)
-            let scale = min(printableWidth / srcW, printableHeight / srcH)
+            let scale: CGFloat
+            let pageBox: CGRect
+            if spec.singleLongPage {
+                scale = printableWidth / srcW
+                let totalH = max(spec.pageHeight, srcH * scale + spec.marginTop + spec.marginBottom)
+                pageBox = CGRect(x: 0, y: 0, width: spec.pageWidth, height: totalH)
+            } else {
+                scale = min(printableWidth / srcW, printableHeight / srcH)
+                pageBox = CGRect(x: 0, y: 0, width: spec.pageWidth, height: spec.pageHeight)
+            }
+            var box = pageBox
+            let pageInfo = [kCGPDFContextMediaBox: Data(bytes: &box, count: MemoryLayout<CGRect>.size)] as CFDictionary
+            context.beginPDFPage(pageInfo)
+            context.setFillColor(backgroundColor)
+            context.fill(pageBox)
+
             let drawW = srcW * scale
             let drawH = srcH * scale
-            let drawX = a4Margin + (printableWidth - drawW) / 2
-            let drawY = a4Height - a4Margin - drawH
+            let drawX = spec.marginLeft + (printableWidth - drawW) / 2
+            let drawY = pageBox.height - spec.marginTop - drawH
 
             context.interpolationQuality = .high
             context.draw(image, in: CGRect(x: drawX, y: drawY, width: drawW, height: drawH))
