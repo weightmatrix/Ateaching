@@ -3923,6 +3923,8 @@ struct MarkdownEditorView: View {
         let readStarted = ContinuousClock.now
         if isLessonPlanMother {
             LessonPlanOpenDiagnostics.record(lessonPlanOpenID, file: fileURL, stage: "读取开始")
+        } else if isLessonLab {
+            TeachingClassStartDiagnostic.recordActive("8.编辑器 loadFile 开始（\(fileURL.lastPathComponent)）")
         }
         do {
             let (rawText, rawData) = try withFileAccess { () -> (String, Data) in
@@ -3930,6 +3932,9 @@ struct MarkdownEditorView: View {
                 guard let text = String(data: data, encoding: .utf8) else { throw CocoaError(.fileReadInapplicableStringEncoding) }
                 markdownDiskDigest = TeachingCloudFileAccess.digest(data)
                 return (text, data)
+            }
+            if isLessonLab && !isLessonPlanMother {
+                TeachingClassStartDiagnostic.recordActive("9.loadFile 读取磁盘完成（UTF-16 \(rawText.utf16.count)）")
             }
             if isLessonPlanMother {
                 if let existing = lessonPlanEditSession {
@@ -3952,6 +3957,8 @@ struct MarkdownEditorView: View {
                 if isLessonPlanMother {
                     LessonPlanOpenDiagnostics.record(lessonPlanOpenID, file: fileURL, stage: "解析完成",
                         detail: "H3 \(document.packages.count)，可见 UTF-16 \(text.utf16.count)", since: parseStarted)
+                } else {
+                    TeachingClassStartDiagnostic.recordActive("10.loadFile 解析随堂文档完成（H3 \(document.packages.count)，可见 UTF-16 \(text.utf16.count)）")
                 }
             } else {
                 text = rawText
@@ -3964,6 +3971,9 @@ struct MarkdownEditorView: View {
             lastKnownFileModificationDate = fileModificationDate()
             saveState = .clean
             scheduleScreenCastPublish(source: text)
+            if isLessonLab && !isLessonPlanMother {
+                TeachingClassStartDiagnostic.recordActive("11.loadFile 写回状态与投屏调度完成")
+            }
             MarkdownEditorPerformanceProbe.end(
                 "MarkdownEditorView.loadFile",
                 start: profileStart,

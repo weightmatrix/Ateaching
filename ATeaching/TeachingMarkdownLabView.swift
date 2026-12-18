@@ -2930,6 +2930,17 @@ nonisolated final class TeachingClassEndDiagnostic: @unchecked Sendable {
 
 final class TeachingClassStartDiagnostic: @unchecked Sendable {
     private static let reportQueue = DispatchQueue(label: "ATeaching.classStartDiagnostic", qos: .utility)
+    private static let activeLock = NSLock()
+    private static var activeInstance: TeachingClassStartDiagnostic?
+
+    static func recordActive(_ name: String) {
+        activeLock.lock()
+        let instance = activeInstance
+        activeLock.unlock()
+        guard let instance, Date().timeIntervalSince(instance.startedAt) < 180 else { return }
+        instance.step(name)
+    }
+
     private let lock = NSLock()
     private let studentName: String
     private let createClassInfo: Bool
@@ -2941,6 +2952,9 @@ final class TeachingClassStartDiagnostic: @unchecked Sendable {
     init(studentName: String, createClassInfo: Bool) {
         self.studentName = studentName
         self.createClassInfo = createClassInfo
+        Self.activeLock.lock()
+        Self.activeInstance = self
+        Self.activeLock.unlock()
     }
 
     func step(_ name: String) {

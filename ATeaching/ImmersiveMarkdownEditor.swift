@@ -350,6 +350,9 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                     "text": parent.source.text, "epoch": epoch, "line": viewport.line, "inset": viewport.inset,
                     "diagramURL": markdownWebAssetURL(fileName: "mermaid.min.js")?.absoluteString ?? ""
                 ]
+                if parent.isLessonLab {
+                    TeachingClassStartDiagnostic.recordActive("12.WebView 发送 immersive.open（len=\(parent.source.text.utf16.count)）")
+                }
                 send("""
                      window.immersive.open(text, epoch, line, diagramURL, nativeMenu, requiresH3ForImages, lessonMode, protectedRows, inset, singleListTableMode);
                      window.immersive.style(properties, dark, lineNumbers, prefixes);
