@@ -993,10 +993,14 @@ private extension MarkdownExportRenderer {
 
         recordStage?("展开完整文档并等待图片与字体")
         var currentHeight: CGFloat = 2400
+        var lastComplete = false
+        var lastMeasuredHeight: CGFloat = 0
         for _ in 0..<14 {
             let info = try await webView.callAsyncJavaScript("return window.immersive.prepareExport();", contentWorld: .page) as? [String: Any]
             let measuredHeight = CGFloat((info?["height"] as? NSNumber)?.doubleValue ?? Double(currentHeight))
             let complete = (info?["complete"] as? Bool) ?? false
+            lastComplete = complete
+            lastMeasuredHeight = measuredHeight
             let neededHeight = max(measuredHeight + 240, complete ? measuredHeight + 64 : currentHeight + 4000)
             if neededHeight > currentHeight + 4 {
                 currentHeight = neededHeight
@@ -1027,11 +1031,15 @@ private extension MarkdownExportRenderer {
             contentWorld: .page
         )
         try await Task.sleep(for: .milliseconds(40))
-        if let finalInfo = try await webView.callAsyncJavaScript("return window.immersive.prepareExport();", contentWorld: .page) as? [String: Any],
-           let finalH = (finalInfo["height"] as? NSNumber)?.doubleValue,
-           CGFloat(finalH) + 64 > webView.frame.height {
-            webView.frame = CGRect(x: 0, y: 0, width: contentWidth, height: CGFloat(finalH) + 64)
-            try await Task.sleep(for: .milliseconds(30))
+        if let finalInfo = try await webView.callAsyncJavaScript("return window.immersive.prepareExport();", contentWorld: .page) as? [String: Any] {
+            lastComplete = (finalInfo["complete"] as? Bool) ?? lastComplete
+            if let finalH = (finalInfo["height"] as? NSNumber)?.doubleValue {
+                lastMeasuredHeight = CGFloat(finalH)
+                if CGFloat(finalH) + 64 > webView.frame.height {
+                    webView.frame = CGRect(x: 0, y: 0, width: contentWidth, height: CGFloat(finalH) + 64)
+                    try await Task.sleep(for: .milliseconds(30))
+                }
+            }
         }
 
         recordStage?("计算自然分页边界")
@@ -1041,8 +1049,10 @@ private extension MarkdownExportRenderer {
             contentWorld: .page
         ) as? [String: Any]
         let (slices, bgColor) = parseExportPageLayout(layoutResult, fallbackHeight: webView.frame.height)
+        let snapshotWidth = resolvedSnapshotWidth(contentWidth: contentWidth)
+        let baselineMem = String(format: "%.1f", currentProcessFootprintMB())
+        recordStage?("分页基线：宽 \(Int(contentWidth))pt / 页高 \(Int(pageContentHeight))pt / 单页长图 \(spec.singleLongPage) / complete \(lastComplete) / 文高 \(Int(lastMeasuredHeight))pt / 帧高 \(Int(webView.frame.height))pt / 页数 \(slices.count) / snapW \(Int(snapshotWidth))pt / 内存 \(baselineMem)MB")
 
-        recordStage?("逐页渲染高清分页 PDF（共 \(slices.count) 页）")
         let useScrollViewport = !spec.singleLongPage && slices.count > 1
         if useScrollViewport {
             let maxSliceHeight = slices.map(\.height).max() ?? pageContentHeight
@@ -1050,35 +1060,43 @@ private extension MarkdownExportRenderer {
             webView.frame = CGRect(x: 0, y: 0, width: contentWidth, height: viewportHeight)
             try await Task.sleep(for: .milliseconds(20))
         }
-        let snapshotWidth = resolvedSnapshotWidth(contentWidth: contentWidth)
         let (output, context) = try makePaginatedPDFContext(spec: spec)
         for (index, slice) in slices.enumerated() {
-            if index == 0 || (index + 1) % 5 == 0 || index + 1 == slices.count {
-                recordStage?("逐页渲染高清分页 PDF（\(index + 1)/\(slices.count) 页）")
+            let shouldLogDetail = index < 5 || (index + 1) % 10 == 0 || index + 1 == slices.count
+            if shouldLogDetail {
+                recordStage?("逐页渲染高清分页 PDF（\(index + 1)/\(slices.count) 页，y=\(Int(slice.y)) h=\(Int(slice.height))）")
             }
             var rectY = slice.y
+            let scrollStart = CFAbsoluteTimeGetCurrent()
             if useScrollViewport {
                 let scrolledY = try await webView.callAsyncJavaScript(
-                    """
-                    window.scrollTo(0, targetY);
-                    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-                    return window.scrollY || 0;
-                    """,
+                    "window.scrollTo(0, targetY); return window.scrollY || 0;",
                     arguments: ["targetY": Double(slice.y)],
                     contentWorld: .page
                 ) as? NSNumber
+                try await Task.sleep(for: .milliseconds(16))
                 rectY = max(0, slice.y - CGFloat(scrolledY?.doubleValue ?? 0))
             }
+            let scrollElapsed = CFAbsoluteTimeGetCurrent() - scrollStart
+
             let config = WKSnapshotConfiguration()
             config.rect = CGRect(x: 0, y: rectY, width: contentWidth, height: slice.height)
             config.snapshotWidth = NSNumber(value: Double(snapshotWidth))
-            let snapshot = try await webView.takeSnapshot(configuration: config)
+            let snapStart = CFAbsoluteTimeGetCurrent()
+            let cgImage: CGImage
+            do {
+                cgImage = try await takeSnapshotWithTimeout(webView, configuration: config, timeoutSeconds: 15)
+            } catch {
+                let mem = String(format: "%.1f", currentProcessFootprintMB())
+                recordStage?("第 \(index + 1)/\(slices.count) 页截图失败或超时（rect=\(Int(rectY))/\(Int(slice.height))，内存 \(mem)MB）：\(error.localizedDescription)")
+                throw error
+            }
+            let snapElapsed = CFAbsoluteTimeGetCurrent() - snapStart
+
+            let drawStart = CFAbsoluteTimeGetCurrent()
+            let pixelW = cgImage.width
+            let pixelH = cgImage.height
             autoreleasepool {
-                #if os(macOS)
-                guard let cgImage = snapshot.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
-                #else
-                guard let cgImage = snapshot.cgImage else { return }
-                #endif
                 drawPaginatedSnapshotPage(
                     context: context,
                     image: cgImage,
@@ -1086,6 +1104,14 @@ private extension MarkdownExportRenderer {
                     spec: spec,
                     backgroundColor: bgColor
                 )
+            }
+            let drawElapsed = CFAbsoluteTimeGetCurrent() - drawStart
+            if shouldLogDetail {
+                let mem = String(format: "%.1f", currentProcessFootprintMB())
+                recordStage?(String(
+                    format: "完成第 %d/%d 页（scroll %.3fs / snap %.3fs / draw %.3fs / %dx%dpx / 内存 %@MB）",
+                    index + 1, slices.count, scrollElapsed, snapElapsed, drawElapsed, pixelW, pixelH, mem
+                ))
             }
         }
         context.closePDF()
@@ -1264,6 +1290,64 @@ private extension MarkdownExportRenderer {
             blue: CGFloat(min(1, max(0, nums[2] / 255))),
             alpha: CGFloat(min(1, max(0, alpha)))
         )
+    }
+
+    static func currentProcessFootprintMB() -> Double {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size) / 4
+        let kerr = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        guard kerr == KERN_SUCCESS else { return -1 }
+        return Double(info.phys_footprint) / (1024 * 1024)
+    }
+
+    @MainActor
+    static func takeSnapshotWithTimeout(
+        _ webView: WKWebView,
+        configuration: WKSnapshotConfiguration,
+        timeoutSeconds: Double
+    ) async throws -> CGImage {
+        try await withCheckedThrowingContinuation { continuation in
+            var resumed = false
+            let timeoutItem = DispatchWorkItem {
+                guard !resumed else { return }
+                resumed = true
+                continuation.resume(throwing: NSError(
+                    domain: "MarkdownExportRenderer",
+                    code: -13,
+                    userInfo: [NSLocalizedDescriptionKey: "单页截图超时（超过 \(Int(timeoutSeconds)) 秒）"]
+                ))
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + timeoutSeconds, execute: timeoutItem)
+            webView.takeSnapshot(with: configuration) { image, error in
+                DispatchQueue.main.async {
+                    guard !resumed else { return }
+                    resumed = true
+                    timeoutItem.cancel()
+                    if let error {
+                        continuation.resume(throwing: error)
+                        return
+                    }
+                    #if os(macOS)
+                    let cgImage = image?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+                    #else
+                    let cgImage = image?.cgImage
+                    #endif
+                    if let cgImage {
+                        continuation.resume(returning: cgImage)
+                    } else {
+                        continuation.resume(throwing: NSError(
+                            domain: "MarkdownExportRenderer",
+                            code: -14,
+                            userInfo: [NSLocalizedDescriptionKey: "单页截图返回空图像"]
+                        ))
+                    }
+                }
+            }
+        }
     }
 
     static func resolvedSnapshotWidth(contentWidth: CGFloat) -> CGFloat {
