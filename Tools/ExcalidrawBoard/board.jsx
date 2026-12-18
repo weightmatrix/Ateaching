@@ -75,12 +75,14 @@ function App() {
         }
         const appState = api.getAppState();
         const files = api.getFiles();
+        const bgColor = appState.viewBackgroundColor;
+        const isTransparent = !bgColor || bgColor === "transparent" || appState.exportBackground === false;
         const blob = await exportToBlob({
           elements,
           appState: {
             ...appState,
-            exportBackground: true,
-            viewBackgroundColor: appState.viewBackgroundColor || "#ffffff",
+            exportBackground: !isTransparent,
+            viewBackgroundColor: isTransparent ? "transparent" : bgColor,
             exportScale: 2,
           },
           files,
@@ -94,7 +96,8 @@ function App() {
           source: "ATeaching",
           elements,
           appState: {
-            viewBackgroundColor: appState.viewBackgroundColor || "#ffffff",
+            viewBackgroundColor: isTransparent ? "transparent" : bgColor,
+            exportBackground: !isTransparent,
             gridSize: appState.gridSize ?? null,
           },
         });
