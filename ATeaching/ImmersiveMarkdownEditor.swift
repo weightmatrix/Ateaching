@@ -447,6 +447,9 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 switch result {
                 case .success where opening:
                     self.openedSource = true
+                    if self.parent.isLessonLab {
+                        TeachingClassStartDiagnostic.recordActive("13.WebView immersive.open 回调完成")
+                    }
                     self.recordOpen("WebKit 打开教案完成", since: started)
                     if let id = self.parent.lessonPlanOpenID { LessonPlanOpenDiagnostics.exportAutomatically(id) }
                 case .success:
@@ -848,6 +851,21 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
             action.targetFrame?.isMainFrame == true && action.request.url == indexURL ? .allow : .cancel
         }
 
+        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            if parent.isLessonLab {
+                TeachingClassStartDiagnostic.recordActive("11a-3.WebView didStartProvisionalNavigation")
+            }
+        }
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            if parent.isLessonLab {
+                TeachingClassStartDiagnostic.recordActive("11a-4.WebView didCommit")
+            }
+        }
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            if parent.isLessonLab {
+                TeachingClassStartDiagnostic.recordActive("11a-5.WebView didFinish")
+            }
+        }
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
             recordSourceDiagnostic(reason: "webkitTerminate", detail: "epoch=\(epoch) openedSource=\(openedSource)")
             fail(openedSource ? "WebKit 已打开后进程退出" : "WebKit 尚未打开时进程退出")
