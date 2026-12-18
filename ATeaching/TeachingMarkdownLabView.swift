@@ -2928,6 +2928,70 @@ nonisolated final class TeachingClassEndDiagnostic: @unchecked Sendable {
     }
 }
 
+final class TeachingClassStartDiagnostic: @unchecked Sendable {
+    private static let reportQueue = DispatchQueue(label: "ATeaching.classStartDiagnostic", qos: .utility)
+    private let lock = NSLock()
+    private let studentName: String
+    private let createClassInfo: Bool
+    private let startedAt = Date()
+    private let timestamp = ISO8601DateFormatter().string(from: Date())
+    private var entries: [String] = []
+    private var currentStep = "初始化"
+
+    init(studentName: String, createClassInfo: Bool) {
+        self.studentName = studentName
+        self.createClassInfo = createClassInfo
+    }
+
+    func step(_ name: String) {
+        lock.lock()
+        let elapsed = String(format: "%.3f", Date().timeIntervalSince(startedAt))
+        currentStep = name
+        entries.append("[+\(elapsed) 秒] \(name)")
+        let report = buildReport(result: "进行中")
+        lock.unlock()
+        Self.reportQueue.async { Self.persist(report) }
+    }
+
+    func finish(_ result: String) {
+        lock.lock()
+        let elapsed = String(format: "%.3f", Date().timeIntervalSince(startedAt))
+        entries.append("[+\(elapsed) 秒] 结束：\(result)")
+        let report = buildReport(result: result)
+        lock.unlock()
+        Self.reportQueue.async { Self.persist(report) }
+    }
+
+    private func buildReport(result: String) -> String {
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "未知"
+        let header = [
+            "# 检测·上课",
+            "",
+            timestamp,
+            "构建：\(build)",
+            "学生：\(studentName)",
+            "模式：\(createClassInfo ? "开课" : "随堂笔记")",
+            "结果：\(result)",
+            "当前步骤：\(currentStep)"
+        ]
+        return (header + [""] + entries).joined(separator: "\n") + "\n"
+    }
+
+    private static func persist(_ report: String) {
+        if let workspace = try? ArchiveStorage.ensureWorkspace(),
+           (try? report.write(to: workspace.appendingPathComponent("检测.md"), atomically: true, encoding: .utf8)) != nil {
+            return
+        }
+        let manager = FileManager.default
+        guard let fallback = try? manager.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                              appropriateFor: nil, create: true).appendingPathComponent("ATeaching") else {
+            return
+        }
+        try? manager.createDirectory(at: fallback, withIntermediateDirectories: true)
+        try? report.write(to: fallback.appendingPathComponent("检测.md"), atomically: true, encoding: .utf8)
+    }
+}
+
 // MARK: - Folder-Level Transaction Lock
 
 actor TeachingMarkdownFolderLock {
@@ -3839,41 +3903,56 @@ struct TeachingMarkdownCourseView: View {
     }
 
     private func startClass(createClassInfo: Bool) async {
-        guard !isPreparingClass else { return }
+        let diag = TeachingClassStartDiagnostic(studentName: student.name, createClassInfo: createClassInfo)
+        diag.step("进入 startClass（isPreparing=\(isPreparingClass) / hasSession=\(TeachingClassSessionCenter.shared.session != nil) / exportPending=\(TeachingClassSessionCenter.shared.isExportPending(for: student.id))）")
+        guard !isPreparingClass else {
+            diag.finish("拦截：isPreparingClass == true")
+            return
+        }
         guard TeachingClassSessionCenter.shared.session == nil else {
             updateStatus = "已有课堂或笔记打开，请先退出当前会话。"
+            diag.finish("拦截：已有课堂或笔记打开")
             return
         }
         guard !TeachingClassSessionCenter.shared.isExportPending(for: student.id) else {
             updateStatus = Self.exportPendingStatus
+            diag.finish("拦截：正在导出中")
             return
         }
         isPreparingClass = true
         updateStatus = nil
         defer { isPreparingClass = false }
         do {
+            diag.step("1.读取学生目录 realStudentFolder")
             let folder = try TeachingMarkdownLabStorage.realStudentFolder(for: student)
+            diag.step("2.解析教案列表 resolvePlansAndDefault（folder=\(folder.lastPathComponent)）")
             let (_, activePlan) = try resolvePlansAndDefault()
+            diag.step("3.等待目录锁 withLock（plan=\(activePlan.lastPathComponent)）")
             let result = try await TeachingMarkdownFolderLock.shared.withLock(folderURL: folder) {
-                try TeachingMarkdownLabStorage.prepareForTeaching(
+                diag.step("4.已拿锁，执行 prepareForTeaching")
+                return try TeachingMarkdownLabStorage.prepareForTeaching(
                     in: folder,
                     studentName: student.name,
                     planURL: activePlan
                 )
             }
+            diag.step("5.prepareForTeaching 完成（completed=\(result.completedCount) updated=\(result.updatedCount) removed=\(result.removedCount)）")
             try Task.checkCancellation()
             guard TeachingClassSessionCenter.shared.session == nil else {
                 updateStatus = "已有课堂或笔记打开，请先退出当前会话。"
+                diag.finish("拦截：prepare 后已有会话")
                 return
             }
             let classDate = createClassInfo ? Date() : nil
             if let reflectionDate = classDate {
+                diag.step("6.读取上次课反与准备当日课反")
                 nextClassReminder = try? TeachingCourseWorkflowService.previousClassReminder(
                     student: student, before: reflectionDate
                 )
                 _ = try TeachingCourseWorkflowService.classInfoFileURL(student: student, on: reflectionDate)
                 TeachingReflectionTrackingStore.start(student.id, at: reflectionDate)
             }
+            diag.step("7.设置 notebookURL 并启动课堂会话（\(result.notebook.lastPathComponent)）")
             reflectionDate = classDate
             notebookEdit = nil
             sessionPackageBaseline = result.baseline
@@ -3904,9 +3983,12 @@ struct TeachingMarkdownCourseView: View {
             if result.removedCount > 0 { parts.append("清理已删母本 \(result.removedCount) 题") }
             if createClassInfo { parts.append("已准备当日课反") }
             updateStatus = (createClassInfo ? "开课就绪：" : "已刷新并打开随堂笔记：") + parts.joined(separator: "，") + "。"
+            diag.finish("成功")
         } catch is CancellationError {
+            diag.finish("取消：CancellationError")
             return
         } catch {
+            diag.finish("失败：\(error.localizedDescription)")
             errorMessage = error.localizedDescription
         }
     }
