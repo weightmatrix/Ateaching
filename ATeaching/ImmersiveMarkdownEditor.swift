@@ -293,6 +293,9 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
             if let directory = Bundle.main.url(forResource: "ImmersiveMarkdown", withExtension: "bundle") {
                 let url = directory.appendingPathComponent("index.html")
                 indexURL = url
+                if parent.isLessonLab {
+                    TeachingClassStartDiagnostic.recordActive("11a-2.WebView loadFileURL（exists=\(FileManager.default.fileExists(atPath: url.path))）")
+                }
                 view.loadFileURL(url, allowingReadAccessTo: directory.deletingLastPathComponent())
             } else {
                 Task { @MainActor [weak self] in self?.fail("缺少沉浸编辑资源") }
@@ -467,6 +470,9 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
         private func fail(_ stage: String, error: Error? = nil) {
             guard webView != nil else { return }
             let detail = error.map(LessonPlanOpenDiagnostics.errorDetails) ?? ""
+            if parent.isLessonLab {
+                TeachingClassStartDiagnostic.recordActive("WebView 失败：\(stage)\(detail.isEmpty ? "" : "（\(detail)）")")
+            }
             recordOpen(stage, detail: detail, since: pageStarted)
             if let id = parent.lessonPlanOpenID { LessonPlanOpenDiagnostics.exportAutomatically(id) }
             parent.commitBridge.commitPendingText()
