@@ -262,11 +262,15 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
         func makeWebView() -> WKWebView {
             pageStarted = .now
             recordOpen("WebKit 初始化")
+            if parent.isLessonLab { TeachingClassStartDiagnostic.recordActive("11a-1a.WKWebViewConfiguration()") }
             let configuration = WKWebViewConfiguration()
+            if parent.isLessonLab { TeachingClassStartDiagnostic.recordActive("11a-1b.websiteDataStore.nonPersistent()") }
             configuration.websiteDataStore = .nonPersistent()
+            if parent.isLessonLab { TeachingClassStartDiagnostic.recordActive("11a-1c.MarkdownLocalImageLoader()") }
             configuration.setURLSchemeHandler(MarkdownLocalImageLoader(documentURL: parent.documentURL),
                                               forURLScheme: "ateaching-md-image")
             configuration.userContentController.add(self, name: "immersive")
+            if parent.isLessonLab { TeachingClassStartDiagnostic.recordActive("11a-1d.ImmersiveMarkdownWebView.init") }
             #if os(macOS)
             let view = ImmersiveMarkdownWebView(frame: .zero, configuration: configuration)
             view.hidesMarkedTextDecoration = parent.isLessonLab
@@ -278,6 +282,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
             #else
             let view = WKWebView(frame: .zero, configuration: configuration)
             #endif
+            if parent.isLessonLab { TeachingClassStartDiagnostic.recordActive("11a-1e.ImmersiveMarkdownWebView.init 完成，查找 Bundle") }
             if parent.isSingleListTable {
                 #if os(macOS)
                 view.setValue(false, forKey: "drawsBackground")
