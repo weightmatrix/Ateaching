@@ -1043,21 +1043,53 @@ private extension MarkdownExportRenderer {
         let (slices, bgColor) = parseExportPageLayout(layoutResult, fallbackHeight: webView.frame.height)
 
         recordStage?("逐页渲染高清分页 PDF（共 \(slices.count) 页）")
-        var pageImages: [(CGImage, CGSize)] = []
-        pageImages.reserveCapacity(slices.count)
-        for slice in slices {
-            let config = WKSnapshotConfiguration()
-            config.rect = CGRect(x: 0, y: slice.y, width: contentWidth, height: slice.height)
-            config.snapshotWidth = NSNumber(value: Double(contentWidth * 2))
-            let snapshot = try await webView.takeSnapshot(configuration: config)
-            #if os(macOS)
-            guard let cgImage = snapshot.cgImage(forProposedRect: nil, context: nil, hints: nil) else { continue }
-            #else
-            guard let cgImage = snapshot.cgImage else { continue }
-            #endif
-            pageImages.append((cgImage, CGSize(width: contentWidth, height: slice.height)))
+        let useScrollViewport = !spec.singleLongPage && slices.count > 1
+        if useScrollViewport {
+            let maxSliceHeight = slices.map(\.height).max() ?? pageContentHeight
+            let viewportHeight = ceil(max(pageContentHeight, maxSliceHeight) + 64)
+            webView.frame = CGRect(x: 0, y: 0, width: contentWidth, height: viewportHeight)
+            try await Task.sleep(for: .milliseconds(20))
         }
-        return try composePaginatedSnapshotPDF(pageImages: pageImages, spec: spec, backgroundColor: bgColor)
+        let snapshotWidth = resolvedSnapshotWidth(contentWidth: contentWidth)
+        let (output, context) = try makePaginatedPDFContext(spec: spec)
+        for (index, slice) in slices.enumerated() {
+            if index == 0 || (index + 1) % 5 == 0 || index + 1 == slices.count {
+                recordStage?("逐页渲染高清分页 PDF（\(index + 1)/\(slices.count) 页）")
+            }
+            var rectY = slice.y
+            if useScrollViewport {
+                let scrolledY = try await webView.callAsyncJavaScript(
+                    """
+                    window.scrollTo(0, targetY);
+                    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                    return window.scrollY || 0;
+                    """,
+                    arguments: ["targetY": Double(slice.y)],
+                    contentWorld: .page
+                ) as? NSNumber
+                rectY = max(0, slice.y - CGFloat(scrolledY?.doubleValue ?? 0))
+            }
+            let config = WKSnapshotConfiguration()
+            config.rect = CGRect(x: 0, y: rectY, width: contentWidth, height: slice.height)
+            config.snapshotWidth = NSNumber(value: Double(snapshotWidth))
+            let snapshot = try await webView.takeSnapshot(configuration: config)
+            autoreleasepool {
+                #if os(macOS)
+                guard let cgImage = snapshot.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+                #else
+                guard let cgImage = snapshot.cgImage else { return }
+                #endif
+                drawPaginatedSnapshotPage(
+                    context: context,
+                    image: cgImage,
+                    sourceSize: CGSize(width: contentWidth, height: slice.height),
+                    spec: spec,
+                    backgroundColor: bgColor
+                )
+            }
+        }
+        context.closePDF()
+        return output as Data
     }
 
     @MainActor
@@ -1165,16 +1197,41 @@ private extension MarkdownExportRenderer {
         ) as? [String: Any]
         let (slices, bgColor) = parseExportPageLayout(layoutResult, fallbackHeight: webView.frame.height)
 
-        var pageImages: [(CGImage, CGSize)] = []
-        pageImages.reserveCapacity(slices.count)
-        for slice in slices {
-            let config = WKSnapshotConfiguration()
-            config.rect = CGRect(x: 0, y: slice.y, width: contentWidth, height: slice.height)
-            config.snapshotWidth = NSNumber(value: Double(contentWidth * 2))
-            let cgImage = try webView.markdownTakeSnapshotSync(configuration: config, timeout: 60)
-            pageImages.append((cgImage, CGSize(width: contentWidth, height: slice.height)))
+        let useScrollViewport = !spec.singleLongPage && slices.count > 1
+        if useScrollViewport {
+            let maxSliceHeight = slices.map(\.height).max() ?? pageContentHeight
+            let viewportHeight = ceil(max(pageContentHeight, maxSliceHeight) + 64)
+            webView.frame = CGRect(x: 0, y: 0, width: contentWidth, height: viewportHeight)
+            RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.02))
         }
-        return try composePaginatedSnapshotPDF(pageImages: pageImages, spec: spec, backgroundColor: bgColor)
+        let snapshotWidth = resolvedSnapshotWidth(contentWidth: contentWidth)
+        let (output, context) = try makePaginatedPDFContext(spec: spec)
+        for slice in slices {
+            var rectY = slice.y
+            if useScrollViewport {
+                let scrolledY = webView.markdownEvaluateJavaScriptSync(
+                    "(() => { window.scrollTo(0, \(Double(slice.y))); return window.scrollY || 0; })()",
+                    timeout: 5
+                ) as? NSNumber
+                RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.016))
+                rectY = max(0, slice.y - CGFloat(scrolledY?.doubleValue ?? 0))
+            }
+            let config = WKSnapshotConfiguration()
+            config.rect = CGRect(x: 0, y: rectY, width: contentWidth, height: slice.height)
+            config.snapshotWidth = NSNumber(value: Double(snapshotWidth))
+            let cgImage = try webView.markdownTakeSnapshotSync(configuration: config, timeout: 60)
+            autoreleasepool {
+                drawPaginatedSnapshotPage(
+                    context: context,
+                    image: cgImage,
+                    sourceSize: CGSize(width: contentWidth, height: slice.height),
+                    spec: spec,
+                    backgroundColor: bgColor
+                )
+            }
+        }
+        context.closePDF()
+        return output as Data
     }
 
     static func parseExportPageLayout(
@@ -1209,11 +1266,16 @@ private extension MarkdownExportRenderer {
         )
     }
 
-    static func composePaginatedSnapshotPDF(
-        pageImages: [(CGImage, CGSize)],
-        spec: ExportPageSpec,
-        backgroundColor: CGColor
-    ) throws -> Data {
+    static func resolvedSnapshotWidth(contentWidth: CGFloat) -> CGFloat {
+        #if os(macOS)
+        let backingScale = max(1.0, NSScreen.main?.backingScaleFactor ?? 2.0)
+        #else
+        let backingScale = max(1.0, UIScreen.main.scale)
+        #endif
+        return contentWidth * max(1.0, 2.0 / backingScale)
+    }
+
+    static func makePaginatedPDFContext(spec: ExportPageSpec) throws -> (NSMutableData, CGContext) {
         let output = NSMutableData()
         var initialMediaBox = CGRect(x: 0, y: 0, width: spec.pageWidth, height: spec.pageHeight)
         guard let consumer = CGDataConsumer(data: output as CFMutableData),
@@ -1224,38 +1286,65 @@ private extension MarkdownExportRenderer {
                 userInfo: [NSLocalizedDescriptionKey: "无法创建分页 PDF 上下文。"]
             )
         }
+        return (output, context)
+    }
+
+    static func drawPaginatedSnapshotPage(
+        context: CGContext,
+        image: CGImage,
+        sourceSize: CGSize,
+        spec: ExportPageSpec,
+        backgroundColor: CGColor
+    ) {
         let printableWidth = spec.printableWidth
         let printableHeight = spec.printableHeight
+        let srcW = max(1, sourceSize.width)
+        let srcH = max(1, sourceSize.height)
+        let scale: CGFloat
+        let pageBox: CGRect
+        if spec.singleLongPage {
+            scale = printableWidth / srcW
+            let totalH = max(spec.pageHeight, srcH * scale + spec.marginTop + spec.marginBottom)
+            pageBox = CGRect(x: 0, y: 0, width: spec.pageWidth, height: totalH)
+        } else {
+            scale = min(printableWidth / srcW, printableHeight / srcH)
+            pageBox = CGRect(x: 0, y: 0, width: spec.pageWidth, height: spec.pageHeight)
+        }
+        var box = pageBox
+        let pageInfo = [kCGPDFContextMediaBox: Data(bytes: &box, count: MemoryLayout<CGRect>.size)] as CFDictionary
+        context.beginPDFPage(pageInfo)
+        context.setFillColor(backgroundColor)
+        context.fill(pageBox)
+
+        let drawW = srcW * scale
+        let drawH = srcH * scale
+        let drawX = spec.marginLeft + (printableWidth - drawW) / 2
+        let drawY = pageBox.height - spec.marginTop - drawH
+
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: drawX, y: drawY, width: drawW, height: drawH))
+        context.endPDFPage()
+    }
+
+    static func composePaginatedSnapshotPDF(
+        pageImages: [(CGImage, CGSize)],
+        spec: ExportPageSpec,
+        backgroundColor: CGColor
+    ) throws -> Data {
+        let (output, context) = try makePaginatedPDFContext(spec: spec)
         for (image, sourceSize) in pageImages {
-            let srcW = max(1, sourceSize.width)
-            let srcH = max(1, sourceSize.height)
-            let scale: CGFloat
-            let pageBox: CGRect
-            if spec.singleLongPage {
-                scale = printableWidth / srcW
-                let totalH = max(spec.pageHeight, srcH * scale + spec.marginTop + spec.marginBottom)
-                pageBox = CGRect(x: 0, y: 0, width: spec.pageWidth, height: totalH)
-            } else {
-                scale = min(printableWidth / srcW, printableHeight / srcH)
-                pageBox = CGRect(x: 0, y: 0, width: spec.pageWidth, height: spec.pageHeight)
-            }
-            var box = pageBox
-            let pageInfo = [kCGPDFContextMediaBox: Data(bytes: &box, count: MemoryLayout<CGRect>.size)] as CFDictionary
-            context.beginPDFPage(pageInfo)
-            context.setFillColor(backgroundColor)
-            context.fill(pageBox)
-
-            let drawW = srcW * scale
-            let drawH = srcH * scale
-            let drawX = spec.marginLeft + (printableWidth - drawW) / 2
-            let drawY = pageBox.height - spec.marginTop - drawH
-
-            context.interpolationQuality = .high
-            context.draw(image, in: CGRect(x: drawX, y: drawY, width: drawW, height: drawH))
-            context.endPDFPage()
+            drawPaginatedSnapshotPage(
+                context: context,
+                image: image,
+                sourceSize: sourceSize,
+                spec: spec,
+                backgroundColor: bgColorFallback(backgroundColor)
+            )
         }
         context.closePDF()
         return output as Data
     }
+
+    private static func bgColorFallback(_ color: CGColor) -> CGColor { color }
 }
 #endif
