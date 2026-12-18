@@ -2340,7 +2340,6 @@ struct MarkdownEditorView: View {
         let onError: (Error) -> Void
         var afterSave: ((String) throws -> Void)? = nil
         var reloadAfterSave = false
-        var recordStage: ((String) -> Void)? = nil
     }
 
     let fileURL: URL
@@ -2979,28 +2978,21 @@ struct MarkdownEditorView: View {
                 guard markdownDiskDigest != nil, !isLessonLab || lessonDocument != nil else {
                     throw CocoaError(.fileReadUnknown)
                 }
-                sourceEdit.recordStage?("保存随堂笔记 / 1.提交编辑器待同步文本")
                 textKit2CommitBridge.commitPendingText()
                 if let lessonDocument {
-                    sourceEdit.recordStage?("保存随堂笔记 / 2.组装源文本")
                     let prepared = try lessonDocument.storingEditorText(markdownText)
-                    sourceEdit.recordStage?("保存随堂笔记 / 3.去空行并重解析文档")
                     let updated = try TeachingMarkdownLabDocument(source: sourceEdit.apply(prepared.source))
-                    sourceEdit.recordStage?("保存随堂笔记 / 4.写回编辑器状态")
                     self.lessonDocument = updated
                     markdownSource.text = updated.editorText
                 } else {
-                    sourceEdit.recordStage?("保存随堂笔记 / 3.去空行并写回文本")
                     markdownSource.text = try sourceEdit.apply(markdownText)
                 }
-                sourceEdit.recordStage?("保存随堂笔记 / 5.写入磁盘与iCloud")
                 saveFile()
                 guard saveState == .clean else {
                     throw NSError(domain: "MarkdownEditor", code: 1, userInfo: [
                         NSLocalizedDescriptionKey: cloudFileError.isEmpty ? "随堂笔记尚未保存。" : cloudFileError
                     ])
                 }
-                sourceEdit.recordStage?("保存随堂笔记 / 6.进入afterSave回调")
                 try sourceEdit.afterSave?(markdownText)
                 if sourceEdit.reloadAfterSave { loadFile() }
             } catch {
