@@ -4379,7 +4379,7 @@ struct TeachingMarkdownCourseView: View {
                     #endif
                 }
             }
-        })
+        }, recordStage: { diagnostic.stage($0) })
     }
 
     private var canNavigateToParentDirectory: Bool {
