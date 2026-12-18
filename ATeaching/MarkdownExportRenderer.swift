@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import CoreGraphics
+import ImageIO
 
 #if os(macOS) || os(iOS)
 import WebKit
@@ -1373,6 +1374,27 @@ private extension MarkdownExportRenderer {
         return (output, context)
     }
 
+    static func jpegBackedImage(from image: CGImage, quality: CGFloat = 0.82) -> CGImage? {
+        let data = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(data as CFMutableData, "public.jpeg" as CFString, 1, nil) else {
+            return nil
+        }
+        let options: [CFString: Any] = [
+            kCGImageDestinationLossyCompressionQuality: quality
+        ]
+        CGImageDestinationAddImage(dest, image, options as CFDictionary)
+        guard CGImageDestinationFinalize(dest),
+              let provider = CGDataProvider(data: data as CFData) else {
+            return nil
+        }
+        return CGImage(
+            jpegDataProviderSource: provider,
+            decode: nil,
+            shouldInterpolate: true,
+            intent: .defaultIntent
+        )
+    }
+
     static func drawPaginatedSnapshotPage(
         context: CGContext,
         image: CGImage,
@@ -1405,8 +1427,9 @@ private extension MarkdownExportRenderer {
         let drawX = spec.marginLeft + (printableWidth - drawW) / 2
         let drawY = pageBox.height - spec.marginTop - drawH
 
+        let drawImage = jpegBackedImage(from: image) ?? image
         context.interpolationQuality = .high
-        context.draw(image, in: CGRect(x: drawX, y: drawY, width: drawW, height: drawH))
+        context.draw(drawImage, in: CGRect(x: drawX, y: drawY, width: drawW, height: drawH))
         context.endPDFPage()
     }
 
