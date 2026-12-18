@@ -169,7 +169,12 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     #if os(macOS)
-    func makeNSView(context: Context) -> WKWebView { context.coordinator.makeWebView() }
+    func makeNSView(context: Context) -> WKWebView {
+        if isLessonLab {
+            TeachingClassStartDiagnostic.recordActive("11a.WebView makeNSView")
+        }
+        return context.coordinator.makeWebView()
+    }
     func updateNSView(_ view: WKWebView, context: Context) { context.coordinator.update(self) }
     static func dismantleNSView(_ view: WKWebView, coordinator: Coordinator) { coordinator.close() }
     #else
@@ -328,6 +333,9 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
             let styleArguments = opensSource || updatesStyle ? documentStyleArguments() : [:]
             let lessonDocumentChanged = parent.lessonDocument?.source != lastProtectedH3DocumentSource
             if opensSource {
+                if parent.isLessonLab {
+                    TeachingClassStartDiagnostic.recordActive("11c.sync 进入 opensSource（len=\(parent.source.text.utf16.count)）")
+                }
                 let protectedRows = parent.lessonDocument?.protectedH3EditorLines(in: parent.source.text) ?? []
                 epoch += 1
                 editableSource = NSMutableString(string: parent.source.text)
@@ -351,7 +359,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                     "diagramURL": markdownWebAssetURL(fileName: "mermaid.min.js")?.absoluteString ?? ""
                 ]
                 if parent.isLessonLab {
-                    TeachingClassStartDiagnostic.recordActive("12.WebView 发送 immersive.open（len=\(parent.source.text.utf16.count)）")
+                    TeachingClassStartDiagnostic.recordActive("12.WebView 发送 immersive.open（len=\(parent.source.text.utf16.count)，protectedRows=\(protectedRows.count)）")
                 }
                 send("""
                      window.immersive.open(text, epoch, line, diagramURL, nativeMenu, requiresH3ForImages, lessonMode, protectedRows, inset, singleListTableMode);
@@ -471,6 +479,9 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
             if kind == "ready", !ready {
                 timeout?.cancel()
                 ready = true
+                if parent.isLessonLab {
+                    TeachingClassStartDiagnostic.recordActive("11b.WebView 收到 JS ready（lessonPlanSourceReady=\(parent.lessonPlanSourceReady)）")
+                }
                 recordOpen("WebKit 已就绪", since: pageStarted)
                 parent.commitBridge.commitHandler = { [weak self] in self?.publishSource() }
                 parent.commitBridge.readInsertionLine = { [weak self] in
