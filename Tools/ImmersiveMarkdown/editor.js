@@ -2217,7 +2217,17 @@ window.immersive = {
     ))
     const totalWidth = Math.ceil(Math.max(document.documentElement.clientWidth, rect.width, 1))
     const complete = editor.viewport.from === 0 && editor.viewport.to >= editor.state.doc.length
-    return {width: totalWidth, height: totalHeight, complete}
+    return {
+      width: totalWidth,
+      height: totalHeight,
+      complete,
+      vpFrom: editor.viewport.from,
+      vpTo: editor.viewport.to,
+      docLen: editor.state.doc.length,
+      contentH: Math.ceil(editor.contentHeight),
+      rectH: Math.ceil(rect.height),
+      winH: window.innerHeight
+    }
   },
   exportPageRects(pageContentHeight) {
     const maxH = Math.max(120, Number(pageContentHeight) || 1000)
