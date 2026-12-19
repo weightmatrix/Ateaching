@@ -1210,6 +1210,10 @@ private extension MarkdownExportRenderer {
         }
 
         recordStage?("计算自然分页边界")
+        _ = try await webView.callAsyncJavaScript(
+            "return window.immersive.freezeExportDOM ? window.immersive.freezeExportDOM() : false;",
+            contentWorld: .page
+        )
         let layoutResult = try await webView.callAsyncJavaScript(
             "return window.immersive.exportPageRects(pageHeight);",
             arguments: ["pageHeight": Double(pageContentHeight)],

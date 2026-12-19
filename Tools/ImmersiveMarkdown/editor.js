@@ -2239,12 +2239,37 @@ window.immersive = {
       raf: window.__ateachingExportRafCount
     }
   },
+  freezeExportDOM() {
+    if (!editor) return false
+    const editorDOM = editor.dom
+    const parent = editorDOM.parentNode
+    if (!parent) return false
+    const clone = editorDOM.cloneNode(true)
+    clone.querySelectorAll(".cm-cursorLayer, .cm-selectionLayer, .cm-announce").forEach(node => node.remove())
+    clone.querySelectorAll("[contenteditable]").forEach(node => node.removeAttribute("contenteditable"))
+    clone.style.height = "auto"
+    clone.style.overflow = "visible"
+    const scroller = clone.querySelector(".cm-scroller")
+    if (scroller) {
+      scroller.style.height = "auto"
+      scroller.style.overflow = "visible"
+    }
+    editor.destroy()
+    editor = null
+    parent.replaceChildren(clone)
+    document.documentElement.style.height = "auto"
+    document.documentElement.style.overflow = "auto"
+    document.body.style.height = "auto"
+    document.body.style.overflow = "auto"
+    return true
+  },
   exportPageRects(pageContentHeight) {
     const maxH = Math.max(120, Number(pageContentHeight) || 1000)
     const scrollY = window.scrollY || 0
     const lines = Array.from(document.querySelectorAll(".cm-content > .cm-line, .cm-content > .cm-widgetBuffer, .cm-content > div"))
       .filter(el => el.classList.contains("cm-line") || el.classList.contains("md-table-wrap") || el.classList.contains("md-diagram") || el.classList.contains("md-math-block"))
-    const contentRect = editor?.contentDOM?.getBoundingClientRect()
+    const contentEl = editor?.contentDOM || document.querySelector(".cm-content")
+    const contentRect = contentEl?.getBoundingClientRect()
     const totalHeight = Math.ceil(Math.max(
       contentRect ? contentRect.height + 24 : 0,
       editor ? editor.contentHeight + 32 : 0
