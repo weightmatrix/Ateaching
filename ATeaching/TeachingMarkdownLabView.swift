@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 
 struct TeachingMarkdownLabClassroom {
@@ -2583,56 +2584,72 @@ nonisolated enum TeachingMarkdownLabStorage {
             classroomPDFSections(source, defaultTitle: TeachingMarkdownFileName.stem(notebookURL))
         }.value
         diagnostic.note("按天份数：\(sections.count)")
-        let expectedNames: [(index: Int, fileName: String, utf16Count: Int)] = sections.enumerated().map { index, section in
+        let styleData = (try? JSONSerialization.data(
+            withJSONObject: style.immersiveWebStyleArguments(dark: false),
+            options: [.sortedKeys]
+        )) ?? Data()
+        let styleFingerprint = SHA256.hash(data: styleData).map { String(format: "%02x", $0) }.joined()
+        let sectionPlans: [(index: Int, fileName: String, content: String, hash: String)] = sections.enumerated().map { index, section in
             let safeTitle = sanitizeExportFilename(section.title)
             let prefix = String(format: "%02d-%@", index + 1, safeTitle.isEmpty ? "第\(index + 1)部分" : safeTitle)
-            return (index + 1, "\(prefix).PDF", section.content.utf16.count)
+            let fileName = "\(prefix).PDF"
+            let payload = Data("v1-jpeg|\(styleFingerprint)|\(section.content)".utf8)
+            let hash = SHA256.hash(data: payload).map { String(format: "%02x", $0) }.joined()
+            return (index + 1, fileName, section.content, hash)
         }
+        var reusableNames: Set<String> = []
         try? await writeClassroomExport(to: syncPath, studentName: student.name, diagnostic: diagnostic) { target in
             let fm = FileManager.default
-            var existingCount = 0
-            var existingBytes: Int64 = 0
-            var details: [String] = []
-            let formatter = ISO8601DateFormatter()
-            for item in expectedNames {
-                let url = target.split.appendingPathComponent(item.fileName)
-                if let attrs = try? fm.attributesOfItem(atPath: url.path),
-                   let size = (attrs[.size] as? NSNumber)?.int64Value {
-                    existingCount += 1
-                    existingBytes += size
-                    let mtime = (attrs[.modificationDate] as? Date).map { formatter.string(from: $0) } ?? "?"
-                    details.append("#\(item.index) 已有(\(size)B,\(mtime),len=\(item.utf16Count))")
-                } else {
-                    details.append("#\(item.index) 缺失(len=\(item.utf16Count))")
+            let oldManifest = TeachingCourseWorkflowService.readNotebookSplitManifest(at: target.split)
+            var matched: Set<String> = []
+            for plan in sectionPlans {
+                let url = target.split.appendingPathComponent(plan.fileName)
+                guard oldManifest[plan.fileName] == plan.hash,
+                      let attrs = try? fm.attributesOfItem(atPath: url.path),
+                      let size = (attrs[.size] as? NSNumber)?.int64Value,
+                      size > 0 else {
+                    continue
                 }
+                matched.insert(plan.fileName)
             }
-            diagnostic.note("按天现状：已有 \(existingCount)/\(expectedNames.count)（共 \(existingBytes) 字节）｜" + details.joined(separator: "; "))
+            reusableNames = matched
         }
-        var files: [TeachingNotebookExportFile] = []
-        for (index, section) in sections.enumerated() {
-            let safeTitle = sanitizeExportFilename(section.title)
-            let prefix = String(format: "%02d-%@", index + 1, safeTitle.isEmpty ? "第\(index + 1)部分" : safeTitle)
+        diagnostic.note("按天增量：跳过 \(reusableNames.count)/\(sectionPlans.count) 份，需重导 \(sectionPlans.count - reusableNames.count) 份")
+        var updatedFiles: [TeachingNotebookExportFile] = []
+        var newManifest: [String: String] = [:]
+        for plan in sectionPlans {
+            newManifest[plan.fileName] = plan.hash
+            if reusableNames.contains(plan.fileName) {
+                continue
+            }
             let sectionPDF: Data
-            if section.content == source {
-                diagnostic.stage("按天 PDF \(index + 1)/\(sections.count) / 复用整份")
+            if plan.content == source {
+                diagnostic.stage("按天 PDF \(plan.index)/\(sectionPlans.count) / 复用整份")
                 sectionPDF = pdf
             } else {
                 sectionPDF = try await (MarkdownExportRenderer.renderLesson(
-                    source: section.content, style: style, baseURL: baseURL, lightweight: true
+                    source: plan.content, style: style, baseURL: baseURL, lightweight: true
                 ) {
-                    diagnostic.stage("按天 PDF \(index + 1)/\(sections.count) / \($0)")
+                    diagnostic.stage("按天 PDF \(plan.index)/\(sectionPlans.count) / \($0)")
                 }).pdf
             }
-            diagnostic.note("按天 PDF \(index + 1)：\(sectionPDF.count) 字节")
+            diagnostic.note("按天 PDF \(plan.index)：\(sectionPDF.count) 字节")
             guard sectionPDF.starts(with: Data("%PDF-".utf8)) else { throw CocoaError(.fileWriteUnknown) }
-            files.append(TeachingNotebookExportFile(fileName: "\(prefix).PDF", data: sectionPDF))
+            updatedFiles.append(TeachingNotebookExportFile(fileName: plan.fileName, data: sectionPDF))
         }
-        let splitFiles = files
+        let splitUpdates = updatedFiles
+        let expectedFileNames = Set(sectionPlans.map(\.fileName))
+        let finalManifest = newManifest
         diagnostic.stage("写入按天 PDF")
         try await writeClassroomExport(to: syncPath, studentName: student.name, diagnostic: diagnostic) { target in
-            try TeachingCourseWorkflowService.replaceNotebookSplitExport(at: target.split, files: splitFiles)
+            try TeachingCourseWorkflowService.updateNotebookSplitExport(
+                at: target.split,
+                updatedFiles: splitUpdates,
+                expectedFileNames: expectedFileNames,
+                manifest: finalManifest
+            )
         }
-        return splitFiles.count
+        return sectionPlans.count
     }
 
     @MainActor

@@ -3489,6 +3489,63 @@ nonisolated enum TeachingCourseWorkflowService {
         }
     }
 
+    static let splitExportManifestFileName = ".ateaching-split-manifest.json"
+
+    static func readNotebookSplitManifest(at destinationURL: URL) -> [String: String] {
+        let manifestURL = destinationURL.appendingPathComponent(splitExportManifestFileName, isDirectory: false)
+        guard let data = try? Data(contentsOf: manifestURL),
+              let decoded = try? JSONDecoder().decode([String: String].self, from: data) else {
+            return [:]
+        }
+        return decoded
+    }
+
+    /// 增量更新按天 PDF 目录：仅写入本次重导的文件，清理已不存在的旧 PDF，并原子更新哈希清单。
+    static func updateNotebookSplitExport(
+        at destinationURL: URL,
+        updatedFiles: [TeachingNotebookExportFile],
+        expectedFileNames: Set<String>,
+        manifest: [String: String]
+    ) throws {
+        guard !expectedFileNames.isEmpty else {
+            throw NSError(
+                domain: "TeachingCourseWorkflowService",
+                code: -41,
+                userInfo: [NSLocalizedDescriptionKey: "PDF分文件导出为空。"]
+            )
+        }
+        let fileManager = FileManager.default
+        try fileManager.createDirectory(at: destinationURL, withIntermediateDirectories: true)
+        for file in updatedFiles {
+            let safeName = URL(fileURLWithPath: file.fileName).lastPathComponent
+            guard !safeName.isEmpty, safeName == file.fileName, !file.data.isEmpty else {
+                throw NSError(
+                    domain: "TeachingCourseWorkflowService",
+                    code: -42,
+                    userInfo: [NSLocalizedDescriptionKey: "PDF分文件内容或文件名无效：\(file.fileName)"]
+                )
+            }
+            try file.data.write(
+                to: destinationURL.appendingPathComponent(safeName, isDirectory: false),
+                options: .atomic
+            )
+        }
+        if let existing = try? fileManager.contentsOfDirectory(atPath: destinationURL.path) {
+            for name in existing {
+                guard name.lowercased().hasSuffix(".pdf"), !expectedFileNames.contains(name) else { continue }
+                try? fileManager.removeItem(at: destinationURL.appendingPathComponent(name, isDirectory: false))
+            }
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        if let manifestData = try? encoder.encode(manifest) {
+            try manifestData.write(
+                to: destinationURL.appendingPathComponent(splitExportManifestFileName, isDirectory: false),
+                options: .atomic
+            )
+        }
+    }
+
     private nonisolated static func runStudentFolderTransaction<T>(
         student: TeachingStudentItem,
         operation: String,
