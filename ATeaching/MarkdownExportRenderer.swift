@@ -1015,15 +1015,15 @@ private extension MarkdownExportRenderer {
             lastHeightDelta = measuredHeight - lastMeasuredHeight
             lastComplete = complete
             lastMeasuredHeight = measuredHeight
-            let neededHeight = max(measuredHeight + 240, complete ? measuredHeight + 64 : currentHeight + 4000)
+            let neededHeight = max(measuredHeight + 240, complete ? measuredHeight + 64 : max(currentHeight + 8000, currentHeight * 2))
             if neededHeight > currentHeight + 4 {
                 currentHeight = neededHeight
                 webView.frame = CGRect(x: 0, y: 0, width: contentWidth, height: currentHeight)
-                try await Task.sleep(for: .milliseconds(35))
+                try await Task.sleep(for: .milliseconds(20))
             } else if !complete {
-                currentHeight += 4000
+                currentHeight = max(currentHeight + 8000, currentHeight * 2)
                 webView.frame = CGRect(x: 0, y: 0, width: contentWidth, height: currentHeight)
-                try await Task.sleep(for: .milliseconds(35))
+                try await Task.sleep(for: .milliseconds(20))
             } else {
                 expandExitReason = "complete"
                 break

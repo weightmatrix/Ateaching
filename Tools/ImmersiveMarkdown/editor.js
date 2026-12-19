@@ -2209,6 +2209,9 @@ window.immersive = {
     ensureSyntaxTree(editor.state, editor.state.doc.length, 5000)
     editor.dispatch({effects: refreshPreviewDecorations.of(null)})
     editor.requestMeasure()
+    if (typeof editor.measure === "function") {
+      editor.measure(true)
+    }
     const root = editor.contentDOM
     const rect = root.getBoundingClientRect()
     const totalHeight = Math.ceil(Math.max(
