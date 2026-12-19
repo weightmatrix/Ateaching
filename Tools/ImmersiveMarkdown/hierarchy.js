@@ -160,8 +160,16 @@ export function classroomMarker(state, line, includeQuotes = true) {
 
 export const classroomPlainMarker = "<!-- ateaching:plain -->"
 
+const setextUnderlinePattern = /^[ \t]{0,3}(?:=+|-+)[ \t]*$/m
+
 function classroomNormalization(state, ranges) {
   if (!ranges.length) return []
+  const hasCandidate = ranges.some(({from, to}) => {
+    const start = state.doc.lineAt(from).from
+    const end = state.doc.lineAt(to).to
+    return setextUnderlinePattern.test(state.sliceDoc(start, end))
+  })
+  if (!hasCandidate) return []
   const end = ranges.at(-1).to
   const tree = ensureSyntaxTree(state, end, 60) ?? syntaxTree(state)
   const changes = new Map()
