@@ -2576,12 +2576,12 @@ nonisolated enum TeachingMarkdownLabStorage {
             let safeTitle = sanitizeExportFilename(section.title)
             let prefix = String(format: "%02d-%@", index + 1, safeTitle.isEmpty ? "第\(index + 1)部分" : safeTitle)
             let fileName = "\(prefix).PDF"
-            let payload = Data("v5-vector-\(qualityPreset.rawValue)|\(styleFingerprint)|\(section.content)".utf8)
+            let payload = Data("v6-vector-\(qualityPreset.rawValue)|\(styleFingerprint)|\(section.content)".utf8)
             let hash = SHA256.hash(data: payload).map { String(format: "%02x", $0) }.joined()
             return (index + 1, fileName, section.content, hash)
         }
         let fullPDFHash = SHA256.hash(
-            data: Data("v5-vector-full-pdf-\(qualityPreset.rawValue)|\(styleFingerprint)|\(source)".utf8)
+            data: Data("v6-vector-full-pdf-\(qualityPreset.rawValue)|\(styleFingerprint)|\(source)".utf8)
         ).map { String(format: "%02x", $0) }.joined()
         let fullHTMLHash = SHA256.hash(
             data: Data("v3-immersive-html|\(styleFingerprint)|\(source)".utf8)

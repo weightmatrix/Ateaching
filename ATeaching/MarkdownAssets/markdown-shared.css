@@ -90,6 +90,21 @@
     color-mix(in srgb, currentColor 4%, transparent));
   pointer-events: none;
 }
+html.md-export-mode {
+  --md-highlight-ink: color-mix(in srgb, var(--md-highlight-color, #F0C847) 58%, var(--paper, #ffffff));
+  --md-highlight-brush: color-mix(in srgb, var(--md-highlight-color, #F0C847) 62%, var(--paper, #ffffff));
+  --md-highlight-glow: color-mix(in srgb, var(--md-highlight-color, #F0C847) 50%, var(--paper, #ffffff));
+  --md-highlight-marker: linear-gradient(var(--paper, #ffffff) 63%, var(--md-highlight-color, #F0C847) 63% 92%, var(--paper, #ffffff) 92%);
+}
+html.md-export-mode :is(#md-root [data-md-layout], .cm-editor .md-level-layout) {
+  isolation: isolate;
+}
+html.md-export-mode :is(#md-root [data-md-layout], .cm-editor .md-level-layout)::after {
+  background: linear-gradient(to right,
+    color-mix(in srgb, currentColor 28%, var(--paper, #ffffff)),
+    color-mix(in srgb, currentColor 14%, var(--paper, #ffffff)) min(40%, 7em),
+    color-mix(in srgb, currentColor 4%, var(--paper, #ffffff)));
+}
 .cm-editor .md-level-layout {
   --md-band-start: calc(6px + var(--md-indent, 0px));
 }
