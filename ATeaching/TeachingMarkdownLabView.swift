@@ -2583,6 +2583,31 @@ nonisolated enum TeachingMarkdownLabStorage {
             classroomPDFSections(source, defaultTitle: TeachingMarkdownFileName.stem(notebookURL))
         }.value
         diagnostic.note("按天份数：\(sections.count)")
+        let expectedNames: [(index: Int, fileName: String, utf16Count: Int)] = sections.enumerated().map { index, section in
+            let safeTitle = sanitizeExportFilename(section.title)
+            let prefix = String(format: "%02d-%@", index + 1, safeTitle.isEmpty ? "第\(index + 1)部分" : safeTitle)
+            return (index + 1, "\(prefix).PDF", section.content.utf16.count)
+        }
+        try? await writeClassroomExport(to: syncPath, studentName: student.name, diagnostic: diagnostic) { target in
+            let fm = FileManager.default
+            var existingCount = 0
+            var existingBytes: Int64 = 0
+            var details: [String] = []
+            let formatter = ISO8601DateFormatter()
+            for item in expectedNames {
+                let url = target.split.appendingPathComponent(item.fileName)
+                if let attrs = try? fm.attributesOfItem(atPath: url.path),
+                   let size = (attrs[.size] as? NSNumber)?.int64Value {
+                    existingCount += 1
+                    existingBytes += size
+                    let mtime = (attrs[.modificationDate] as? Date).map { formatter.string(from: $0) } ?? "?"
+                    details.append("#\(item.index) 已有(\(size)B,\(mtime),len=\(item.utf16Count))")
+                } else {
+                    details.append("#\(item.index) 缺失(len=\(item.utf16Count))")
+                }
+            }
+            diagnostic.note("按天现状：已有 \(existingCount)/\(expectedNames.count)（共 \(existingBytes) 字节）｜" + details.joined(separator: "; "))
+        }
         var files: [TeachingNotebookExportFile] = []
         for (index, section) in sections.enumerated() {
             let safeTitle = sanitizeExportFilename(section.title)
