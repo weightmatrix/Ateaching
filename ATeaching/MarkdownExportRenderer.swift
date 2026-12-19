@@ -1370,39 +1370,25 @@ private extension MarkdownExportRenderer {
             RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.03))
         }
 
+        _ = webView.markdownEvaluateJavaScriptSync(
+            "window.immersive.freezeExportDOM ? window.immersive.freezeExportDOM() : false",
+            timeout: 10
+        )
         let layoutResult = webView.markdownEvaluateJavaScriptSync(
             "window.immersive.exportPageRects(\(Double(pageContentHeight)))",
             timeout: 10
         ) as? [String: Any]
         let (slices, bgColor) = parseExportPageLayout(layoutResult, fallbackHeight: webView.frame.height)
 
-        let useScrollViewport = !spec.singleLongPage && slices.count > 1
-        if useScrollViewport {
-            let maxSliceHeight = slices.map(\.height).max() ?? pageContentHeight
-            let viewportHeight = ceil(max(pageContentHeight, maxSliceHeight) + 64)
-            webView.frame = CGRect(x: 0, y: 0, width: contentWidth, height: viewportHeight)
-            RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.02))
-        }
-        let snapshotWidth = resolvedSnapshotWidth(contentWidth: contentWidth)
         let (output, context) = try makePaginatedPDFContext(spec: spec)
         for slice in slices {
-            var rectY = slice.y
-            if useScrollViewport {
-                let scrolledY = webView.markdownEvaluateJavaScriptSync(
-                    "(() => { window.scrollTo(0, \(Double(slice.y))); return window.scrollY || 0; })()",
-                    timeout: 5
-                ) as? NSNumber
-                RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.016))
-                rectY = max(0, slice.y - CGFloat(scrolledY?.doubleValue ?? 0))
-            }
-            let config = WKSnapshotConfiguration()
-            config.rect = CGRect(x: 0, y: rectY, width: contentWidth, height: slice.height)
-            config.snapshotWidth = NSNumber(value: Double(snapshotWidth))
-            let cgImage = try webView.markdownTakeSnapshotSync(configuration: config, timeout: 60)
+            let pdfConfig = WKPDFConfiguration()
+            pdfConfig.rect = CGRect(x: 0, y: slice.y, width: contentWidth, height: slice.height)
+            let slicePDFData = try createPDFSync(webView: webView, configuration: pdfConfig, timeout: 60)
             autoreleasepool {
-                drawPaginatedSnapshotPage(
+                drawPaginatedVectorPage(
                     context: context,
-                    image: cgImage,
+                    slicePDFData: slicePDFData,
                     sourceSize: CGSize(width: contentWidth, height: slice.height),
                     spec: spec,
                     backgroundColor: bgColor
@@ -1411,6 +1397,32 @@ private extension MarkdownExportRenderer {
         }
         context.closePDF()
         return output as Data
+    }
+
+    @MainActor
+    private static func createPDFSync(
+        webView: WKWebView,
+        configuration: WKPDFConfiguration,
+        timeout: TimeInterval
+    ) throws -> Data {
+        var finished = false
+        var output: Result<Data, Error>?
+        webView.createPDF(configuration: configuration) { result in
+            output = result
+            finished = true
+        }
+        let deadline = Date().addingTimeInterval(timeout)
+        while !finished && Date() < deadline {
+            RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01))
+        }
+        guard finished, let output else {
+            throw NSError(
+                domain: "MarkdownExportRenderer",
+                code: -15,
+                userInfo: [NSLocalizedDescriptionKey: "矢量 PDF 页面导出超时。"]
+            )
+        }
+        return try output.get()
     }
 
     static func parseExportPageLayout(
