@@ -2217,6 +2217,10 @@ window.immersive = {
     ))
     const totalWidth = Math.ceil(Math.max(document.documentElement.clientWidth, rect.width, 1))
     const complete = editor.viewport.from === 0 && editor.viewport.to >= editor.state.doc.length
+    window.__ateachingExportRafCount = window.__ateachingExportRafCount || 0
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => { window.__ateachingExportRafCount += 1 })
+    }
     return {
       width: totalWidth,
       height: totalHeight,
@@ -2226,7 +2230,10 @@ window.immersive = {
       docLen: editor.state.doc.length,
       contentH: Math.ceil(editor.contentHeight),
       rectH: Math.ceil(rect.height),
-      winH: window.innerHeight
+      scrollH: Math.ceil(editor.scrollDOM.clientHeight),
+      winH: window.innerHeight,
+      vis: document.visibilityState || "unknown",
+      raf: window.__ateachingExportRafCount
     }
   },
   exportPageRects(pageContentHeight) {

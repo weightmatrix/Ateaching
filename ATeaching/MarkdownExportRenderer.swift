@@ -999,11 +999,19 @@ private extension MarkdownExportRenderer {
         var expandRounds = 0
         var expandExitReason = "maxRounds"
         var lastHeightDelta: CGFloat = 0
+        var firstVpTo = -1
+        var prevVpTo = -1
+        var vpChanges = 0
         for round in 1...14 {
             expandRounds = round
             let info = try await webView.callAsyncJavaScript("return window.immersive.prepareExport();", contentWorld: .page) as? [String: Any]
             let measuredHeight = CGFloat((info?["height"] as? NSNumber)?.doubleValue ?? Double(currentHeight))
             let complete = (info?["complete"] as? Bool) ?? false
+            if let roundVpTo = (info?["vpTo"] as? NSNumber)?.intValue {
+                if firstVpTo < 0 { firstVpTo = roundVpTo }
+                if prevVpTo >= 0 && roundVpTo != prevVpTo { vpChanges += 1 }
+                prevVpTo = roundVpTo
+            }
             lastHeightDelta = measuredHeight - lastMeasuredHeight
             lastComplete = complete
             lastMeasuredHeight = measuredHeight
@@ -1024,7 +1032,7 @@ private extension MarkdownExportRenderer {
 
         let mediaWaitInfo = try await webView.callAsyncJavaScript(
             """
-            const imgs = Array.from(document.images || []);
+            const imgs = Array.from(document.images || []).filter(img => !img.classList.contains('cm-widgetBuffer'));
             imgs.forEach(img => { img.loading = 'eager'; });
             await Promise.allSettled([
                 document.fonts ? document.fonts.ready : Promise.resolve(),
@@ -1060,7 +1068,10 @@ private extension MarkdownExportRenderer {
         var docLen = -1
         var contentH = -1
         var rectH = -1
+        var scrollH = -1
         var winH = -1
+        var vis = "unknown"
+        var rafCount = -1
         if let finalInfo = try await webView.callAsyncJavaScript("return window.immersive.prepareExport();", contentWorld: .page) as? [String: Any] {
             lastComplete = (finalInfo["complete"] as? Bool) ?? lastComplete
             vpFrom = (finalInfo["vpFrom"] as? NSNumber)?.intValue ?? vpFrom
@@ -1068,7 +1079,10 @@ private extension MarkdownExportRenderer {
             docLen = (finalInfo["docLen"] as? NSNumber)?.intValue ?? docLen
             contentH = (finalInfo["contentH"] as? NSNumber)?.intValue ?? contentH
             rectH = (finalInfo["rectH"] as? NSNumber)?.intValue ?? rectH
+            scrollH = (finalInfo["scrollH"] as? NSNumber)?.intValue ?? scrollH
             winH = (finalInfo["winH"] as? NSNumber)?.intValue ?? winH
+            vis = (finalInfo["vis"] as? String) ?? vis
+            rafCount = (finalInfo["raf"] as? NSNumber)?.intValue ?? rafCount
             if let finalH = (finalInfo["height"] as? NSNumber)?.doubleValue {
                 lastMeasuredHeight = CGFloat(finalH)
                 if CGFloat(finalH) + 64 > webView.frame.height {
@@ -1088,7 +1102,7 @@ private extension MarkdownExportRenderer {
         let snapshotWidth = resolvedSnapshotWidth(contentWidth: contentWidth)
         let baselineMem = String(format: "%.1f", currentProcessFootprintMB())
         let imgSampleText = imgSamples.isEmpty ? "" : " / 图样[\(imgSamples.joined(separator: "; "))]"
-        recordStage?("分页基线：宽 \(Int(contentWidth))pt / 页高 \(Int(pageContentHeight))pt / 单页长图 \(spec.singleLongPage) / complete \(lastComplete) / 展开 \(expandRounds)/14(\(expandExitReason),Δ\(Int(lastHeightDelta))pt) / vp \(vpFrom)..\(vpTo)/\(docLen) / ch \(contentH) / rh \(rectH) / wh \(winH) / 图 \(imgTotal)(未完\(imgIncomplete))\(imgSampleText) / 字体 \(fontStatus) / 文高 \(Int(lastMeasuredHeight))pt / 帧高 \(Int(webView.frame.height))pt / 页数 \(slices.count) / snapW \(Int(snapshotWidth))pt / 内存 \(baselineMem)MB")
+        recordStage?("分页基线：宽 \(Int(contentWidth))pt / 页高 \(Int(pageContentHeight))pt / 单页长图 \(spec.singleLongPage) / complete \(lastComplete) / 展开 \(expandRounds)/14(\(expandExitReason),Δ\(Int(lastHeightDelta))pt) / vp \(vpFrom)..\(vpTo)/\(docLen)(首\(firstVpTo),变\(vpChanges)次) / ch \(contentH) / rh \(rectH) / sh \(scrollH) / wh \(winH) / vis \(vis) / raf \(rafCount) / 图 \(imgTotal)(未完\(imgIncomplete))\(imgSampleText) / 字体 \(fontStatus) / 文高 \(Int(lastMeasuredHeight))pt / 帧高 \(Int(webView.frame.height))pt / 页数 \(slices.count) / snapW \(Int(snapshotWidth))pt / 内存 \(baselineMem)MB")
 
         let useScrollViewport = !spec.singleLongPage && slices.count > 1
         if useScrollViewport {
