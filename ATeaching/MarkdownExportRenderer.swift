@@ -1225,53 +1225,34 @@ private extension MarkdownExportRenderer {
         let imgSampleText = imgSamples.isEmpty ? "" : " / 图样[\(imgSamples.joined(separator: "; "))]"
         recordStage?("分页基线：宽 \(Int(contentWidth))pt / 页高 \(Int(pageContentHeight))pt / 单页长图 \(spec.singleLongPage) / complete \(lastComplete) / 展开 \(expandRounds)/14(\(expandExitReason),Δ\(Int(lastHeightDelta))pt) / vp \(vpFrom)..\(vpTo)/\(docLen)(首\(firstVpTo),变\(vpChanges)次) / ch \(contentH) / rh \(rectH) / sh \(scrollH) / wh \(winH) / vis \(vis) / raf \(rafCount) / 图 \(imgTotal)(未完\(imgIncomplete))\(imgSampleText) / 字体 \(fontStatus) / 文高 \(Int(lastMeasuredHeight))pt / 帧高 \(Int(webView.frame.height))pt / 页数 \(slices.count) / snapW \(Int(snapshotWidth))pt / 内存 \(baselineMem)MB")
 
-        let useScrollViewport = !spec.singleLongPage && slices.count > 1
-        if useScrollViewport {
-            let maxSliceHeight = slices.map(\.height).max() ?? pageContentHeight
-            let viewportHeight = ceil(max(pageContentHeight, maxSliceHeight) + 64)
-            webView.frame = CGRect(x: 0, y: 0, width: contentWidth, height: viewportHeight)
-            try await Task.sleep(for: .milliseconds(20))
-        }
         let (output, context) = try makePaginatedPDFContext(spec: spec)
         for (index, slice) in slices.enumerated() {
             let shouldLogDetail = index < 5 || (index + 1) % 10 == 0 || index + 1 == slices.count
             if shouldLogDetail {
-                recordStage?("逐页渲染高清分页 PDF（\(index + 1)/\(slices.count) 页，y=\(Int(slice.y)) h=\(Int(slice.height))）")
+                recordStage?("逐页渲染矢量分页 PDF（\(index + 1)/\(slices.count) 页，y=\(Int(slice.y)) h=\(Int(slice.height))）")
             }
-            var rectY = slice.y
-            let scrollStart = CFAbsoluteTimeGetCurrent()
-            if useScrollViewport {
-                let scrolledY = try await webView.callAsyncJavaScript(
-                    "window.scrollTo(0, targetY); return window.scrollY || 0;",
-                    arguments: ["targetY": Double(slice.y)],
-                    contentWorld: .page
-                ) as? NSNumber
-                try await Task.sleep(for: .milliseconds(16))
-                rectY = max(0, slice.y - CGFloat(scrolledY?.doubleValue ?? 0))
-            }
-            let scrollElapsed = CFAbsoluteTimeGetCurrent() - scrollStart
-
-            let config = WKSnapshotConfiguration()
-            config.rect = CGRect(x: 0, y: rectY, width: contentWidth, height: slice.height)
-            config.snapshotWidth = NSNumber(value: Double(snapshotWidth))
-            let snapStart = CFAbsoluteTimeGetCurrent()
-            let cgImage: CGImage
+            let pdfConfig = WKPDFConfiguration()
+            pdfConfig.rect = CGRect(x: 0, y: slice.y, width: contentWidth, height: slice.height)
+            let renderStart = CFAbsoluteTimeGetCurrent()
+            let slicePDFData: Data
             do {
-                cgImage = try await takeSnapshotWithTimeout(webView, configuration: config, timeoutSeconds: 15)
+                slicePDFData = try await withCheckedThrowingContinuation { continuation in
+                    webView.createPDF(configuration: pdfConfig) { result in
+                        continuation.resume(with: result)
+                    }
+                }
             } catch {
                 let mem = String(format: "%.1f", currentProcessFootprintMB())
-                recordStage?("第 \(index + 1)/\(slices.count) 页截图失败或超时（rect=\(Int(rectY))/\(Int(slice.height))，内存 \(mem)MB）：\(error.localizedDescription)")
+                recordStage?("第 \(index + 1)/\(slices.count) 页矢量导出失败（y=\(Int(slice.y)) h=\(Int(slice.height))，内存 \(mem)MB）：\(error.localizedDescription)")
                 throw error
             }
-            let snapElapsed = CFAbsoluteTimeGetCurrent() - snapStart
+            let renderElapsed = CFAbsoluteTimeGetCurrent() - renderStart
 
             let drawStart = CFAbsoluteTimeGetCurrent()
-            let pixelW = cgImage.width
-            let pixelH = cgImage.height
             autoreleasepool {
-                drawPaginatedSnapshotPage(
+                drawPaginatedVectorPage(
                     context: context,
-                    image: cgImage,
+                    slicePDFData: slicePDFData,
                     sourceSize: CGSize(width: contentWidth, height: slice.height),
                     spec: spec,
                     backgroundColor: bgColor
@@ -1281,8 +1262,8 @@ private extension MarkdownExportRenderer {
             if shouldLogDetail {
                 let mem = String(format: "%.1f", currentProcessFootprintMB())
                 recordStage?(String(
-                    format: "完成第 %d/%d 页（scroll %.3fs / snap %.3fs / draw %.3fs / %dx%dpx / 内存 %@MB）",
-                    index + 1, slices.count, scrollElapsed, snapElapsed, drawElapsed, pixelW, pixelH, mem
+                    format: "完成第 %d/%d 页（vector %.3fs / draw %.3fs / %dB / 内存 %@MB）",
+                    index + 1, slices.count, renderElapsed, drawElapsed, slicePDFData.count, mem
                 ))
             }
         }
@@ -1603,6 +1584,52 @@ private extension MarkdownExportRenderer {
         let drawImage = jpegBackedImage(from: image, quality: quality) ?? image
         context.interpolationQuality = .high
         context.draw(drawImage, in: CGRect(x: drawX, y: drawY, width: drawW, height: drawH))
+        context.endPDFPage()
+    }
+
+    static func drawPaginatedVectorPage(
+        context: CGContext,
+        slicePDFData: Data,
+        sourceSize: CGSize,
+        spec: ExportPageSpec,
+        backgroundColor: CGColor
+    ) {
+        guard let provider = CGDataProvider(data: slicePDFData as CFData),
+              let doc = CGPDFDocument(provider),
+              let page = doc.page(at: 1) else {
+            return
+        }
+        let mediaBox = page.getBoxRect(.mediaBox)
+        let srcW = max(1, mediaBox.width > 0 ? mediaBox.width : sourceSize.width)
+        let srcH = max(1, mediaBox.height > 0 ? mediaBox.height : sourceSize.height)
+        let printableWidth = spec.printableWidth
+        let printableHeight = spec.printableHeight
+        let scale: CGFloat
+        let pageBox: CGRect
+        if spec.singleLongPage {
+            scale = printableWidth / srcW
+            let totalH = max(spec.pageHeight, srcH * scale + spec.marginTop + spec.marginBottom)
+            pageBox = CGRect(x: 0, y: 0, width: spec.pageWidth, height: totalH)
+        } else {
+            scale = min(printableWidth / srcW, printableHeight / srcH)
+            pageBox = CGRect(x: 0, y: 0, width: spec.pageWidth, height: spec.pageHeight)
+        }
+        var box = pageBox
+        let pageInfo = [kCGPDFContextMediaBox: Data(bytes: &box, count: MemoryLayout<CGRect>.size)] as CFDictionary
+        context.beginPDFPage(pageInfo)
+        context.setFillColor(backgroundColor)
+        context.fill(pageBox)
+
+        let drawW = srcW * scale
+        let drawH = srcH * scale
+        let drawX = spec.marginLeft + (printableWidth - drawW) / 2
+        let drawY = pageBox.height - spec.marginTop - drawH
+        context.saveGState()
+        context.translateBy(x: drawX, y: drawY)
+        context.scaleBy(x: scale, y: scale)
+        context.translateBy(x: -mediaBox.minX, y: -mediaBox.minY)
+        context.drawPDFPage(page)
+        context.restoreGState()
         context.endPDFPage()
     }
 
