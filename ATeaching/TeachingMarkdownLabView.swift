@@ -2566,6 +2566,7 @@ nonisolated enum TeachingMarkdownLabStorage {
             classroomPDFSections(source, defaultTitle: TeachingMarkdownFileName.stem(notebookURL))
         }.value
         diagnostic.note("按天份数：\(sections.count)")
+        let qualityPreset = TeachingPDFSettingsStore.load().qualityPreset
         let styleData = (try? JSONSerialization.data(
             withJSONObject: style.immersiveWebStyleArguments(dark: false),
             options: [.sortedKeys]
@@ -2575,11 +2576,19 @@ nonisolated enum TeachingMarkdownLabStorage {
             let safeTitle = sanitizeExportFilename(section.title)
             let prefix = String(format: "%02d-%@", index + 1, safeTitle.isEmpty ? "第\(index + 1)部分" : safeTitle)
             let fileName = "\(prefix).PDF"
-            let payload = Data("v2-jpeg-1280-q62|\(styleFingerprint)|\(section.content)".utf8)
+            let payload = Data("v3-\(qualityPreset.rawValue)|\(styleFingerprint)|\(section.content)".utf8)
             let hash = SHA256.hash(data: payload).map { String(format: "%02x", $0) }.joined()
             return (index + 1, fileName, section.content, hash)
         }
+        let fullPDFHash = SHA256.hash(
+            data: Data("v3-full-pdf-\(qualityPreset.rawValue)|\(styleFingerprint)|\(source)".utf8)
+        ).map { String(format: "%02x", $0) }.joined()
+        let fullHTMLHash = SHA256.hash(
+            data: Data("v3-immersive-html|\(styleFingerprint)|\(source)".utf8)
+        ).map { String(format: "%02x", $0) }.joined()
         var reusableNames: Set<String> = []
+        var fullPDFReusable = false
+        var fullHTMLReusable = false
         try? await writeClassroomExport(to: syncPath, studentName: student.name, diagnostic: diagnostic) { target in
             let fm = FileManager.default
             let oldManifest = TeachingCourseWorkflowService.readNotebookSplitManifest(at: target.split)
@@ -2595,10 +2604,29 @@ nonisolated enum TeachingMarkdownLabStorage {
                 matched.insert(plan.fileName)
             }
             reusableNames = matched
+            if matched.count == sectionPlans.count,
+               oldManifest["__full_pdf__"] == fullPDFHash,
+               let attrs = try? fm.attributesOfItem(atPath: target.pdf.path),
+               let size = (attrs[.size] as? NSNumber)?.int64Value,
+               size > 0 {
+                fullPDFReusable = true
+            }
+            if oldManifest["__full_html__"] == fullHTMLHash,
+               let attrs = try? fm.attributesOfItem(atPath: target.html.path),
+               let size = (attrs[.size] as? NSNumber)?.int64Value,
+               size > 0 {
+                fullHTMLReusable = true
+            }
         }
-        diagnostic.note("按天增量：跳过 \(reusableNames.count)/\(sectionPlans.count) 份，需重导 \(sectionPlans.count - reusableNames.count) 份")
+        diagnostic.note("按天增量（\(qualityPreset.title)）：跳过 \(reusableNames.count)/\(sectionPlans.count) 份，需重导 \(sectionPlans.count - reusableNames.count) 份｜整份 PDF：\(fullPDFReusable ? "跳过" : "重拼")｜整份 HTML：\(fullHTMLReusable ? "跳过" : "重导")")
+        if reusableNames.count == sectionPlans.count && fullPDFReusable && fullHTMLReusable {
+            return sectionPlans.count
+        }
         var updatedFiles: [TeachingNotebookExportFile] = []
-        var newManifest: [String: String] = [:]
+        var newManifest: [String: String] = [
+            "__full_pdf__": fullPDFHash,
+            "__full_html__": fullHTMLHash
+        ]
         for plan in sectionPlans {
             newManifest[plan.fileName] = plan.hash
             if reusableNames.contains(plan.fileName) {
@@ -2617,11 +2645,17 @@ nonisolated enum TeachingMarkdownLabStorage {
         let orderedFileNames = sectionPlans.map(\.fileName)
         let expectedFileNames = Set(orderedFileNames)
         let finalManifest = newManifest
-        let html = try await MarkdownExportRenderer.renderLessonHTML(
-            source: source, style: style, baseURL: baseURL, lightweight: true, htmlTitle: "随堂笔记·\(student.name)"
-        ) {
-            diagnostic.stage("整份 HTML / \($0)")
+        let html: Data?
+        if fullHTMLReusable {
+            html = nil
+        } else {
+            html = try await MarkdownExportRenderer.renderLessonHTML(
+                source: source, style: style, baseURL: baseURL, lightweight: true, htmlTitle: "随堂笔记·\(student.name)"
+            ) {
+                diagnostic.stage("整份 HTML / \($0)")
+            }
         }
+        let shouldRebuildFullPDF = !fullPDFReusable || !splitUpdates.isEmpty
         diagnostic.stage("访问学生同步目录")
         try await writeClassroomExport(to: syncPath, studentName: student.name, diagnostic: diagnostic) { target in
             diagnostic.note("实际导出目录：\(target.folder.path)")
@@ -2632,19 +2666,23 @@ nonisolated enum TeachingMarkdownLabStorage {
                 expectedFileNames: expectedFileNames,
                 manifest: finalManifest
             )
-            diagnostic.stage("拼合整份 PDF")
-            let mergedPDF = try TeachingCourseWorkflowService.mergeNotebookSplitPDFs(
-                at: target.split,
-                orderedFileNames: orderedFileNames
-            )
-            diagnostic.note("整份 PDF：\(mergedPDF.count) 字节")
-            diagnostic.stage("写入整份 PDF")
-            try TeachingCoursePDFExporter.writeNotebookPDFData(
-                sourceFileURL: notebookURL, destinationURL: target.pdf, pdfData: mergedPDF
-            )
-            diagnostic.stage("写入 HTML")
-            try html.write(to: target.html, options: .atomic)
-            diagnostic.note("HTML：\(html.count) 字节")
+            if shouldRebuildFullPDF {
+                diagnostic.stage("拼合整份 PDF")
+                let mergedPDF = try TeachingCourseWorkflowService.mergeNotebookSplitPDFs(
+                    at: target.split,
+                    orderedFileNames: orderedFileNames
+                )
+                diagnostic.note("整份 PDF：\(mergedPDF.count) 字节")
+                diagnostic.stage("写入整份 PDF")
+                try TeachingCoursePDFExporter.writeNotebookPDFData(
+                    sourceFileURL: notebookURL, destinationURL: target.pdf, pdfData: mergedPDF
+                )
+            }
+            if let html {
+                diagnostic.stage("写入 HTML")
+                try html.write(to: target.html, options: .atomic)
+                diagnostic.note("HTML：\(html.count) 字节")
+            }
         }
         return sectionPlans.count
     }

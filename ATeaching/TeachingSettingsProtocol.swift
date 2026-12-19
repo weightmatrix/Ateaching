@@ -169,6 +169,40 @@ nonisolated struct TeachingPDFExportSettings: Codable, Equatable {
         case landscape
     }
 
+    enum QualityPreset: String, Codable, CaseIterable, Equatable {
+        case compact
+        case standard
+        case high
+        case ultra
+
+        var title: String {
+            switch self {
+            case .compact: return "紧凑（体积最小）"
+            case .standard: return "标准（推荐）"
+            case .high: return "高清"
+            case .ultra: return "超清（原图）"
+            }
+        }
+
+        var targetPhysicalWidth: CGFloat {
+            switch self {
+            case .compact: return 960
+            case .standard: return 1120
+            case .high: return 1500
+            case .ultra: return 2240
+            }
+        }
+
+        var jpegQuality: CGFloat {
+            switch self {
+            case .compact: return 0.45
+            case .standard: return 0.54
+            case .high: return 0.70
+            case .ultra: return 0.85
+            }
+        }
+    }
+
     var wysiwygExportEnabled: Bool
     var fixedExportWidth: Double
     var paperPreset: PaperPreset
@@ -181,6 +215,7 @@ nonisolated struct TeachingPDFExportSettings: Codable, Equatable {
     var marginLeft: Double
     var marginRight: Double
     var nodeMarkdownScalePercent: Double
+    var qualityPreset: QualityPreset
 
     init(
         wysiwygExportEnabled: Bool = false,
@@ -194,7 +229,8 @@ nonisolated struct TeachingPDFExportSettings: Codable, Equatable {
         marginBottom: Double = 24,
         marginLeft: Double = 24,
         marginRight: Double = 24,
-        nodeMarkdownScalePercent: Double = 40
+        nodeMarkdownScalePercent: Double = 40,
+        qualityPreset: QualityPreset = .standard
     ) {
         self.wysiwygExportEnabled = wysiwygExportEnabled
         self.fixedExportWidth = fixedExportWidth
@@ -208,6 +244,7 @@ nonisolated struct TeachingPDFExportSettings: Codable, Equatable {
         self.marginLeft = marginLeft
         self.marginRight = marginRight
         self.nodeMarkdownScalePercent = nodeMarkdownScalePercent
+        self.qualityPreset = qualityPreset
     }
 
     init(from decoder: Decoder) throws {
@@ -224,6 +261,7 @@ nonisolated struct TeachingPDFExportSettings: Codable, Equatable {
         marginLeft = try container.decodeIfPresent(Double.self, forKey: .marginLeft) ?? 24
         marginRight = try container.decodeIfPresent(Double.self, forKey: .marginRight) ?? 24
         nodeMarkdownScalePercent = try container.decodeIfPresent(Double.self, forKey: .nodeMarkdownScalePercent) ?? 40
+        qualityPreset = try container.decodeIfPresent(QualityPreset.self, forKey: .qualityPreset) ?? .standard
     }
 
     func normalized() -> TeachingPDFExportSettings {
@@ -239,7 +277,8 @@ nonisolated struct TeachingPDFExportSettings: Codable, Equatable {
             marginBottom: max(0, min(200, marginBottom)),
             marginLeft: max(0, min(200, marginLeft)),
             marginRight: max(0, min(200, marginRight)),
-            nodeMarkdownScalePercent: max(10, min(100, nodeMarkdownScalePercent))
+            nodeMarkdownScalePercent: max(10, min(100, nodeMarkdownScalePercent)),
+            qualityPreset: qualityPreset
         )
     }
 }

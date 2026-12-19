@@ -104,41 +104,138 @@ enum MarkdownExportRenderer {
         recordStage: ((String) -> Void)? = nil
     ) async throws -> Data {
         let preferredScheme = style.courseColorScheme?.colorScheme ?? .light
+        let dark = preferredScheme == .dark
+        let contentWidth: CGFloat = 1120
         recordStage?("构建便携 HTML")
+        guard let bundleDir = Bundle.main.url(forResource: "ImmersiveMarkdown", withExtension: "bundle") else {
+            throw NSError(
+                domain: "MarkdownExportRenderer",
+                code: -11,
+                userInfo: [NSLocalizedDescriptionKey: "缺少 ImmersiveMarkdown.bundle 资源。"]
+            )
+        }
         let configuration = WKWebViewConfiguration()
+        let readyHandler = ImmersiveExportReadyHandler()
+        configuration.userContentController.add(readyHandler, name: "immersive")
         let imageLoader = MarkdownLocalImageLoader(
-            directory: baseURL, compressesForExport: lightweight, capturesExportImages: true
+            directory: baseURL,
+            compressesForExport: lightweight,
+            capturesExportImages: true
         )
         configuration.setURLSchemeHandler(imageLoader, forURLScheme: "ateaching-md-image")
-        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 960, height: 1400), configuration: configuration)
-        let loader = MarkdownExportWebViewLoader()
-        webView.navigationDelegate = loader
-        let html = renderedHTML(
-            source: source, style: style,
-            preferredScheme: preferredScheme,
-            usesLocalImages: true, embedsKaTeXFonts: true
+        let webView = WKWebView(
+            frame: CGRect(x: 0, y: 0, width: contentWidth, height: 2400),
+            configuration: configuration
         )
-        webView.loadHTMLString(html, baseURL: Bundle.main.resourceURL)
-        try await loader.waitUntilFinished(timeout: 60)
-        _ = try await webView.evaluateJavaScript("""
-            (() => {
-                const images = Array.from(document.images);
-                images.forEach(image => image.loading = 'eager');
-                Promise.allSettled([document.fonts.ready, ...images.map(image => image.decode())])
-                    .then(() => { window.markdownExportAssetsReady = true; });
-                return true;
-            })();
-            """)
-        let deadline = Date().addingTimeInterval(20)
-        while Date() < deadline {
-            let ready = try await webView.evaluateJavaScript(
-                "window.markdownExportAssetsReady === true && window.markdownRenderer.pendingDiagramCount() === 0"
-            ) as? Bool
-            if ready == true { break }
-            try await Task.sleep(for: .milliseconds(20))
+        defer { webView.configuration.userContentController.removeScriptMessageHandler(forName: "immersive") }
+        let indexURL = bundleDir.appendingPathComponent("index.html")
+        webView.loadFileURL(indexURL, allowingReadAccessTo: bundleDir)
+        try await readyHandler.waitUntilReady(timeout: 30)
+
+        let styleArgs = style.immersiveWebStyleArguments(dark: dark)
+        let properties = styleArgs["properties"] as? [String: String] ?? [:]
+        let prefixes = styleArgs["prefixes"] as? [[String]] ?? []
+        _ = try await webView.callAsyncJavaScript(
+            """
+            window.immersive.open(source, 1, 0, "", false, false, true, [], 0, false);
+            window.immersive.style(properties, dark, false, prefixes);
+            return window.immersive.prepareExport();
+            """,
+            arguments: [
+                "source": source,
+                "properties": properties,
+                "dark": dark,
+                "prefixes": prefixes
+            ],
+            contentWorld: .page
+        )
+        var currentHeight: CGFloat = 2400
+        for _ in 1...14 {
+            let info = try await webView.callAsyncJavaScript("return window.immersive.prepareExport();", contentWorld: .page) as? [String: Any]
+            let measuredHeight = CGFloat((info?["height"] as? NSNumber)?.doubleValue ?? Double(currentHeight))
+            let complete = (info?["complete"] as? Bool) ?? false
+            let neededHeight = max(measuredHeight + 240, complete ? measuredHeight + 64 : max(currentHeight + 8000, currentHeight * 2))
+            if neededHeight > currentHeight + 4 {
+                currentHeight = neededHeight
+                webView.frame = CGRect(x: 0, y: 0, width: contentWidth, height: currentHeight)
+                try await Task.sleep(for: .milliseconds(20))
+            } else if !complete {
+                currentHeight = max(currentHeight + 8000, currentHeight * 2)
+                webView.frame = CGRect(x: 0, y: 0, width: contentWidth, height: currentHeight)
+                try await Task.sleep(for: .milliseconds(20))
+            } else {
+                break
+            }
         }
+        _ = try await webView.callAsyncJavaScript(
+            """
+            const imgs = Array.from(document.images || []).filter(img => !img.classList.contains('cm-widgetBuffer'));
+            imgs.forEach(img => { img.loading = 'eager'; });
+            await Promise.allSettled([
+                document.fonts ? document.fonts.ready : Promise.resolve(),
+                ...imgs.map(img => img.complete ? Promise.resolve() : new Promise(resolve => {
+                    img.addEventListener('load', resolve, {once: true});
+                    img.addEventListener('error', resolve, {once: true});
+                }))
+            ]);
+            return true;
+            """,
+            contentWorld: .page
+        )
         recordStage?("提取整份 HTML")
-        return try await portableLessonHTML(in: webView, title: htmlTitle, images: imageLoader.exportImageDataURLs)
+        let cssText = (try? String(contentsOf: bundleDir.appendingPathComponent("editor.css"), encoding: .utf8)) ?? ""
+        return try await portableImmersiveHTML(
+            in: webView,
+            title: htmlTitle,
+            cssText: cssText,
+            images: imageLoader.exportImageDataURLs
+        )
+    }
+
+    @MainActor
+    private static func portableImmersiveHTML(
+        in webView: WKWebView,
+        title: String,
+        cssText: String,
+        images: [String: String]
+    ) async throws -> Data {
+        let html = try await webView.callAsyncJavaScript(
+            """
+            const output = document.documentElement.cloneNode(true);
+            output.querySelectorAll('script, link[rel="stylesheet"], meta[http-equiv="Content-Security-Policy"]').forEach(node => node.remove());
+            output.querySelectorAll('.cm-cursorLayer, .cm-selectionLayer, .cm-announce').forEach(node => node.remove());
+            output.querySelectorAll('[contenteditable]').forEach(node => node.removeAttribute('contenteditable'));
+            const head = output.querySelector('head');
+            if (head) {
+                const oldTitle = head.querySelector('title');
+                if (oldTitle) oldTitle.remove();
+                const titleEl = document.createElement('title');
+                titleEl.textContent = title;
+                head.append(titleEl);
+                const styleEl = document.createElement('style');
+                styleEl.textContent = cssText + "\\nhtml, body { height: auto !important; overflow: auto !important; }\\n.cm-editor, .cm-scroller { height: auto !important; overflow: visible !important; }\\nbody { max-width: 1120px; margin: 0 auto; }";
+                head.append(styleEl);
+            }
+            const originals = document.querySelectorAll('img');
+            output.querySelectorAll('img').forEach((image, index) => {
+                if (image.classList.contains('cm-widgetBuffer')) {
+                    image.remove();
+                    return;
+                }
+                const source = originals[index];
+                const selected = (source && (source.currentSrc || source.src)) || image.getAttribute('src') || '';
+                if (selected.startsWith('ateaching-md-image:')) {
+                    const embedded = images[selected] || (source && images[source.src]);
+                    image.removeAttribute('srcset');
+                    if (embedded) image.setAttribute('src', embedded);
+                }
+            });
+            return '<!doctype html>\\n' + output.outerHTML;
+            """,
+            arguments: ["title": title, "cssText": cssText, "images": images],
+            contentWorld: .page
+        ) as? String ?? ""
+        return Data(html.utf8)
     }
 
     @MainActor
@@ -1427,8 +1524,8 @@ private extension MarkdownExportRenderer {
         #else
         let backingScale = max(1.0, UIScreen.main.scale)
         #endif
-        let targetPhysicalWidth: CGFloat = 1280.0
-        return min(contentWidth, targetPhysicalWidth / backingScale)
+        let preset = TeachingPDFSettingsStore.load().qualityPreset
+        return min(contentWidth, preset.targetPhysicalWidth / backingScale)
     }
 
     static func makePaginatedPDFContext(spec: ExportPageSpec) throws -> (NSMutableData, CGContext) {
@@ -1498,7 +1595,8 @@ private extension MarkdownExportRenderer {
         let drawX = spec.marginLeft + (printableWidth - drawW) / 2
         let drawY = pageBox.height - spec.marginTop - drawH
 
-        let drawImage = jpegBackedImage(from: image) ?? image
+        let quality = TeachingPDFSettingsStore.load().qualityPreset.jpegQuality
+        let drawImage = jpegBackedImage(from: image, quality: quality) ?? image
         context.interpolationQuality = .high
         context.draw(drawImage, in: CGRect(x: drawX, y: drawY, width: drawW, height: drawH))
         context.endPDFPage()

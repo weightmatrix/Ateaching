@@ -13,7 +13,18 @@ struct TeachingPDFSettingsView: View {
         ) {
             AppSettingsCard(title: "即见即所得", systemImage: "eye") {
                 Toggle("开启即见即所得", isOn: $settings.wysiwygExportEnabled)
-                Text("开启后，编辑页导出直接取当前窗口实际宽度（1:1 所见即所得），后台导出对齐 1120px；下方另外的所有 PDF 设置均无效。")
+                Text("开启后，编辑页导出直接取当前窗口实际宽度（1:1 所见即所得），后台导出对齐 1120px；下方页面设置无效。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+
+            AppSettingsCard(title: "PDF 质量", systemImage: "slider.horizontal.3") {
+                Picker("导出质量", selection: $settings.qualityPreset) {
+                    ForEach(TeachingPDFExportSettings.QualityPreset.allCases, id: \.self) { preset in
+                        Text(preset.title).tag(preset)
+                    }
+                }
+                Text("控制导出 PDF 的清晰度与文件体积：标准档兼顾清晰度与 50MB 以内体积，紧凑档体积最小，高清/超清档适合高倍率缩放。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
