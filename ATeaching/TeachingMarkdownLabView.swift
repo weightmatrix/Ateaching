@@ -2561,24 +2561,6 @@ nonisolated enum TeachingMarkdownLabStorage {
             return path
         }.value
         let baseURL = notebookURL.deletingLastPathComponent()
-        let (pdf, htmlData) = try await MarkdownExportRenderer.renderLesson(
-            source: source, style: style, baseURL: baseURL, lightweight: true, htmlTitle: "随堂笔记·\(student.name)"
-        ) {
-            diagnostic.stage("整份导出 / \($0)")
-        }
-        guard let html = htmlData, pdf.starts(with: Data("%PDF-".utf8)) else { throw CocoaError(.fileWriteUnknown) }
-        diagnostic.note("整份 PDF：\(pdf.count) 字节")
-        diagnostic.stage("访问学生同步目录")
-        try await writeClassroomExport(to: syncPath, studentName: student.name, diagnostic: diagnostic) { target in
-            diagnostic.note("实际导出目录：\(target.folder.path)")
-            diagnostic.stage("写入整份 PDF")
-            try TeachingCoursePDFExporter.writeNotebookPDFData(
-                sourceFileURL: notebookURL, destinationURL: target.pdf, pdfData: pdf
-            )
-            diagnostic.stage("写入 HTML")
-            try html.write(to: target.html, options: .atomic)
-            diagnostic.note("HTML：\(html.count) 字节")
-        }
         diagnostic.stage("解析按天拆分")
         let sections = await Task.detached(priority: .utility) {
             classroomPDFSections(source, defaultTitle: TeachingMarkdownFileName.stem(notebookURL))
@@ -2593,7 +2575,7 @@ nonisolated enum TeachingMarkdownLabStorage {
             let safeTitle = sanitizeExportFilename(section.title)
             let prefix = String(format: "%02d-%@", index + 1, safeTitle.isEmpty ? "第\(index + 1)部分" : safeTitle)
             let fileName = "\(prefix).PDF"
-            let payload = Data("v1-jpeg|\(styleFingerprint)|\(section.content)".utf8)
+            let payload = Data("v2-jpeg-1280-q62|\(styleFingerprint)|\(section.content)".utf8)
             let hash = SHA256.hash(data: payload).map { String(format: "%02x", $0) }.joined()
             return (index + 1, fileName, section.content, hash)
         }
@@ -2622,32 +2604,47 @@ nonisolated enum TeachingMarkdownLabStorage {
             if reusableNames.contains(plan.fileName) {
                 continue
             }
-            let sectionPDF: Data
-            if plan.content == source {
-                diagnostic.stage("按天 PDF \(plan.index)/\(sectionPlans.count) / 复用整份")
-                sectionPDF = pdf
-            } else {
-                sectionPDF = try await (MarkdownExportRenderer.renderLesson(
-                    source: plan.content, style: style, baseURL: baseURL, lightweight: true
-                ) {
-                    diagnostic.stage("按天 PDF \(plan.index)/\(sectionPlans.count) / \($0)")
-                }).pdf
-            }
+            let sectionPDF = try await (MarkdownExportRenderer.renderLesson(
+                source: plan.content, style: style, baseURL: baseURL, lightweight: true
+            ) {
+                diagnostic.stage("按天 PDF \(plan.index)/\(sectionPlans.count) / \($0)")
+            }).pdf
             diagnostic.note("按天 PDF \(plan.index)：\(sectionPDF.count) 字节")
             guard sectionPDF.starts(with: Data("%PDF-".utf8)) else { throw CocoaError(.fileWriteUnknown) }
             updatedFiles.append(TeachingNotebookExportFile(fileName: plan.fileName, data: sectionPDF))
         }
         let splitUpdates = updatedFiles
-        let expectedFileNames = Set(sectionPlans.map(\.fileName))
+        let orderedFileNames = sectionPlans.map(\.fileName)
+        let expectedFileNames = Set(orderedFileNames)
         let finalManifest = newManifest
-        diagnostic.stage("写入按天 PDF")
+        let html = try await MarkdownExportRenderer.renderLessonHTML(
+            source: source, style: style, baseURL: baseURL, lightweight: true, htmlTitle: "随堂笔记·\(student.name)"
+        ) {
+            diagnostic.stage("整份 HTML / \($0)")
+        }
+        diagnostic.stage("访问学生同步目录")
         try await writeClassroomExport(to: syncPath, studentName: student.name, diagnostic: diagnostic) { target in
+            diagnostic.note("实际导出目录：\(target.folder.path)")
+            diagnostic.stage("写入按天 PDF")
             try TeachingCourseWorkflowService.updateNotebookSplitExport(
                 at: target.split,
                 updatedFiles: splitUpdates,
                 expectedFileNames: expectedFileNames,
                 manifest: finalManifest
             )
+            diagnostic.stage("拼合整份 PDF")
+            let mergedPDF = try TeachingCourseWorkflowService.mergeNotebookSplitPDFs(
+                at: target.split,
+                orderedFileNames: orderedFileNames
+            )
+            diagnostic.note("整份 PDF：\(mergedPDF.count) 字节")
+            diagnostic.stage("写入整份 PDF")
+            try TeachingCoursePDFExporter.writeNotebookPDFData(
+                sourceFileURL: notebookURL, destinationURL: target.pdf, pdfData: mergedPDF
+            )
+            diagnostic.stage("写入 HTML")
+            try html.write(to: target.html, options: .atomic)
+            diagnostic.note("HTML：\(html.count) 字节")
         }
         return sectionPlans.count
     }

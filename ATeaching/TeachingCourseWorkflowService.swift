@@ -1,4 +1,5 @@
 import Foundation
+import PDFKit
 
 /// #123：只记录身份与几何，不记录正文，沿用有界后台日志队列。
 nonisolated enum TeachingH3InsertDiagnostic123 {
@@ -3544,6 +3545,37 @@ nonisolated enum TeachingCourseWorkflowService {
                 options: .atomic
             )
         }
+    }
+
+    /// 按顺序将按天 PDF 目录中的分文件拼合为整份 PDF，避免重复渲染整份长文档。
+    static func mergeNotebookSplitPDFs(
+        at destinationURL: URL,
+        orderedFileNames: [String]
+    ) throws -> Data {
+        let merged = PDFDocument()
+        for fileName in orderedFileNames {
+            let fileURL = destinationURL.appendingPathComponent(fileName, isDirectory: false)
+            guard let part = PDFDocument(url: fileURL) else {
+                throw NSError(
+                    domain: "TeachingCourseWorkflowService",
+                    code: -44,
+                    userInfo: [NSLocalizedDescriptionKey: "无法读取按天 PDF 用于拼合：\(fileName)"]
+                )
+            }
+            for pageIndex in 0..<part.pageCount {
+                if let page = part.page(at: pageIndex) {
+                    merged.insert(page, at: merged.pageCount)
+                }
+            }
+        }
+        guard let data = merged.dataRepresentation(), data.starts(with: Data("%PDF-".utf8)) else {
+            throw NSError(
+                domain: "TeachingCourseWorkflowService",
+                code: -45,
+                userInfo: [NSLocalizedDescriptionKey: "拼合整份 PDF 失败。"]
+            )
+        }
+        return data
     }
 
     private nonisolated static func runStudentFolderTransaction<T>(

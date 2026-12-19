@@ -80,45 +80,65 @@ enum MarkdownExportRenderer {
         )
         let htmlData: Data?
         if let htmlTitle {
-            recordStage?("构建便携 HTML")
-            let configuration = WKWebViewConfiguration()
-            let imageLoader = MarkdownLocalImageLoader(
-                directory: baseURL, compressesForExport: lightweight, capturesExportImages: true
+            htmlData = try await renderLessonHTML(
+                source: source,
+                style: style,
+                baseURL: baseURL,
+                lightweight: lightweight,
+                htmlTitle: htmlTitle,
+                recordStage: recordStage
             )
-            configuration.setURLSchemeHandler(imageLoader, forURLScheme: "ateaching-md-image")
-            let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 960, height: 1400), configuration: configuration)
-            let loader = MarkdownExportWebViewLoader()
-            webView.navigationDelegate = loader
-            let html = renderedHTML(
-                source: source, style: style,
-                preferredScheme: preferredScheme,
-                usesLocalImages: true, embedsKaTeXFonts: true
-            )
-            webView.loadHTMLString(html, baseURL: Bundle.main.resourceURL)
-            try await loader.waitUntilFinished(timeout: 60)
-            _ = try await webView.evaluateJavaScript("""
-                (() => {
-                    const images = Array.from(document.images);
-                    images.forEach(image => image.loading = 'eager');
-                    Promise.allSettled([document.fonts.ready, ...images.map(image => image.decode())])
-                        .then(() => { window.markdownExportAssetsReady = true; });
-                    return true;
-                })();
-                """)
-            let deadline = Date().addingTimeInterval(20)
-            while Date() < deadline {
-                let ready = try await webView.evaluateJavaScript(
-                    "window.markdownExportAssetsReady === true && window.markdownRenderer.pendingDiagramCount() === 0"
-                ) as? Bool
-                if ready == true { break }
-                try await Task.sleep(for: .milliseconds(20))
-            }
-            recordStage?("提取整份 HTML")
-            htmlData = try await portableLessonHTML(in: webView, title: htmlTitle, images: imageLoader.exportImageDataURLs)
         } else {
             htmlData = nil
         }
         return (pdfData, htmlData)
+    }
+
+    @MainActor
+    static func renderLessonHTML(
+        source: String,
+        style: MarkdownDocumentStyle,
+        baseURL: URL,
+        lightweight: Bool = false,
+        htmlTitle: String,
+        recordStage: ((String) -> Void)? = nil
+    ) async throws -> Data {
+        let preferredScheme = style.courseColorScheme?.colorScheme ?? .light
+        recordStage?("构建便携 HTML")
+        let configuration = WKWebViewConfiguration()
+        let imageLoader = MarkdownLocalImageLoader(
+            directory: baseURL, compressesForExport: lightweight, capturesExportImages: true
+        )
+        configuration.setURLSchemeHandler(imageLoader, forURLScheme: "ateaching-md-image")
+        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 960, height: 1400), configuration: configuration)
+        let loader = MarkdownExportWebViewLoader()
+        webView.navigationDelegate = loader
+        let html = renderedHTML(
+            source: source, style: style,
+            preferredScheme: preferredScheme,
+            usesLocalImages: true, embedsKaTeXFonts: true
+        )
+        webView.loadHTMLString(html, baseURL: Bundle.main.resourceURL)
+        try await loader.waitUntilFinished(timeout: 60)
+        _ = try await webView.evaluateJavaScript("""
+            (() => {
+                const images = Array.from(document.images);
+                images.forEach(image => image.loading = 'eager');
+                Promise.allSettled([document.fonts.ready, ...images.map(image => image.decode())])
+                    .then(() => { window.markdownExportAssetsReady = true; });
+                return true;
+            })();
+            """)
+        let deadline = Date().addingTimeInterval(20)
+        while Date() < deadline {
+            let ready = try await webView.evaluateJavaScript(
+                "window.markdownExportAssetsReady === true && window.markdownRenderer.pendingDiagramCount() === 0"
+            ) as? Bool
+            if ready == true { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        recordStage?("提取整份 HTML")
+        return try await portableLessonHTML(in: webView, title: htmlTitle, images: imageLoader.exportImageDataURLs)
     }
 
     @MainActor
@@ -1407,7 +1427,8 @@ private extension MarkdownExportRenderer {
         #else
         let backingScale = max(1.0, UIScreen.main.scale)
         #endif
-        return contentWidth * max(1.0, 2.0 / backingScale)
+        let targetPhysicalWidth: CGFloat = 1280.0
+        return min(contentWidth, targetPhysicalWidth / backingScale)
     }
 
     static func makePaginatedPDFContext(spec: ExportPageSpec) throws -> (NSMutableData, CGContext) {
@@ -1424,7 +1445,7 @@ private extension MarkdownExportRenderer {
         return (output, context)
     }
 
-    static func jpegBackedImage(from image: CGImage, quality: CGFloat = 0.82) -> CGImage? {
+    static func jpegBackedImage(from image: CGImage, quality: CGFloat = 0.62) -> CGImage? {
         let data = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(data as CFMutableData, "public.jpeg" as CFString, 1, nil) else {
             return nil
