@@ -1033,7 +1033,9 @@ const preview = ViewPlugin.fromClass(class {
       let number = state.doc.lineAt(from).number - 1
       while (number >= 1) {
         const line = state.doc.line(number)
-        if (line.text.trim().length > 0 && (!classroomHierarchy || line.text.trim() !== classroomPlainMarker)) {
+        if (line.text.trim().length > 0
+            && (!classroomHierarchy || line.text.trim() !== classroomPlainMarker)
+            && !/^<!--[\t ]*ateaching-h3\b[^\r\n]*-->$/.test(line.text.trim())) {
           const start = classroomHierarchy ? line.from + line.text.search(/\S/) : line.from
           const cursor = tree.resolveInner(start, 1)
           if (classroomHierarchy && alignContent) {
@@ -1171,10 +1173,14 @@ const preview = ViewPlugin.fromClass(class {
           layoutAfterPreviousContent(from, to, visible)
           if (name === "HTMLBlock" && isImageOnlyParagraph(node.node)) lineClass(from, "md-image-only")
         }
-        if (classroomHierarchy && name === "HTMLBlock" && state.sliceDoc(from, to).trim() === classroomPlainMarker) {
-          lineClass(from, "md-classroom-plain-marker")
-          concealHierarchy(from, to)
-          return false
+        if (name === "HTMLBlock" || name === "CommentBlock") {
+          const trimmedBlock = state.sliceDoc(from, to).trim()
+          if ((classroomHierarchy && trimmedBlock === classroomPlainMarker)
+              || /^<!--[\t ]*ateaching-h3\b[^\r\n]*-->$/.test(trimmedBlock)) {
+            lineClass(from, "md-classroom-plain-marker")
+            concealHierarchy(from, to)
+            return false
+          }
         }
         if (name === "Blockquote") layoutBlock(from, to, 12, visible)
         if (name === "Blockquote" || name === "CodeBlock" || name === "FencedCode") {

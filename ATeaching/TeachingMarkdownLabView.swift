@@ -2838,6 +2838,7 @@ nonisolated final class TeachingClassEndDiagnostic: @unchecked Sendable {
     private let timestamp = ISO8601DateFormatter().string(from: Date())
     private let notebook: URL
     private var currentStage: (name: String, start: ContinuousClock.Instant)?
+    private var summaryEntries: [String] = []
     private var entries: [String] = []
 
     init(notebook: URL) {
@@ -2857,7 +2858,9 @@ nonisolated final class TeachingClassEndDiagnostic: @unchecked Sendable {
     func note(_ message: String) {
         lock.lock()
         defer { lock.unlock() }
-        append(message, at: clock.now)
+        let now = clock.now
+        append(message, at: now)
+        appendSummary(message, at: now)
         write(result: "进行中")
     }
 
@@ -2886,7 +2889,21 @@ nonisolated final class TeachingClassEndDiagnostic: @unchecked Sendable {
     private func completeStage(at now: ContinuousClock.Instant, failure: Bool = false) {
         guard let stage = currentStage else { return }
         let elapsed = seconds(stage.start.duration(to: now))
-        append("\(failure ? "失败" : "结束")：\(stage.name)（\(elapsed) 秒）", at: now)
+        let line = "\(failure ? "失败" : "结束")：\(stage.name)（\(elapsed) 秒）"
+        append(line, at: now)
+        if failure || isSummaryStage(stage.name) {
+            appendSummary(line, at: now)
+        }
+    }
+
+    private func isSummaryStage(_ name: String) -> Bool {
+        if name.contains("逐页渲染高清分页 PDF") || name.contains("完成第 ") { return false }
+        if name.contains("初始化沉浸式 Web 导出引擎")
+            || name.contains("加载同款样式与文档内容")
+            || name.contains("计算自然分页边界") {
+            return false
+        }
+        return true
     }
 
     private func seconds(_ duration: Duration) -> String {
@@ -2899,12 +2916,21 @@ nonisolated final class TeachingClassEndDiagnostic: @unchecked Sendable {
         if entries.count > 240 { entries.remove(at: 1) }
     }
 
+    private func appendSummary(_ text: String, at now: ContinuousClock.Instant) {
+        summaryEntries.append("[+\(seconds(started.duration(to: now))) 秒] \(text)")
+    }
+
     private func write(result: String, mirror: Bool = false) {
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "未知"
         var lines = ["# 检测·下课", "", timestamp, "构建：\(build)", "随堂笔记：\(notebook.path)",
                      "结果：\(result)"]
         if let currentStage { lines.append("当前阶段：\(currentStage.name)") }
-        let report = (lines + [""] + entries).joined(separator: "\n") + "\n"
+        var sections = lines
+        if !summaryEntries.isEmpty {
+            sections += ["", "## 阶段摘要"] + summaryEntries
+        }
+        sections += ["", "## 详细日志"] + entries
+        let report = sections.joined(separator: "\n") + "\n"
         Self.reportQueue.async {
             Self.persist(report, mirror: mirror)
         }

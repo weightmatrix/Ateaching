@@ -996,10 +996,15 @@ private extension MarkdownExportRenderer {
         var currentHeight: CGFloat = 2400
         var lastComplete = false
         var lastMeasuredHeight: CGFloat = 0
-        for _ in 0..<14 {
+        var expandRounds = 0
+        var expandExitReason = "maxRounds"
+        var lastHeightDelta: CGFloat = 0
+        for round in 1...14 {
+            expandRounds = round
             let info = try await webView.callAsyncJavaScript("return window.immersive.prepareExport();", contentWorld: .page) as? [String: Any]
             let measuredHeight = CGFloat((info?["height"] as? NSNumber)?.doubleValue ?? Double(currentHeight))
             let complete = (info?["complete"] as? Bool) ?? false
+            lastHeightDelta = measuredHeight - lastMeasuredHeight
             lastComplete = complete
             lastMeasuredHeight = measuredHeight
             let neededHeight = max(measuredHeight + 240, complete ? measuredHeight + 64 : currentHeight + 4000)
@@ -1012,11 +1017,12 @@ private extension MarkdownExportRenderer {
                 webView.frame = CGRect(x: 0, y: 0, width: contentWidth, height: currentHeight)
                 try await Task.sleep(for: .milliseconds(35))
             } else {
+                expandExitReason = "complete"
                 break
             }
         }
 
-        _ = try await webView.callAsyncJavaScript(
+        let mediaWaitInfo = try await webView.callAsyncJavaScript(
             """
             const imgs = Array.from(document.images || []);
             imgs.forEach(img => { img.loading = 'eager'; });
@@ -1027,10 +1033,19 @@ private extension MarkdownExportRenderer {
                     img.addEventListener('error', resolve, {once: true});
                 }))
             ]);
-            return window.immersive.prepareExport();
+            const exportInfo = window.immersive.prepareExport();
+            return {
+                imgTotal: imgs.length,
+                imgIncomplete: imgs.filter(img => !img.complete || img.naturalWidth === 0).length,
+                fontStatus: document.fonts ? String(document.fonts.status) : 'none',
+                exportInfo
+            };
             """,
             contentWorld: .page
-        )
+        ) as? [String: Any]
+        let imgTotal = (mediaWaitInfo?["imgTotal"] as? NSNumber)?.intValue ?? 0
+        let imgIncomplete = (mediaWaitInfo?["imgIncomplete"] as? NSNumber)?.intValue ?? 0
+        let fontStatus = (mediaWaitInfo?["fontStatus"] as? String) ?? "unknown"
         try await Task.sleep(for: .milliseconds(40))
         if let finalInfo = try await webView.callAsyncJavaScript("return window.immersive.prepareExport();", contentWorld: .page) as? [String: Any] {
             lastComplete = (finalInfo["complete"] as? Bool) ?? lastComplete
@@ -1052,7 +1067,7 @@ private extension MarkdownExportRenderer {
         let (slices, bgColor) = parseExportPageLayout(layoutResult, fallbackHeight: webView.frame.height)
         let snapshotWidth = resolvedSnapshotWidth(contentWidth: contentWidth)
         let baselineMem = String(format: "%.1f", currentProcessFootprintMB())
-        recordStage?("分页基线：宽 \(Int(contentWidth))pt / 页高 \(Int(pageContentHeight))pt / 单页长图 \(spec.singleLongPage) / complete \(lastComplete) / 文高 \(Int(lastMeasuredHeight))pt / 帧高 \(Int(webView.frame.height))pt / 页数 \(slices.count) / snapW \(Int(snapshotWidth))pt / 内存 \(baselineMem)MB")
+        recordStage?("分页基线：宽 \(Int(contentWidth))pt / 页高 \(Int(pageContentHeight))pt / 单页长图 \(spec.singleLongPage) / complete \(lastComplete) / 展开 \(expandRounds)/14(\(expandExitReason),Δ\(Int(lastHeightDelta))pt) / 图 \(imgTotal)(未完\(imgIncomplete)) / 字体 \(fontStatus) / 文高 \(Int(lastMeasuredHeight))pt / 帧高 \(Int(webView.frame.height))pt / 页数 \(slices.count) / snapW \(Int(snapshotWidth))pt / 内存 \(baselineMem)MB")
 
         let useScrollViewport = !spec.singleLongPage && slices.count > 1
         if useScrollViewport {
