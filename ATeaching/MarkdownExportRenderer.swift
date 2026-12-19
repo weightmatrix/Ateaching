@@ -183,13 +183,42 @@ enum MarkdownExportRenderer {
             contentWorld: .page
         )
         recordStage?("提取整份 HTML")
-        let cssText = (try? String(contentsOf: bundleDir.appendingPathComponent("editor.css"), encoding: .utf8)) ?? ""
+        let rawCSS = (try? String(contentsOf: bundleDir.appendingPathComponent("editor.css"), encoding: .utf8)) ?? ""
+        let cssText = inliningBundleFonts(in: rawCSS, bundleDir: bundleDir)
         return try await portableImmersiveHTML(
             in: webView,
             title: htmlTitle,
             cssText: cssText,
             images: imageLoader.exportImageDataURLs
         )
+    }
+
+    private static func inliningBundleFonts(in cssText: String, bundleDir: URL) -> String {
+        guard !cssText.isEmpty,
+              let regex = try? NSRegularExpression(pattern: #"url\(["']?\./fonts/([^"'\)]+\.woff2)["']?\)"#) else {
+            return cssText
+        }
+        let fontsDir = bundleDir.appendingPathComponent("fonts", isDirectory: true)
+        let nsText = cssText as NSString
+        let matches = regex.matches(in: cssText, range: NSRange(location: 0, length: nsText.length))
+        guard !matches.isEmpty else { return cssText }
+        var cache: [String: String] = [:]
+        let result = NSMutableString(string: cssText)
+        for match in matches.reversed() {
+            let fileName = nsText.substring(with: match.range(at: 1))
+            let replacement: String
+            if let cached = cache[fileName] {
+                replacement = cached
+            } else if let data = try? Data(contentsOf: fontsDir.appendingPathComponent(fileName, isDirectory: false)) {
+                let encoded = "url(\"data:font/woff2;base64,\(data.base64EncodedString())\")"
+                cache[fileName] = encoded
+                replacement = encoded
+            } else {
+                continue
+            }
+            result.replaceCharacters(in: match.range, with: replacement)
+        }
+        return result as String
     }
 
     @MainActor

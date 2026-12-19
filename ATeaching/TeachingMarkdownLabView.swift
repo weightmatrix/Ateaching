@@ -2584,7 +2584,7 @@ nonisolated enum TeachingMarkdownLabStorage {
             data: Data("v6-vector-full-pdf-\(qualityPreset.rawValue)|\(styleFingerprint)|\(source)".utf8)
         ).map { String(format: "%02x", $0) }.joined()
         let fullHTMLHash = SHA256.hash(
-            data: Data("v3-immersive-html|\(styleFingerprint)|\(source)".utf8)
+            data: Data("v4-immersive-html-fonts|\(styleFingerprint)|\(source)".utf8)
         ).map { String(format: "%02x", $0) }.joined()
         var reusableNames: Set<String> = []
         var fullPDFReusable = false
