@@ -204,6 +204,7 @@ const updateSearch = StateEffect.define()
 const refreshPreviewDecorations = StateEffect.define()
 let highlightedLevels = new Set()
 let levelPrefixes = []
+const prefixWidths = new Map()
 const setProtectedH3Rows = StateEffect.define()
 const offsetsForProtectedH3Rows = (doc, rows) =>
   new Set(rows.filter(row => Number.isInteger(row) && row >= 1 && row <= doc.lines).map(row => doc.line(row).from))
@@ -817,6 +818,7 @@ function refreshClassroomFocus(_event, view) {
 const preview = ViewPlugin.fromClass(class {
   constructor(view) {
     this.editingCursors = []
+    this.previousLayoutCache = new Map()
     this.decorations = this.compute(view)
   }
   update(update) {
@@ -824,13 +826,27 @@ const preview = ViewPlugin.fromClass(class {
         update.transactions.some(transaction => transaction.isUserEvent("select"))) {
       update.view.dom.classList.remove("md-ime-composing")
     }
+    const refreshed = update.transactions.some(transaction => transaction.effects.some(effect => effect.is(refreshPreviewDecorations)))
+    if (refreshed) {
+      this.previousLayoutCache.clear()
+    } else if (update.docChanged) {
+      let minChanged = Infinity
+      update.changes.iterChangedRanges(fromA => { if (fromA < minChanged) minChanged = fromA })
+      if (minChanged < Infinity && this.previousLayoutCache.size) {
+        const lineFrom = update.startState.doc.lineAt(Math.min(minChanged, update.startState.doc.length)).from
+        const cutoff = lineFrom > 0 ? update.startState.doc.lineAt(lineFrom - 1).from : 0
+        for (const key of this.previousLayoutCache.keys()) {
+          if (Number(key.slice(2)) >= cutoff) this.previousLayoutCache.delete(key)
+        }
+      }
+    }
     if (update.docChanged) {
       this.editingCursors = this.editingCursors.map(position => update.changes.mapPos(position))
     }
     if (update.docChanged || update.selectionSet || update.viewportChanged || update.focusChanged ||
         update.startState.readOnly !== update.state.readOnly ||
         syntaxTree(update.startState) !== syntaxTree(update.state) ||
-        update.transactions.some(transaction => transaction.effects.some(effect => effect.is(refreshPreviewDecorations))) ||
+        refreshed ||
         update.view.composing !== this.composing) {
       if (syntaxTree(update.state).length < update.view.viewport.to &&
           update.view.viewport.to <= update.state.doc.length) {
@@ -1000,7 +1016,6 @@ const preview = ViewPlugin.fromClass(class {
         ? headingPrefixOrdinal(mosaic ? editor.state : state, mosaic ? mosaic.from() + from : from) : 1
       return levelPrefixLabel(template, ordinal)
     }
-    const prefixWidths = new Map()
     const prefixWidth = (label, lineStyle) => {
       if (!label) return 0
       const key = lineStyle + "\0" + label
@@ -1029,10 +1044,22 @@ const preview = ViewPlugin.fromClass(class {
       }}).range(position))
     }
     const previousLineLayout = (from, alignContent = false) => {
+      const cache = this.previousLayoutCache
+      const cachePrefix = alignContent ? "a:" : "p:"
+      const startLine = state.doc.lineAt(from)
+      const startKey = cachePrefix + startLine.from
+      const cached = cache.get(startKey)
+      if (cached) return cached
       const tree = syntaxTree(state)
-      let number = state.doc.lineAt(from).number - 1
+      const visited = [startKey]
+      const finish = value => {
+        for (const key of visited) cache.set(key, value)
+        return value
+      }
+      let number = startLine.number - 1
       while (number >= 1) {
         const line = state.doc.line(number)
+        const key = cachePrefix + line.from
         if (line.text.trim().length > 0
             && (!classroomHierarchy || line.text.trim() !== classroomPlainMarker)
             && !/^<!--[\t ]*ateaching-h3\b[^\r\n]*-->$/.test(line.text.trim())) {
@@ -1048,7 +1075,12 @@ const preview = ViewPlugin.fromClass(class {
               }
             }
             if (alignedBlock) {
-              number = state.doc.lineAt(alignedBlock.from).number - 1
+              const blockLine = state.doc.lineAt(alignedBlock.from)
+              const blockKey = cachePrefix + blockLine.from
+              const hit = cache.get(blockKey)
+              if (hit) return finish(hit)
+              visited.push(blockKey)
+              number = blockLine.number - 1
               continue
             }
           }
@@ -1059,7 +1091,7 @@ const preview = ViewPlugin.fromClass(class {
             if (h) {
               const width = classroomHierarchy && alignContent
                 ? prefixWidth(headingLabel(h, cur.from), "md-heading md-h" + h) : 0
-              return [h, width ? width + "px" : ""]
+              return finish([h, width ? width + "px" : ""])
             }
             if (cur.name === "Blockquote") quoted = true
             if (cur.name === "ListItem") depth++
@@ -1067,7 +1099,7 @@ const preview = ViewPlugin.fromClass(class {
           if (quoted) {
             const width = classroomHierarchy && alignContent
               ? 15 + prefixWidth(levelPrefixLabel(levelPrefixes[11], 1), "md-quote") : 0
-            return [12, width ? width + "px" : ""]
+            return finish([12, width ? width + "px" : ""])
           }
           if (depth > 0) {
             const level = bodyLevel(depth, start)
@@ -1084,15 +1116,18 @@ const preview = ViewPlugin.fromClass(class {
               const label = template ? levelPrefixLabel(template, ordinal) : head ? listMarker(state, head) : "•"
               const width = label && !item?.getChild("Task")
                 ? "calc(" + classroomMarkerWidth(label) + " + var(--lecture-number-spacing,.45em))" : ""
-              return [level, width]
+              return finish([level, width])
             }
-            return [level]
+            return finish([level])
           }
-          return [13]
+          return finish([13])
         }
+        const hit = cache.get(key)
+        if (hit) return finish(hit)
+        visited.push(key)
         number--
       }
-      return [13]
+      return finish([13])
     }
     const previousLineIndentLevel = from => previousLineLayout(from)[0]
     const layoutAfterPreviousContent = (from, to, visible) => {
@@ -2135,6 +2170,7 @@ window.immersive = {
       prefixes.some((prefix, index) => prefix.some((part, slot) => part !== levelPrefixes[index]?.[slot]))
     highlightedLevels = levels
     levelPrefixes = prefixes
+    if (geometryChanged || prefixesChanged) prefixWidths.clear()
     const nextLevels = new Map()
     for (let level = 1; level <= 12; level++) {
       const rule = Boolean(properties["--lecture-rule-" + level])

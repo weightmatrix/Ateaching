@@ -4,12 +4,49 @@ import {classroomListPrefix} from "./hierarchy.js"
 
 const headingDepth = /^(?:ATX|Setext)Heading([1-6])$/
 const layouts = new WeakMap()
+const docLayouts = new WeakMap()
 const defaultRoles = ["follow", "bare", "sticky", "single", "bare",
   "multi", "multi", "multi", "multi", "multi", "multi", "multi", "follow"]
 
+function shiftLayoutIfSafe(update) {
+  const previous = docLayouts.get(update.startState.doc)
+  if (!previous) return
+  let count = 0, change = null
+  update.changes.iterChanges((fromA, toA, fromB, toB, inserted) => {
+    count++
+    if (count === 1) change = {fromA, toA, delta: (toB - fromB) - (toA - fromA), inserted: inserted.toString()}
+  })
+  if (count !== 1 || !change || change.inserted.includes("\n")) return
+  const oldDoc = update.startState.doc
+  if (change.toA > change.fromA && oldDoc.sliceString(change.fromA, change.toA).includes("\n")) return
+  const line = oldDoc.lineAt(change.fromA)
+  if (change.toA > line.to) return
+  const before = line.text.slice(0, change.fromA - line.from)
+  // Avoid structural changes: heading lines, leading whitespace/markers, or setext underlines.
+  if (!before.trim() || /^\s*#{1,6}\s/.test(line.text) || /^\s*[-=]+\s*$/.test(line.text)) return
+  const {fromA, delta} = change
+  const mapRow = row => {
+    if (row.to < fromA) return row
+    if (row.from > fromA) return {...row, from: row.from + delta, to: row.to + delta}
+    return {...row, to: row.to + delta}
+  }
+  const shifted = previous.map(section => ({
+    ...section,
+    from: section.from > fromA ? section.from + delta : section.from,
+    leading: section.leading.map(mapRow),
+    rows: section.rows.map(mapRow)
+  }))
+  docLayouts.set(update.state.doc, shifted)
+}
+
 function documentLayout(state) {
+  if (docLayouts.has(state.doc)) return docLayouts.get(state.doc)
   const tree = ensureSyntaxTree(state, state.doc.length, 80) ?? syntaxTree(state)
-  if (layouts.has(tree)) return layouts.get(tree)
+  if (layouts.has(tree)) {
+    const cached = layouts.get(tree)
+    docLayouts.set(state.doc, cached)
+    return cached
+  }
   const {doc} = state
   const entries = new Map()
   tree.iterate({enter(node) {
@@ -60,6 +97,7 @@ function documentLayout(state) {
     section.rows.push(row)
   }
   layouts.set(tree, sections)
+  docLayouts.set(state.doc, sections)
   return sections
 }
 
@@ -562,7 +600,10 @@ export function createStructuredLecture({createEditor, edit, moved, highlight, r
     },
     update(update) {
       if (!visible() || !update.docChanged && syntaxTree(update.startState) === syntaxTree(update.state)) return
-      if (update.docChanged) clearEdge()
+      if (update.docChanged) {
+        clearEdge()
+        shiftLayoutIfSafe(update)
+      }
       if (update.docChanged) for (const leaf of leaves) {
         leaf.from = update.changes.mapPos(leaf.from, origin === leaf ? -1 : 1)
         leaf.to = Math.max(leaf.from, update.changes.mapPos(leaf.to, origin === leaf ? 1 : -1))
