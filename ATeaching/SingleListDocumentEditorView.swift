@@ -770,11 +770,14 @@ struct SingleListDocumentEditorView: View {
     }
 
     private func makeExportImageData() -> Data? {
+        let uniformConfig = rows.first.flatMap { styleMap[$0.id] } ?? .default
         let exportView = SingleListExportSnapshotView(
             rows: rows,
             styleMap: styleMap,
             title: meta.title.isEmpty ? TeachingMarkdownFileName.stem(currentFileURL) : meta.title,
-            titleStyle: titleStyle
+            titleStyle: titleStyle,
+            uniformConfig: uniformConfig,
+            paragraphSpacing: markdownSettings.tableParagraphSpacing
         )
         guard let data = TeachingTableImageExport.png(exportView, width: 1200) else {
             statusMessage = "导出失败：无法生成图片。"
