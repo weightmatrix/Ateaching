@@ -2,6 +2,7 @@ import Foundation
 
 extension Notification.Name {
     static let teachingClassExportDidFinish = Notification.Name("TeachingClassExportDidFinish")
+    static let teachingClassExportStateDidChange = Notification.Name("TeachingClassExportStateDidChange")
     static let teachingClassSessionDidChange = Notification.Name("TeachingClassSessionDidChange")
 }
 
@@ -60,18 +61,24 @@ final class TeachingClassSessionCenter {
     private var exportQueue: Task<Void, Never>?
     private var pendingExports = Set<UUID>()
 
+    var pendingExportStudentIDs: Set<UUID> {
+        pendingExports
+    }
+
     func isExportPending(for studentID: UUID) -> Bool {
         pendingExports.contains(studentID)
     }
 
     func enqueueExport(for studentID: UUID, operation: @escaping @MainActor () async -> Void) {
         pendingExports.insert(studentID)
+        NotificationCenter.default.post(name: .teachingClassExportStateDidChange, object: studentID)
         let previous = exportQueue
         exportQueue = Task(priority: .utility) {
             await previous?.value
             await operation()
             pendingExports.remove(studentID)
             if pendingExports.isEmpty { exportQueue = nil }
+            NotificationCenter.default.post(name: .teachingClassExportStateDidChange, object: studentID)
             NotificationCenter.default.post(name: .teachingClassExportDidFinish, object: studentID)
         }
     }

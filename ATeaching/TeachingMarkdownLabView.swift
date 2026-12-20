@@ -4478,13 +4478,15 @@ struct TeachingMarkdownCourseView: View {
             let style = MarkdownEditorSettingsCenter.shared.lessonPDFExportStyle
             #endif
             let sessions = TeachingClassSessionCenter.shared
-            Task { @MainActor in
+            sessions.enqueueExport(for: student.id) {
                 #if os(macOS)
-                let latestText: String
+                let jobs = TeachingCourseJobCenter.shared
+                let job = await jobs.createJob(title: "\(student.name) · 下课自动导出", totalUnits: 1)
+                await jobs.markRunning(job, message: "正在回写教案与导出随堂笔记")
                 #endif
                 do {
                     let allPlans = try TeachingMarkdownLabStorage.realLessonPlans()
-                    let finishWork = Task.detached(priority: .utility) {
+                    let latestText = try await Task.detached(priority: .utility) {
                         diagnostic.stage("回写教案")
                         let folder = try TeachingMarkdownLabStorage.realStudentFolder(for: student)
                         let result = try TeachingMarkdownLabStorage.updateDirtyLinkedPackages(
@@ -4516,67 +4518,53 @@ struct TeachingMarkdownCourseView: View {
                                 diagnostic.note("更新完成清单失败：\(error.localizedDescription)")
                             }
                         }
+                        return ""
                         #endif
-                    }
+                    }.value
                     #if os(macOS)
-                    latestText = try await finishWork.value
+                    let splitCount = try await TeachingMarkdownLabStorage.exportClassroomOutputs(
+                        source: latestText, notebookURL: notebook, style: style, student: student, diagnostic: diagnostic
+                    )
+                    await Task.detached(priority: .utility) {
+                        diagnostic.stage("更新完成清单")
+                        if let activePlan {
+                            do {
+                                let folder = try TeachingMarkdownLabStorage.realStudentFolder(for: student)
+                                try TeachingMarkdownLabStorage.syncStudentCompletionChecklist(
+                                    in: folder, studentName: student.name, planURL: activePlan
+                                )
+                            } catch {
+                                diagnostic.note("更新完成清单失败：\(error.localizedDescription)")
+                            }
+                        }
+                        diagnostic.finish()
+                    }.value
+                    await jobs.markSucceeded(job, message: "已导出整份 PDF、HTML 和 \(splitCount) 份按天 PDF")
                     #else
-                    try await finishWork.value
+                    _ = latestText
+                    diagnostic.finish()
                     #endif
                 } catch {
                     diagnostic.finish(error: error)
-                    errorMessage = error.localizedDescription
-                    isFinishing = false
-                    notebookEdit = nil
-                    return
-                }
-                #if os(macOS)
-                sessions.enqueueExport(for: student.id) {
-                    let jobs = TeachingCourseJobCenter.shared
-                    let job = await jobs.createJob(title: "\(student.name) · 下课自动导出", totalUnits: 1)
-                    await jobs.markRunning(job, message: "正在导出随堂笔记")
-                    do {
-                        let splitCount = try await TeachingMarkdownLabStorage.exportClassroomOutputs(
-                            source: latestText, notebookURL: notebook, style: style, student: student, diagnostic: diagnostic
-                        )
-                        await Task.detached(priority: .utility) {
-                            diagnostic.stage("更新完成清单")
-                            if let activePlan {
-                                do {
-                                    let folder = try TeachingMarkdownLabStorage.realStudentFolder(for: student)
-                                    try TeachingMarkdownLabStorage.syncStudentCompletionChecklist(
-                                        in: folder, studentName: student.name, planURL: activePlan
-                                    )
-                                } catch {
-                                    diagnostic.note("更新完成清单失败：\(error.localizedDescription)")
-                                }
-                            }
-                            diagnostic.finish()
-                        }.value
-                        await jobs.markSucceeded(job, message: "已导出整份 PDF、HTML 和 \(splitCount) 份按天 PDF")
-                    } catch {
-                        diagnostic.finish(error: error)
-                        await jobs.markFailed(job, message: error.localizedDescription, failedStudentNames: [student.name])
-                    }
-                }
-                #else
-                diagnostic.finish()
-                #endif
-                sessions.end()
-                lastInsertBackup = nil
-                notebookURL = nil
-                isFinishing = false
-                notebookEdit = nil
-                if startsTeachingOnAppear {
-                    onClose?()
-                } else {
                     #if os(macOS)
-                    updateStatus = Self.exportStartedStatus
-                    #else
-                    reloadStudentFiles()
-                    updateStatus = "已保存随堂笔记并下课。"
+                    await jobs.markFailed(job, message: error.localizedDescription, failedStudentNames: [student.name])
                     #endif
                 }
+            }
+            sessions.end()
+            lastInsertBackup = nil
+            notebookURL = nil
+            isFinishing = false
+            notebookEdit = nil
+            if let onClose {
+                onClose()
+            } else {
+                #if os(macOS)
+                updateStatus = Self.exportStartedStatus
+                #else
+                reloadStudentFiles()
+                updateStatus = "已保存随堂笔记并下课。"
+                #endif
             }
         })
     }

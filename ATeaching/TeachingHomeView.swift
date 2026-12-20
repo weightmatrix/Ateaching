@@ -62,6 +62,7 @@ struct TeachingHomeView: View {
     @State private var showStudentRestoreSheet = false
     @State private var isRunningStudentBackup = false
     @State private var pendingInitializationStudentIDs: Set<UUID> = []
+    @State private var finishingClassStudentIDs: Set<UUID> = TeachingClassSessionCenter.shared.pendingExportStudentIDs
     @State private var lessonPlanCreateToken = 0
     @State private var workbookToggleMultiSelectToken = 0
     @State private var workbookCreateToken = 0
@@ -254,6 +255,9 @@ struct TeachingHomeView: View {
                 if scheduleInboxDeferred, TeachingClassSessionCenter.shared.session == nil {
                     Task { await syncScheduleRoster(fullRefresh: false) }
                 }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .teachingClassExportStateDidChange)) { _ in
+                finishingClassStudentIDs = TeachingClassSessionCenter.shared.pendingExportStudentIDs
             }
             .onChange(of: isRunningStudentBackup) { _, isRunning in
                 if scheduleInboxDeferred, !isRunning { Task { await syncScheduleRoster(fullRefresh: false) } }
@@ -748,6 +752,14 @@ struct TeachingHomeView: View {
                 }
             }
             .floatingLightGlass(in: RoundedRectangle(cornerRadius: 14), enabled: isFloatingLight, interactive: true)
+            .overlay {
+                if finishingClassStudentIDs.contains(student.id) {
+                    TeachingRosterFinishingProgressOverlay(
+                        cornerRadius: isFloatingLight ? 14 : (designStyle == .minimal ? 8 : 16),
+                        tint: student.displayColor
+                    )
+                }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1639,5 +1651,43 @@ nonisolated enum TeachingScheduleStudentColors {
             return nil
         }
         return (value >> 16, value >> 8 & 255, value & 255)
+    }
+}
+
+private struct TeachingRosterFinishingProgressOverlay: View {
+    let cornerRadius: CGFloat
+    let tint: Color
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
+            let cycle = 1.6
+            let phase = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: cycle) / cycle
+            GeometryReader { proxy in
+                let width = proxy.size.width
+                let barWidth = max(width * 0.42, 48)
+                let offset = -barWidth + (width + barWidth) * phase
+                ZStack(alignment: .bottomLeading) {
+                    LinearGradient(
+                        colors: [.clear, tint.opacity(0.14), tint.opacity(0.24), .clear],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                    .frame(width: barWidth)
+                    .offset(x: offset)
+
+                    Rectangle()
+                        .fill(tint.opacity(0.18))
+                        .frame(height: 3)
+
+                    Capsule()
+                        .fill(tint.opacity(0.85))
+                        .frame(width: barWidth, height: 3)
+                        .offset(x: offset)
+                }
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
