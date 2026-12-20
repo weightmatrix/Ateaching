@@ -2892,11 +2892,14 @@ nonisolated enum TeachingCourseWorkflowService {
     }
 
     static func appendedClassInfoContent(existing: String, titles: [String]) -> String {
-        let heading = "详细内容："
+        let heading = "### 详细内容"
+        let legacyHeading = "详细内容："
         let trimmed = existing.trimmingCharacters(in: .whitespacesAndNewlines)
         var lines = trimmed.isEmpty || trimmed == "上课"
             ? [] : existing.trimmingCharacters(in: .newlines).split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map(String.init)
-        if !lines.contains(where: { $0.trimmingCharacters(in: .whitespaces) == heading }) {
+        if let legacyIndex = lines.lastIndex(where: { $0.trimmingCharacters(in: .whitespaces) == legacyHeading }) {
+            lines[legacyIndex] = heading
+        } else if !lines.contains(where: { $0.trimmingCharacters(in: .whitespaces) == heading }) {
             lines.append(heading)
         }
         let headingIndex = lines.lastIndex { $0.trimmingCharacters(in: .whitespaces) == heading } ?? lines.count - 1
