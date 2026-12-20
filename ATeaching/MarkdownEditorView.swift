@@ -11765,7 +11765,17 @@ final class MarkdownTextKit2PlainTextView: NSTextView {
 
         if let numbered = parseNumberedLine(in: line) {
             if isShift {
-                guard numbered.indentSpaces > 0 else { return true }
+                if numbered.indentSpaces == 0 {
+                    replaceCurrentLineForHierarchy(
+                        textStorage: textStorage,
+                        lineRange: lineRange,
+                        oldPrefixLength: numbered.markerLength,
+                        newPrefix: "###### ",
+                        content: numbered.content,
+                        caretOffsetInLine: caretOffsetInLine
+                    )
+                    return true
+                }
                 let newIndent = String(repeating: " ", count: max(0, numbered.indentSpaces - 2))
                 replaceCurrentNumberedLineForHierarchy(
                     textStorage: textStorage,
@@ -11895,7 +11905,9 @@ final class MarkdownTextKit2PlainTextView: NSTextView {
 
         if let numbered = parseNumberedLine(in: line) {
             if isShift {
-                guard numbered.indentSpaces > 0 else { return (true, line) }
+                if numbered.indentSpaces == 0 {
+                    return (true, "###### " + numbered.content)
+                }
                 let newIndent = String(repeating: " ", count: max(0, numbered.indentSpaces - 2))
                 return (true, newIndent + numbered.numberPrefix + "\(numbered.number). " + numbered.content)
             }
