@@ -24,6 +24,9 @@ function changeHierarchy(text, shift, classroom) {
   }
   const item = numbered(text)
   if (item) {
+    if (shift && !item.indent.length) {
+      return {old: item.offset + item.digits.length + 2, prefix: "###### ", promotedFrom: item}
+    }
     return {old: item.indent.length, prefix: " ".repeat(Math.max(0, item.indent.length + (shift ? -2 : 2))), item}
   }
   const indent = /^ */.exec(text)[0]
@@ -79,6 +82,7 @@ export function hierarchyTab(shift, options = {}) {
     const changes = []
     let caret = from
     let numberedMove
+    let numberedRemoved
     for (let row = first.number; row <= last.number; row++) {
       const line = state.doc.line(row)
       if (options.classroom && classroomLiteral(state, line.from)) continue
@@ -88,6 +92,7 @@ export function hierarchyTab(shift, options = {}) {
       if (empty) {
         caret = line.from + action.prefix.length + Math.max(0, from - line.from - action.old)
         if (action.item) numberedMove = {line, old: action.item, key: action.prefix + action.item.key.slice(action.old)}
+        else if (action.promotedFrom) numberedRemoved = {line, old: action.promotedFrom}
       }
     }
     if (!changes.length) return true
@@ -117,6 +122,15 @@ export function hierarchyTab(shift, options = {}) {
         newRun = newRun && item?.key === key
         if (oldRun) renumber(current, item, oldNext++ - 1)
         if (newRun) renumber(current, item, next++)
+      }
+    } else if (numberedRemoved) {
+      const {line, old} = numberedRemoved
+      let oldNext = old.number + 1
+      for (let row = line.number + 1; row <= doc.lines; row++) {
+        const current = doc.line(row)
+        const item = numbered(current.text)
+        if (item?.key !== old.key || item.number !== oldNext) break
+        renumber(current, item, oldNext++ - 1)
       }
     } else if (!empty) {
       let key, next
