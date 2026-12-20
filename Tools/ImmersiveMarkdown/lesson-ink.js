@@ -1,6 +1,9 @@
 // Classroom ink stays in the WebView. Swift receives no pointer samples.
 const tileHeight = 512
 const eraserRadius = 12
+const strayStartJump = 80
+const strayMidJump = 160
+const strayEndJump = 80
 
 function strokeStore() {
   const strokes = new Set()
@@ -172,6 +175,17 @@ export function createLessonInk(onEscape) {
     return coalesced?.length ? coalesced : [event]
   }
 
+  function startStrokeAt(point) {
+    const path = new Path2D()
+    path.moveTo(point.x, point.y)
+    const padding = options.width / 2 + 1
+    stroke = {
+      path, last: point, tail: point, pending: [], moved: false,
+      left: point.x - padding, right: point.x + padding, top: point.y - padding, bottom: point.y + padding,
+      width: options.width, color: options.color, order: nextStrokeOrder++
+    }
+  }
+
   function onDown(event) {
     event.preventDefault()
     event.stopPropagation()
@@ -183,18 +197,11 @@ export function createLessonInk(onEscape) {
     if (options.tool === "eraser") {
       erase(point)
     } else {
-      const path = new Path2D()
-      path.moveTo(point.x, point.y)
-      const padding = options.width / 2 + 1
-      stroke = {
-        path, last: point, tail: point, pending: [], moved: false,
-        left: point.x - padding, right: point.x + padding, top: point.y - padding, bottom: point.y + padding,
-        width: options.width, color: options.color, order: nextStrokeOrder++
-      }
+      startStrokeAt(point)
     }
   }
 
-  function onMove(event) {
+  function onMove(event, isEnd = false) {
     if (pointer?.id !== event.pointerId) return
     event.preventDefault()
     event.stopPropagation()
@@ -207,7 +214,19 @@ export function createLessonInk(onEscape) {
       const point = pointFor(sample)
       if (stroke) {
         const previous = stroke.pending.at(-1) || stroke.last
-        if (point.x !== previous.x || point.y !== previous.y) stroke.pending.push(point)
+        const distance = Math.hypot(point.x - previous.x, point.y - previous.y)
+        if (distance === 0) continue
+        if (isEnd && distance > strayEndJump) continue
+        if (!stroke.moved && stroke.pending.length === 0 && distance > strayStartJump) {
+          startStrokeAt(point)
+          continue
+        }
+        if (distance > strayMidJump) {
+          finishStroke()
+          if (!isEnd) startStrokeAt(point)
+          continue
+        }
+        stroke.pending.push(point)
       } else if (options.tool === "eraser") {
         erase(point)
       }
@@ -217,7 +236,7 @@ export function createLessonInk(onEscape) {
 
   function onUp(event) {
     if (pointer?.id !== event.pointerId) return
-    if (stroke && event.type === "pointerup") onMove(event)
+    if (stroke && event.type === "pointerup") onMove(event, true)
     pointer = null
     finishStroke()
     event.stopPropagation()

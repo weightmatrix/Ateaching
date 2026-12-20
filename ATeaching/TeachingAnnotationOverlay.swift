@@ -297,6 +297,9 @@ final class TeachingAnnotationCanvasView: NSView {
     private static let penCursor = makeCursor(eraser: false)
     private static let eraserCursor = makeCursor(eraser: true)
     static let eraserHitRadius: CGFloat = 10
+    private static let strayStartJump: CGFloat = 80
+    private static let strayMidJump: CGFloat = 160
+    private static let strayEndJump: CGFloat = 80
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { isInputActive }
@@ -617,7 +620,7 @@ final class TeachingAnnotationCanvasView: NSView {
         reportInput("up")
         gestureNumber = nil
         if activeStrokeIndex != nil {
-            appendStrokePoint(at: convert(event.locationInWindow, from: nil))
+            appendStrokePoint(at: convert(event.locationInWindow, from: nil), isEnd: true)
             finishStroke()
         }
         mouseSampling.end()
@@ -641,16 +644,32 @@ final class TeachingAnnotationCanvasView: NSView {
         activeStrokeIndex = nil
     }
 
-    private func appendStrokePoint(at screenPoint: CGPoint) {
+    private func appendStrokePoint(at screenPoint: CGPoint, isEnd: Bool = false) {
         guard let index = activeStrokeIndex else { return }
         let point = documentPoint(for: screenPoint)
         let points = strokes[index].points
-        guard points.last != point else { return }
+        guard let last = points.last, last != point else { return }
+        let distance = hypot(point.x - last.x, point.y - last.y)
+        if isEnd && distance > Self.strayEndJump { return }
+        let padding = strokes[index].lineWidth / 2 + 2
+        let origin = scrollOrigin
+        if points.count == 1 && distance > Self.strayStartJump {
+            let oldRect = CGRect(x: last.x - origin.x, y: last.y - origin.y, width: 1, height: 1)
+                .insetBy(dx: -padding, dy: -padding)
+            let newRect = CGRect(x: screenPoint.x, y: screenPoint.y, width: 1, height: 1)
+                .insetBy(dx: -padding, dy: -padding)
+            strokes[index].points = [point]
+            setNeedsDisplay(oldRect.union(newRect))
+            return
+        }
+        if distance > Self.strayMidJump {
+            finishStroke()
+            if !isEnd { beginStroke(at: screenPoint) }
+            return
+        }
         let updatedTail = Array(points.suffix(3)) + [point]
         let oldTailBounds = teachingSmoothedInkPath(Array(points.suffix(3))).boundingBox
         let newTailBounds = teachingSmoothedInkPath(updatedTail).boundingBox
-        let padding = strokes[index].lineWidth / 2 + 2
-        let origin = scrollOrigin
         strokes[index].points.append(point)
         setNeedsDisplay(oldTailBounds.union(newTailBounds)
             .insetBy(dx: -padding, dy: -padding)
