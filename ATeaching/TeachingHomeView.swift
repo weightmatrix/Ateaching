@@ -257,7 +257,11 @@ struct TeachingHomeView: View {
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .teachingClassExportStateDidChange)) { _ in
-                finishingClassStudentIDs = TeachingClassSessionCenter.shared.pendingExportStudentIDs
+                let pending = TeachingClassSessionCenter.shared.pendingExportStudentIDs
+                finishingClassStudentIDs = pending
+                if let current = selectedCourseStudent, pending.contains(current.id) {
+                    selectedCourseStudent = nil
+                }
             }
             .onChange(of: isRunningStudentBackup) { _, isRunning in
                 if scheduleInboxDeferred, !isRunning { Task { await syncScheduleRoster(fullRefresh: false) } }
