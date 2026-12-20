@@ -31,6 +31,12 @@
 :is(.cm-editor, #md-root) :is(.formula, .math-inline, .math-display) {
   display: inline-block; padding-inline: .15em; text-indent: 0;
 }
+:is(.cm-editor, #md-root, .md-structure-panel) .katex {
+  font-size: var(--md-math-inline-size, 1.21em);
+}
+:is(.cm-editor, #md-root, .md-structure-panel) .katex-display > .katex {
+  font-size: var(--md-math-display-size, 1.21em);
+}
 :is(.cm-editor, #md-root) .katex-display { margin: .25em 0; }
 :is(.cm-editor .md-image, .cm-editor .md-html-preview img, #md-root img) {
   max-width: 100%; height: auto; vertical-align: middle;

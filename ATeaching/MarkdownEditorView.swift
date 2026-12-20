@@ -765,6 +765,14 @@ struct MarkdownLectureLayout: Codable, Hashable {
     }
 
     var imageAppearance: ImageAppearance?
+
+    struct MathAppearance: Codable, Hashable {
+        var enabled = false
+        var inlineScale: Double = 1.0
+        var displayScale: Double = 1.21
+    }
+
+    var mathAppearance: MathAppearance?
 }
 
 struct MarkdownDocumentStyle: Hashable {
@@ -921,6 +929,12 @@ extension MarkdownDocumentStyle {
                 properties["--md-image-border"] = "\(min(12, max(0.5, image.borderWidth)))px solid "
                     + color(image.borderColor, fallback: "var(--line)")
             }
+        }
+        if let math = lecture.mathAppearance, math.enabled {
+            let inlineScale = min(1.8, max(0.6, math.inlineScale))
+            let displayScale = min(1.8, max(0.6, math.displayScale))
+            properties["--md-math-inline-size"] = String(format: "%.2fem", inlineScale)
+            properties["--md-math-display-size"] = String(format: "%.2fem", displayScale)
         }
         if lecture.limitsWidth {
             properties["--lecture-width"] = "\(min(1400, max(420, lecture.width)))px"
@@ -4923,6 +4937,41 @@ struct MarkdownStyleSettingsView: View {
         .markdownStyleSurface(radius: 18)
     }
 
+    private var lectureMathSection: some View {
+        let math = Binding(
+            get: { documentStyle.lectureLayout.mathAppearance ?? MarkdownLectureLayout.MathAppearance() },
+            set: { documentStyle.lectureLayout.mathAppearance = $0 }
+        )
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("公式").font(.headline)
+            Toggle("自定义公式大小", isOn: math.enabled)
+            if math.wrappedValue.enabled {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("行内公式大小")
+                        Spacer()
+                        Text("\(Int((math.wrappedValue.inlineScale * 100).rounded()))%")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                    Slider(value: math.inlineScale, in: 0.6...1.8, step: 0.01)
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("独行公式大小")
+                        Spacer()
+                        Text("\(Int((math.wrappedValue.displayScale * 100).rounded()))%")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                    Slider(value: math.displayScale, in: 0.6...1.8, step: 0.01)
+                }
+            }
+        }
+        .padding(14)
+        .markdownStyleSurface(radius: 18)
+    }
+
     private func lectureLevelSection(_ number: Int) -> some View {
         let level = Binding(
             get: { documentStyle.lectureLayout.level(number) },
@@ -5153,6 +5202,7 @@ struct MarkdownStyleSettingsView: View {
                         lectureLayoutSection
                         lectureHighlightSection
                         lectureImageSection
+                        lectureMathSection
                     }
                     VStack(alignment: .leading, spacing: 10) {
                         Text("显示与输入").font(.headline)
