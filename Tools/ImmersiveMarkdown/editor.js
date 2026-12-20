@@ -848,17 +848,13 @@ const preview = ViewPlugin.fromClass(class {
         syntaxTree(update.startState) !== syntaxTree(update.state) ||
         refreshed ||
         update.view.composing !== this.composing) {
-      if (syntaxTree(update.state).length < update.view.viewport.to &&
-          update.view.viewport.to <= update.state.doc.length) {
-        if (update.docChanged) this.decorations = this.decorations.map(update.changes)
-      } else {
-        this.decorations = this.compute(update.view)
-      }
+      this.decorations = this.compute(update.view)
     }
   }
   compute(view) {
     this.composing = view.composing
     const {state} = view
+    const tree = ensureSyntaxTree(state, view.viewport.to, 35) ?? syntaxTree(state)
     const mosaic = state.facet(mosaicSource)
     const listDepthOffset = mosaic?.level >= 7 && mosaic.level <= 11 ? mosaic.level - 7 : 0
     const regionIndent = level => mosaic
@@ -1050,7 +1046,6 @@ const preview = ViewPlugin.fromClass(class {
       const startKey = cachePrefix + startLine.from
       const cached = cache.get(startKey)
       if (cached) return cached
-      const tree = syntaxTree(state)
       const visited = [startKey]
       const finish = value => {
         for (const key of visited) cache.set(key, value)
@@ -1144,7 +1139,7 @@ const preview = ViewPlugin.fromClass(class {
       if (prefix && prefix[0] !== "!" && prefix[0] !== "<") return false
       return isImageOnlyText(state.sliceDoc(paragraph.from, paragraph.to))
     }
-    for (const visible of view.visibleRanges) syntaxTree(state).iterate({
+    for (const visible of view.visibleRanges) tree.iterate({
       from: visible.from, to: visible.to,
       enter: node => {
         const {from, to, name} = node
