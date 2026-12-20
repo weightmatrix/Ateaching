@@ -2189,9 +2189,11 @@ window.immersive = {
     document.documentElement.classList.toggle("md-lecture-bounded", Boolean(properties["--lecture-width"]))
     document.documentElement.classList.toggle("md-lecture-number-style", Boolean(properties["--lecture-number-size"]))
     lecturePresentation = properties["--lecture-presentation"]
+    const wasMosaic = structuredLecture.isReading
+    const willBeMosaic = classroomHierarchy && lecturePresentation === "mosaic" && !lessonInk.blocksEditing()
     const effects = anchor ? [anchor] : []
     const refresh = highlightsChanged || prefixesChanged || classroomHierarchy && (regionsChanged || geometryChanged)
-    if (refresh) effects.push(refreshPreviewDecorations.of(null))
+    if (refresh && !willBeMosaic) effects.push(refreshPreviewDecorations.of(null))
     if (effects.length) editor?.dispatch({effects})
     if (editor) {
       const line = openingViewport?.line ?? lastScrollLine
@@ -2200,7 +2202,7 @@ window.immersive = {
       structuredLecture.setMode(
         classroomHierarchy ? lecturePresentation : undefined, offset, lessonInk.blocksEditing()
       )
-      if (refresh) structuredLecture.refresh(refreshPreviewDecorations.of(null))
+      if (refresh && wasMosaic) structuredLecture.refresh(refreshPreviewDecorations.of(null))
     }
     editor?.requestMeasure()
   },

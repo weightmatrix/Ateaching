@@ -347,12 +347,13 @@ export function createStructuredLecture({createEditor, edit, moved, highlight, r
 
   function syncLeaf(leaf, content) {
     const state = leaf.view.state
-    if (state.doc.toString() === content) return
+    if (state.doc.toString() === content) return false
     const head = Math.max(0, Math.min(content.length, root.state.selection.main.head - leaf.from))
     leaf.view.update([state.update({
       changes: {from: 0, to: state.doc.length, insert: content},
       selection: {anchor: head}, annotations: Transaction.addToHistory.of(false)
     })])
+    return true
   }
 
   function mountLeaf(row, parent, subtitle = false) {
@@ -426,15 +427,15 @@ export function createStructuredLecture({createEditor, edit, moved, highlight, r
     const blocks = arrange([...leading, ...topic.rows], roles, root.state.doc)
     const rows = editableRanges(blocks)
     const shape = JSON.stringify(blocks, (key, value) => ["title", "from", "to", "last"].includes(key) ? undefined : value)
-    const key = topicIndex + ":" + shape
+    const key = shape
     if (key === signature && rows.length === leaves.length) {
       for (const [index, row] of rows.entries()) {
         const leaf = leaves[index]
         leaf.from = row.from
         leaf.to = row.to
         if (!leaf.view.composing) {
-          syncLeaf(leaf, root.state.doc.sliceString(leaf.from, leaf.to))
-          refreshPreview(leaf.view)
+          const changed = syncLeaf(leaf, root.state.doc.sliceString(leaf.from, leaf.to))
+          if (!changed) refreshPreview(leaf.view)
         }
       }
     } else {
