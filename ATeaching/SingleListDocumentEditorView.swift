@@ -1137,8 +1137,7 @@ private struct SingleListMacContentTextView: NSViewRepresentable {
         textView.textContainer?.containerSize = NSSize(width: scrollView.contentSize.width, height: CGFloat.greatestFiniteMagnitude)
         textView.delegate = context.coordinator
         textView.string = text
-        textView.font = NSFont(name: fontName, size: fontSize) ?? .systemFont(ofSize: fontSize)
-        textView.textColor = NSColor(colorFromHex(textColorHex))
+        applyBaseTypography(to: textView)
 
         scrollView.documentView = textView
         context.coordinator.textView = textView
@@ -1158,8 +1157,7 @@ private struct SingleListMacContentTextView: NSViewRepresentable {
             onBecameActive: onBecameActive
         )
         context.coordinator.syncExternalTextIfNeeded(text, into: textView)
-        textView.font = NSFont(name: fontName, size: fontSize) ?? .systemFont(ofSize: fontSize)
-        textView.textColor = NSColor(colorFromHex(textColorHex))
+        applyBaseTypography(to: textView)
         context.coordinator.applyHangingIndent(to: textView)
         if shouldFocus, let window = textView.window, window.firstResponder !== textView {
             window.makeFirstResponder(textView)
@@ -1168,6 +1166,21 @@ private struct SingleListMacContentTextView: NSViewRepresentable {
             guard let coordinator, let nsView else { return }
             coordinator.updateMeasuredHeight(in: nsView)
         }
+    }
+
+    private func applyBaseTypography(to textView: NSTextView) {
+        let font = NSFont(name: fontName, size: fontSize) ?? .systemFont(ofSize: fontSize)
+        let color = NSColor(colorFromHex(textColorHex))
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byWordWrapping
+        textView.font = font
+        textView.textColor = color
+        textView.defaultParagraphStyle = paragraph
+        var attrs = textView.typingAttributes
+        attrs[.font] = font
+        attrs[.foregroundColor] = color
+        attrs[.paragraphStyle] = paragraph
+        textView.typingAttributes = attrs
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
@@ -1262,6 +1275,19 @@ private struct SingleListMacContentTextView: NSViewRepresentable {
             isEditing = false
         }
 
+        func textViewDidChangeSelection(_ notification: Notification) {
+            guard let textView, let font = textView.font else { return }
+            var attrs = textView.typingAttributes
+            attrs[.font] = font
+            if let color = textView.textColor {
+                attrs[.foregroundColor] = color
+            }
+            if let paragraph = textView.defaultParagraphStyle {
+                attrs[.paragraphStyle] = paragraph
+            }
+            textView.typingAttributes = attrs
+        }
+
         private func commitCurrentText(from textView: NSTextView, acceptingMarkedText: Bool = false) {
             if acceptingMarkedText, textView.markedRange().location != NSNotFound {
                 textView.unmarkText()
@@ -1281,11 +1307,22 @@ private struct SingleListMacContentTextView: NSViewRepresentable {
                 textContainer.containerSize = NSSize(width: availableWidth, height: CGFloat.greatestFiniteMagnitude)
             }
             layoutManager.ensureLayout(for: textContainer)
-            let usedHeight = layoutManager.usedRect(for: textContainer).height
+            var usedHeight = layoutManager.usedRect(for: textContainer).height
+            if let font = textView.font, textView.string.hasSuffix("\n") {
+                let expectedExtraHeight = layoutManager.defaultLineHeight(for: font)
+                let extraHeight = layoutManager.extraLineFragmentRect.height
+                if extraHeight < expectedExtraHeight - 0.5 {
+                    usedHeight += (expectedExtraHeight - extraHeight)
+                }
+            }
             let verticalInsets = textView.textContainerInset.height * 2
             let nextHeight = ceil(max(32, usedHeight + verticalInsets + 4))
             if abs(textView.frame.height - nextHeight) > 0.5 {
                 textView.frame.size.height = nextHeight
+            }
+            if scrollView.contentView.bounds.origin != .zero {
+                scrollView.contentView.scroll(to: .zero)
+                scrollView.reflectScrolledClipView(scrollView.contentView)
             }
             if abs(measuredHeightBinding.wrappedValue - nextHeight) > 0.5 {
                 measuredHeightBinding.wrappedValue = nextHeight
@@ -1301,6 +1338,10 @@ private final class SingleListForwardingScrollView: NSScrollView {
         super.layout()
         if let textView = documentView as? NSTextView {
             textView.frame.size.width = contentSize.width
+        }
+        if contentView.bounds.origin != .zero {
+            contentView.scroll(to: .zero)
+            reflectScrolledClipView(contentView)
         }
         onLayout?()
     }
@@ -1334,6 +1375,10 @@ private final class SingleListAutoContinueTextView: NSTextView {
     override func mouseDown(with event: NSEvent) {
         onMouseActivation?()
         super.mouseDown(with: event)
+    }
+
+    override func scrollRangeToVisible(_ range: NSRange) {
+        // 高度由外层 measuredHeight 完整撑开，禁止内层 NSScrollView 局部滚动引起外层 List 跳动
     }
 
     override func insertNewline(_ sender: Any?) {
