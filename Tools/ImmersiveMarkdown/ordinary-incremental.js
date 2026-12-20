@@ -83,23 +83,36 @@ function reparseLead(tree, tr, first, delta) {
   if (first > 4096) return null
   const doc = tr.newDoc
   const boundary = first + delta
-  const line = doc.lineAt(boundary)
+  let line = doc.lineAt(boundary)
   if (line.to > 8192 || line.to === doc.length || line.to === boundary) return null
-  const text = doc.sliceString(0, line.to)
-  const local = tr.startState.facet(language).parser.parse(text)
-  const last = local.children.at(-1)
-  const base = local.positions.at(-1)
-  if (!last || base + last.length !== text.length) return null
+  const parser = tr.startState.facet(language).parser
   const oldEnd = tree.positions.at(-1) + tree.children.at(-1).length
-  const next = extendLastParagraph(last, base, boundary, oldEnd + delta - text.length)
-  if (!next) return null
-  const nextStart = line.from === boundary ? boundary : line.to + 1
-  if (next.type.name === "Paragraph") proseStarts.set(next, nextStart - base)
-  const children = local.children.slice()
-  children[children.length - 1] = next
-  const result = new Tree(local.type, children, local.positions, doc.length, local.propValues)
-  if (next.type.name !== "Paragraph") continuedProse.set(result, nextStart)
-  return result
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const proseBoundary = attempt === 0 ? boundary : line.from
+    const text = doc.sliceString(0, line.to)
+    const local = parser.parse(text)
+    const last = local.children.at(-1)
+    const base = local.positions.at(-1)
+    if (last && base + last.length === text.length) {
+      const next = extendLastParagraph(last, base, proseBoundary, oldEnd + delta - text.length)
+      if (next) {
+        const nextStart = line.from === proseBoundary ? proseBoundary : line.to + 1
+        if (next.type.name === "Paragraph") proseStarts.set(next, nextStart - base)
+        const children = local.children.slice()
+        children[children.length - 1] = next
+        const result = new Tree(local.type, children, local.positions, doc.length, local.propValues)
+        if (next.type.name !== "Paragraph") continuedProse.set(result, nextStart)
+        return result
+      }
+    }
+    if (attempt === 0 && line.from < boundary && line.to + 1 < doc.length) {
+      line = doc.lineAt(line.to + 1)
+      if (line.to > 8192 || line.to === doc.length) return null
+    } else {
+      return null
+    }
+  }
+  return null
 }
 
 function proseTail(tree, tr, from, to, inserted) {
