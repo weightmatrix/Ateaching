@@ -554,7 +554,8 @@ nonisolated struct TeachingMarkdownLabDocument {
             index == boundaries.count ? source.length : boundaries[index].offset
         }
         let end = endIndex(after: from)
-        let destination = from < target ? endIndex(after: target) : target
+        let destination = endIndex(after: target)
+        guard destination != from else { return text }
         let range = NSRange(location: offset(at: from), length: offset(at: end) - offset(at: from))
         let unaffected = NSMutableString(string: text)
         let section = source.substring(with: range)
