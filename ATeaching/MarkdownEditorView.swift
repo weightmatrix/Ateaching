@@ -2957,6 +2957,7 @@ struct MarkdownEditorView: View {
         .navigationTitle(documentTitle)
         #if os(macOS)
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+        .toolbarColorScheme(effectiveColorScheme, for: .windowToolbar)
         #endif
         .toolbar { editorToolbar }
         .preferredColorScheme(effectiveColorScheme)
@@ -3216,6 +3217,9 @@ struct MarkdownEditorView: View {
         .background {
             if !isDocumentWindow && !isEmbedded {
                 WindowTitleSetter(title: "📝·Markdown·\(documentTitle)").frame(width: 0, height: 0)
+            }
+            if !isEmbedded {
+                WindowAppearanceSetter(colorScheme: effectiveColorScheme).frame(width: 0, height: 0)
             }
         }
         #endif
@@ -8459,6 +8463,38 @@ struct WindowTitleSetter: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {
         DispatchQueue.main.async {
             nsView.window?.title = title
+        }
+    }
+}
+
+private struct WindowAppearanceSetter: NSViewRepresentable {
+    let colorScheme: ColorScheme?
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        apply(to: view)
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        apply(to: nsView)
+    }
+
+    static func dismantleNSView(_ nsView: NSView, coordinator: ()) {
+        nsView.window?.appearance = nil
+    }
+
+    private func apply(to view: NSView) {
+        DispatchQueue.main.async {
+            guard let window = view.window else { return }
+            let target: NSAppearance? = switch colorScheme {
+            case .light: NSAppearance(named: .aqua)
+            case .dark: NSAppearance(named: .darkAqua)
+            case nil: nil
+            }
+            if window.appearance?.name != target?.name {
+                window.appearance = target
+            }
         }
     }
 }
