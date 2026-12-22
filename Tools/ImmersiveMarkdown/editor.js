@@ -1544,14 +1544,16 @@ const preview = ViewPlugin.fromClass(class {
         }
       }
     }
-    if (tableHeaders && !state.readOnly) {
-      for (const range of ranges) {
-        if (!range.empty) continue
-        const line = state.doc.lineAt(range.head)
-        if (line.text.trim() || laidOut.has(line.from)) continue
-        const visible = view.visibleRanges.find(range => range.from <= line.from && line.from <= range.to)
-        // Blank rows have no Markdown paragraph node until the first keystroke.
-        if (visible) layoutBlock(line.from, line.to, 13, visible)
+    if (tableHeaders) {
+      // Blank rows have no Markdown paragraph node until the first keystroke; lay them out
+      // unconditionally so entering or leaving a blank row never shifts content below.
+      for (const visible of view.visibleRanges) {
+        const start = state.doc.lineAt(visible.from).number
+        const end = state.doc.lineAt(visible.to).number
+        for (let number = start; number <= end; number++) {
+          const line = state.doc.line(number)
+          if (!line.text.trim() && !laidOut.has(line.from)) layoutBlock(line.from, line.to, 13, visible)
+        }
       }
     }
     if (classroomHierarchy && this.activeLine != null && !state.readOnly) {
