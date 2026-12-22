@@ -1796,6 +1796,53 @@ struct MarkdownLessonStylePresets: Codable, Hashable {
     }
 }
 
+// MARK: - 命名套装 - v1 - 普通/表格 Markdown 文档设置的多套装容器
+struct MarkdownNamedStyleBook<Value: Codable & Equatable>: Codable, Equatable {
+    struct Entry: Codable, Equatable {
+        var name: String
+        var value: Value
+    }
+
+    var entries: [Entry]
+
+    func index(named name: String?) -> Int? {
+        guard let name else { return nil }
+        return entries.firstIndex { $0.name == name }
+    }
+
+    mutating func uniquifyNames() {
+        var seen = Set<String>()
+        for index in entries.indices {
+            var name = entries[index].name
+            var suffix = 2
+            while seen.contains(name) { name = "\(entries[index].name) \(suffix)"; suffix += 1 }
+            entries[index].name = name
+            seen.insert(name)
+        }
+    }
+
+    mutating func copy(_ index: Int) -> Int? {
+        guard entries.indices.contains(index) else { return nil }
+        var entry = entries[index]
+        entry.name += "副本"
+        entries.append(entry)
+        uniquifyNames()
+        return entries.count - 1
+    }
+
+    mutating func rename(_ index: Int, to title: String) {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard entries.indices.contains(index), !trimmed.isEmpty,
+              !entries.enumerated().contains(where: { $0.offset != index && $0.element.name == trimmed }) else { return }
+        entries[index].name = trimmed
+    }
+
+    mutating func remove(_ index: Int) {
+        guard entries.count > 1, entries.indices.contains(index) else { return }
+        entries.remove(at: index)
+    }
+}
+
 // MARK: - Markdown设置存储 - v1 - 管理文档样式与快捷输入配置文件读写
 enum MarkdownSettingsStore {
     private static let markdownStyleFilePrefix = "setting-Markdown文档设置"
@@ -1803,32 +1850,106 @@ enum MarkdownSettingsStore {
     private static let lessonMarkdownStyleFilePrefix = "setting-上课Markdown文档设置"
     nonisolated private static let quickInputFileName = "setting-快捷输入.json"
 
-    static func loadDocumentStyle() -> MarkdownDocumentStyle? {
-        loadDocumentStyle(prefix: markdownStyleFilePrefix)
+    // 普通 Markdown 套装：所有设备共用一个文件，各设备本机记住所选套装。
+    static func loadDocumentBook() -> MarkdownNamedStyleBook<MarkdownDocumentStyleRecord> {
+        loadBook(prefix: markdownStyleFilePrefix) { data in
+            (try? JSONDecoder().decode(MarkdownDocumentStyleRecord.self, from: data))
+        } fallback: { MarkdownDocumentStyleRecord(style: MarkdownDocumentStyle()) }
     }
 
-    static func saveDocumentStyle(_ style: MarkdownDocumentStyle) {
-        saveDocumentStyle(style, prefix: markdownStyleFilePrefix)
+    static func saveDocumentBook(_ book: MarkdownNamedStyleBook<MarkdownDocumentStyleRecord>) {
+        saveBook(book, prefix: markdownStyleFilePrefix)
     }
 
-    static func loadTableParagraphSpacing() -> [MarkdownTableParagraphSpacing] {
-        guard let url = try? markdownDocumentStyleURL(prefix: tableMarkdownStyleFilePrefix),
-              let data = try? Data(contentsOf: url) else { return MarkdownTableParagraphSpacing.defaults }
-        let decoder = JSONDecoder()
-        if let spacing = try? decoder.decode([MarkdownTableParagraphSpacing].self, from: data),
-           spacing.count == MarkdownStyleRole.layoutRoles.count {
-            return spacing
+    // 表格 Markdown 套装：同上。
+    static func loadTableBook() -> MarkdownNamedStyleBook<[MarkdownTableParagraphSpacing]> {
+        loadBook(prefix: tableMarkdownStyleFilePrefix) { data in
+            let decoder = JSONDecoder()
+            if let spacing = try? decoder.decode([MarkdownTableParagraphSpacing].self, from: data),
+               spacing.count == MarkdownStyleRole.layoutRoles.count {
+                return spacing
+            }
+            if let oldStyle = try? decoder.decode(MarkdownDocumentStyleRecord.self, from: data) {
+                return oldStyle.style.immersiveLayouts.map { MarkdownTableParagraphSpacing(layout: $0) }
+            }
+            return nil
+        } fallback: { MarkdownTableParagraphSpacing.defaults }
+    }
+
+    static func saveTableBook(_ book: MarkdownNamedStyleBook<[MarkdownTableParagraphSpacing]>) {
+        saveBook(book, prefix: tableMarkdownStyleFilePrefix)
+    }
+
+    static func loadSelectedName(prefix: String) -> String? {
+        UserDefaults.standard.string(forKey: "\(prefix).selectedName")
+    }
+
+    static func saveSelectedName(_ name: String, prefix: String) {
+        UserDefaults.standard.set(name, forKey: "\(prefix).selectedName")
+    }
+
+    static var documentBookPrefix: String { markdownStyleFilePrefix }
+    static var tableBookPrefix: String { tableMarkdownStyleFilePrefix }
+    static var lessonBookPrefix: String { lessonPresetsFilePrefix }
+
+    private static func sharedURL(prefix: String) throws -> URL {
+        try settingsFolderURL().appendingPathComponent("\(prefix).json", isDirectory: false)
+    }
+
+    private static func loadBook<Value: Codable & Equatable>(
+        prefix: String,
+        legacy: (Data) -> Value?,
+        fallback: () -> Value
+    ) -> MarkdownNamedStyleBook<Value> {
+        if let url = try? sharedURL(prefix: prefix), let data = try? Data(contentsOf: url),
+           let book = try? JSONDecoder().decode(MarkdownNamedStyleBook<Value>.self, from: data),
+           !book.entries.isEmpty {
+            return book
         }
-        if let oldStyle = try? decoder.decode(MarkdownDocumentStyleRecord.self, from: data) {
-            return oldStyle.style.immersiveLayouts.map { MarkdownTableParagraphSpacing(layout: $0) }
+        // 迁移：把各设备旧文件 prefix-设备名.json 合并为套装，本机那套以机型命名。
+        var entries: [MarkdownNamedStyleBook<Value>.Entry] = []
+        let device = sanitizedDeviceIdentifier()
+        if let folder = try? settingsFolderURL(),
+           let files = try? FileManager.default.contentsOfDirectory(atPath: folder.path) {
+            let head = prefix + "-"
+            for file in files.sorted() where file.hasPrefix(head) && file.hasSuffix(".json") {
+                let suffix = String(file.dropFirst(head.count).dropLast(5))
+                guard let data = try? Data(contentsOf: folder.appendingPathComponent(file)),
+                      let value = legacy(data) else { continue }
+                let entry = MarkdownNamedStyleBook<Value>.Entry(
+                    name: suffix == device ? machineName() : suffix, value: value)
+                if suffix == device { entries.insert(entry, at: 0) } else { entries.append(entry) }
+            }
         }
-        return MarkdownTableParagraphSpacing.defaults
+        if entries.isEmpty { entries = [.init(name: machineName(), value: fallback())] }
+        var book = MarkdownNamedStyleBook(entries: entries)
+        book.uniquifyNames()
+        saveBook(book, prefix: prefix)
+        return book
     }
 
-    static func saveTableParagraphSpacing(_ spacing: [MarkdownTableParagraphSpacing]) {
-        guard let url = try? markdownDocumentStyleURL(prefix: tableMarkdownStyleFilePrefix),
-              let data = try? JSONEncoder().encode(spacing) else { return }
+    private static func saveBook<Value: Codable & Equatable>(_ book: MarkdownNamedStyleBook<Value>, prefix: String) {
+        guard let url = try? sharedURL(prefix: prefix),
+              let data = try? JSONEncoder().encode(book) else { return }
         try? data.write(to: url, options: .atomic)
+    }
+
+    /// 机型名：Mac 取芯片（如 M4），iPad/iPhone 取设备型号。
+    static func machineName() -> String {
+        #if os(macOS)
+        var size = 0
+        sysctlbyname("machdep.cpu.brand_string", nil, &size, nil, 0)
+        if size > 0 {
+            var buffer = [CChar](repeating: 0, count: size)
+            sysctlbyname("machdep.cpu.brand_string", &buffer, &size, nil, 0)
+            let brand = String(cString: buffer).replacingOccurrences(of: "Apple ", with: "")
+                .trimmingCharacters(in: .whitespaces)
+            if !brand.isEmpty { return brand }
+        }
+        return sanitizedDeviceIdentifier()
+        #else
+        return UIDevice.current.model
+        #endif
     }
 
     static func loadLessonDocumentStyle() -> MarkdownDocumentStyle? {
@@ -1840,9 +1961,10 @@ enum MarkdownSettingsStore {
 
     static func loadLessonPresets() -> MarkdownLessonStylePresets? {
         let local = UserDefaults.standard.data(forKey: lessonPresetsKey)
+        let shared = (try? sharedURL(prefix: lessonPresetsFilePrefix)).flatMap { try? Data(contentsOf: $0) }
         let cloud = (try? markdownDocumentStyleURL(prefix: lessonPresetsFilePrefix))
             .flatMap { try? Data(contentsOf: $0) }
-        for case let data? in [local, cloud] {
+        for case let data? in [local, shared, cloud] {
             if let book = try? JSONDecoder().decode(MarkdownLessonStylePresets.self, from: data),
                book.hasValidSelection {
                 return book
@@ -1854,7 +1976,7 @@ enum MarkdownSettingsStore {
     static func saveLessonPresets(_ book: MarkdownLessonStylePresets) {
         guard let data = try? JSONEncoder().encode(book) else { return }
         do {
-            let url = try markdownDocumentStyleURL(prefix: lessonPresetsFilePrefix)
+            let url = try sharedURL(prefix: lessonPresetsFilePrefix)
             try data.write(to: url, options: .atomic)
             UserDefaults.standard.removeObject(forKey: lessonPresetsKey)
         } catch {
@@ -1867,12 +1989,6 @@ enum MarkdownSettingsStore {
         guard let data = try? Data(contentsOf: url) else { return nil }
         guard let record = try? JSONDecoder().decode(MarkdownDocumentStyleRecord.self, from: data) else { return nil }
         return record.style
-    }
-
-    private static func saveDocumentStyle(_ style: MarkdownDocumentStyle, prefix: String) {
-        guard let url = try? markdownDocumentStyleURL(prefix: prefix) else { return }
-        guard let data = try? JSONEncoder().encode(MarkdownDocumentStyleRecord(style: style)) else { return }
-        try? data.write(to: url, options: .atomic)
     }
 
     nonisolated static func loadQuickInputSettings() -> MarkdownQuickInputSettings? {
@@ -1905,7 +2021,7 @@ enum MarkdownSettingsStore {
         return settingsFolder
     }
 
-    private static func sanitizedDeviceIdentifier() -> String {
+    static func sanitizedDeviceIdentifier() -> String {
         #if os(macOS)
         let rawName = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
         #elseif os(iOS)
@@ -1924,6 +2040,10 @@ final class MarkdownEditorSettingsCenter: ObservableObject {
 
     @Published private(set) var documentStyle: MarkdownDocumentStyle
     @Published private(set) var tableParagraphSpacing: [MarkdownTableParagraphSpacing]
+    @Published private(set) var documentBook: MarkdownNamedStyleBook<MarkdownDocumentStyleRecord>
+    @Published private(set) var documentSelected: Int
+    @Published private(set) var tableBook: MarkdownNamedStyleBook<[MarkdownTableParagraphSpacing]>
+    @Published private(set) var tableSelected: Int
     @Published private(set) var lessonPresets: MarkdownLessonStylePresets
     var lessonDocumentStyle: MarkdownDocumentStyle { lessonPresets.active.style.style }
     var lessonPDFExportStyle: MarkdownDocumentStyle {
@@ -1939,9 +2059,17 @@ final class MarkdownEditorSettingsCenter: ObservableObject {
     private var didBootstrap = false
 
     private init() {
-        let normal = MarkdownSettingsStore.loadDocumentStyle() ?? MarkdownDocumentStyle()
+        let docBook = MarkdownSettingsStore.loadDocumentBook()
+        let docIndex = docBook.index(named: MarkdownSettingsStore.loadSelectedName(prefix: MarkdownSettingsStore.documentBookPrefix)) ?? 0
+        documentBook = docBook
+        documentSelected = docIndex
+        let normal = docBook.entries[docIndex].value.style
         documentStyle = normal
-        tableParagraphSpacing = MarkdownSettingsStore.loadTableParagraphSpacing()
+        let tBook = MarkdownSettingsStore.loadTableBook()
+        let tIndex = tBook.index(named: MarkdownSettingsStore.loadSelectedName(prefix: MarkdownSettingsStore.tableBookPrefix)) ?? 0
+        tableBook = tBook
+        tableSelected = tIndex
+        tableParagraphSpacing = tBook.entries[tIndex].value
         let savedPresets = MarkdownSettingsStore.loadLessonPresets()
         if let presets = savedPresets {
             lessonPresets = presets
@@ -1967,6 +2095,11 @@ final class MarkdownEditorSettingsCenter: ObservableObject {
         if savedPresets != nil, lessonPresets != previousPresets {
             MarkdownSettingsStore.saveLessonPresets(lessonPresets)
         }
+        // 上课套装的当前选择按设备本机记忆。
+        if let name = MarkdownSettingsStore.loadSelectedName(prefix: MarkdownSettingsStore.lessonBookPrefix),
+           let index = lessonPresets.presets.indices.first(where: { lessonPresets.title(at: $0) == name }) {
+            lessonPresets.select(index)
+        }
         didBootstrap = true
     }
 
@@ -1982,8 +2115,9 @@ final class MarkdownEditorSettingsCenter: ObservableObject {
         } else {
             guard documentStyle != newValue else { return }
             documentStyle = newValue
+            documentBook.entries[documentSelected].value = MarkdownDocumentStyleRecord(style: newValue)
             if didBootstrap {
-                MarkdownSettingsStore.saveDocumentStyle(newValue)
+                MarkdownSettingsStore.saveDocumentBook(documentBook)
             }
         }
     }
@@ -1991,7 +2125,59 @@ final class MarkdownEditorSettingsCenter: ObservableObject {
     func updateTableParagraphSpacing(_ spacing: [MarkdownTableParagraphSpacing]) {
         guard tableParagraphSpacing != spacing else { return }
         tableParagraphSpacing = spacing
-        MarkdownSettingsStore.saveTableParagraphSpacing(spacing)
+        tableBook.entries[tableSelected].value = spacing
+        MarkdownSettingsStore.saveTableBook(tableBook)
+    }
+
+    // MARK: 普通/表格套装操作
+    func selectDocumentPreset(_ index: Int) {
+        guard documentBook.entries.indices.contains(index) else { return }
+        documentSelected = index
+        documentStyle = documentBook.entries[index].value.style
+        MarkdownSettingsStore.saveSelectedName(documentBook.entries[index].name, prefix: MarkdownSettingsStore.documentBookPrefix)
+    }
+
+    func copyDocumentPreset(_ index: Int) {
+        guard let new = documentBook.copy(index) else { return }
+        MarkdownSettingsStore.saveDocumentBook(documentBook)
+        selectDocumentPreset(new)
+    }
+
+    func renameDocumentPreset(_ index: Int, to title: String) {
+        documentBook.rename(index, to: title)
+        MarkdownSettingsStore.saveDocumentBook(documentBook)
+        selectDocumentPreset(documentSelected)
+    }
+
+    func deleteDocumentPreset(_ index: Int) {
+        documentBook.remove(index)
+        MarkdownSettingsStore.saveDocumentBook(documentBook)
+        selectDocumentPreset(min(documentSelected, documentBook.entries.count - 1))
+    }
+
+    func selectTablePreset(_ index: Int) {
+        guard tableBook.entries.indices.contains(index) else { return }
+        tableSelected = index
+        tableParagraphSpacing = tableBook.entries[index].value
+        MarkdownSettingsStore.saveSelectedName(tableBook.entries[index].name, prefix: MarkdownSettingsStore.tableBookPrefix)
+    }
+
+    func copyTablePreset(_ index: Int) {
+        guard let new = tableBook.copy(index) else { return }
+        MarkdownSettingsStore.saveTableBook(tableBook)
+        selectTablePreset(new)
+    }
+
+    func renameTablePreset(_ index: Int, to title: String) {
+        tableBook.rename(index, to: title)
+        MarkdownSettingsStore.saveTableBook(tableBook)
+        selectTablePreset(tableSelected)
+    }
+
+    func deleteTablePreset(_ index: Int) {
+        tableBook.remove(index)
+        MarkdownSettingsStore.saveTableBook(tableBook)
+        selectTablePreset(min(tableSelected, tableBook.entries.count - 1))
     }
 
     func updateLessonAppearance(_ appearance: MarkdownCourseAppearance, presetIndex: Int? = nil) {
@@ -2010,6 +2196,9 @@ final class MarkdownEditorSettingsCenter: ObservableObject {
         var next = lessonPresets
         next.select(index)
         updateLessonPresets(next)
+        if lessonPresets.presets.indices.contains(index) {
+            MarkdownSettingsStore.saveSelectedName(lessonPresets.title(at: index), prefix: MarkdownSettingsStore.lessonBookPrefix)
+        }
     }
 
     func addLessonPreset() {
@@ -2043,6 +2232,9 @@ final class MarkdownEditorSettingsCenter: ObservableObject {
         var next = lessonPresets
         next.rename(index, to: title)
         updateLessonPresets(next)
+        if index == lessonPresets.selected {
+            MarkdownSettingsStore.saveSelectedName(lessonPresets.title(at: index), prefix: MarkdownSettingsStore.lessonBookPrefix)
+        }
     }
 
     private func updateLessonPresets(_ next: MarkdownLessonStylePresets) {
@@ -4612,6 +4804,52 @@ private struct MarkdownScaledPDFExportSheet: View {
     }
 }
 
+// MARK: - 命名套装选择器 - v1 - 普通/表格文档设置共用
+struct MarkdownNamedPresetPicker: View {
+    let titles: [String]
+    let selected: Int
+    let onSelect: (Int) -> Void
+    let onCopy: (Int) -> Void
+    let onRename: (Int, String) -> Void
+    let onDelete: (Int) -> Void
+    @State private var isRenaming = false
+    @State private var name = ""
+    @State private var confirmsDelete = false
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Picker("文档设置套装", selection: Binding(get: { selected }, set: onSelect)) {
+                ForEach(titles.indices, id: \.self) { Text(titles[$0]).tag($0) }
+            }
+            Spacer()
+            Button {
+                name = titles.indices.contains(selected) ? titles[selected] : ""
+                isRenaming = true
+            } label: { Label("改名", systemImage: "pencil").labelStyle(.iconOnly) }
+            .help("套装改名")
+            Button { onCopy(selected) } label: {
+                Label("复制套装", systemImage: "plus.square.on.square").labelStyle(.iconOnly)
+            }
+            .help("复制当前套装")
+            Button(role: .destructive) { confirmsDelete = true } label: {
+                Label("删除套装", systemImage: "trash").labelStyle(.iconOnly)
+            }
+            .disabled(titles.count <= 1)
+            .help("删除当前套装")
+        }
+        .alert("套装改名", isPresented: $isRenaming) {
+            TextField("名称", text: $name)
+            Button("保存") { onRename(selected, name) }
+                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Button("取消", role: .cancel) {}
+        }
+        .alert("删除当前套装？", isPresented: $confirmsDelete) {
+            Button("删除", role: .destructive) { onDelete(selected) }
+            Button("取消", role: .cancel) {}
+        }
+    }
+}
+
 private struct MarkdownStyleSettingsSheet: View {
     let isLessonLab: Bool
     let fontOptions: [MarkdownFontOption]
@@ -4629,7 +4867,7 @@ private struct MarkdownStyleSettingsSheet: View {
             modeName: modeName,
             onOpenQuickInput: onOpenQuickInput
         )
-        .id(presetIndex)
+        .id(presetIndex ?? (-1 - settings.documentSelected))
     }
 
     private func documentStyleBinding(presetIndex: Int?) -> Binding<MarkdownDocumentStyle> {
@@ -5207,6 +5445,17 @@ struct MarkdownStyleSettingsView: View {
                         lectureHighlightSection
                         lectureImageSection
                         lectureMathSection
+                    } else {
+                        MarkdownNamedPresetPicker(
+                            titles: settings.documentBook.entries.map(\.name),
+                            selected: settings.documentSelected,
+                            onSelect: settings.selectDocumentPreset,
+                            onCopy: settings.copyDocumentPreset,
+                            onRename: settings.renameDocumentPreset,
+                            onDelete: settings.deleteDocumentPreset
+                        )
+                        .padding(14)
+                        .markdownStyleSurface(radius: 18)
                     }
                     VStack(alignment: .leading, spacing: 10) {
                         Text("显示与输入").font(.headline)

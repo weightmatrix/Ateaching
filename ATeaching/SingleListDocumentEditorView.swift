@@ -831,10 +831,19 @@ func colorFromHex(_ hex: String) -> Color {
 private struct SingleListParagraphSettings: View {
     @Binding var spacing: [MarkdownTableParagraphSpacing]
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var settings = MarkdownEditorSettingsCenter.shared
 
     var body: some View {
         NavigationStack {
             Form {
+                MarkdownNamedPresetPicker(
+                    titles: settings.tableBook.entries.map(\.name),
+                    selected: settings.tableSelected,
+                    onSelect: settings.selectTablePreset,
+                    onCopy: settings.copyTablePreset,
+                    onRename: settings.renameTablePreset,
+                    onDelete: settings.deleteTablePreset
+                )
                 ForEach(MarkdownStyleRole.displayRoles) { role in
                     if let index = MarkdownStyleRole.layoutRoles.firstIndex(of: role) {
                         DisclosureGroup(role.rawValue) {
