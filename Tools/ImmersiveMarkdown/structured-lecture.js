@@ -1,6 +1,7 @@
 import {EditorSelection, Transaction} from "@codemirror/state"
 import {ensureSyntaxTree, syntaxTree} from "@codemirror/language"
 import {classroomListPrefix} from "./hierarchy.js"
+import {stripKPTags} from "./kp-tags.js"
 
 const headingDepth = /^(?:ATX|Setext)Heading([1-6])$/
 const layouts = new WeakMap()
@@ -53,7 +54,7 @@ function documentLayout(state) {
     const level = Number(headingDepth.exec(node.name)?.[1] ?? 0)
     if (level && node.node.parent?.name === "Document") {
       const line = doc.lineAt(node.from)
-      entries.set(line.from, {level, title: line.text.replace(/^\s*#{1,6}\s*/, "")})
+      entries.set(line.from, {level, title: stripKPTags(line.text.replace(/^\s*#{1,6}\s*/, ""))})
       if (level === 2 && line.to < doc.length) {
         const next = doc.lineAt(Math.max(node.from, node.to - 1)).to + 1
         if (next < doc.length) entries.set(next, {level: 0})

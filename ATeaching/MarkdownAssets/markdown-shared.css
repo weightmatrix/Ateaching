@@ -46,6 +46,67 @@
 }
 :is(.cm-editor, #md-root) .md-image-only { text-align: var(--md-image-align, inherit) !important; }
 
+/* 0–4 级知识点徽章与整行微弱底色高亮（编辑态 / Web 预览 / PDF & HTML 导出共用） */
+.md-kp-l0 { --kp-fg: var(--kp-l0-fg, #6B21A8); --kp-bg: var(--kp-l0-bg, #F3E8FF); --kp-border: var(--kp-l0-border, #D8B4FE); }
+.md-kp-l1 { --kp-fg: var(--kp-l1-fg, #B91C1C); --kp-bg: var(--kp-l1-bg, #FEE2E2); --kp-border: var(--kp-l1-border, #FCA5A5); }
+.md-kp-l2 { --kp-fg: var(--kp-l2-fg, #1D4ED8); --kp-bg: var(--kp-l2-bg, #DBEAFE); --kp-border: var(--kp-l2-border, #93C5FD); }
+.md-kp-l3 { --kp-fg: var(--kp-l3-fg, #0F766E); --kp-bg: var(--kp-l3-bg, #CCFBF1); --kp-border: var(--kp-l3-border, #5EEAD4); }
+.md-kp-l4 { --kp-fg: var(--kp-l4-fg, #92400E); --kp-bg: var(--kp-l4-bg, #FEF3C7); --kp-border: var(--kp-l4-border, #FCD34D); }
+
+:is(.cm-editor, #md-root) .md-kp-row-l0 { background-color: var(--kp-l0-row-bg, transparent); border-radius: 6px; }
+:is(.cm-editor, #md-root) .md-kp-row-l1 { background-color: var(--kp-l1-row-bg, transparent); border-radius: 6px; }
+:is(.cm-editor, #md-root) .md-kp-row-l2 { background-color: var(--kp-l2-row-bg, transparent); border-radius: 6px; }
+:is(.cm-editor, #md-root) .md-kp-row-l3 { background-color: var(--kp-l3-row-bg, transparent); border-radius: 6px; }
+:is(.cm-editor, #md-root) .md-kp-row-l4 { background-color: var(--kp-l4-row-bg, transparent); border-radius: 6px; }
+
+:is(.cm-editor, #md-root) .md-kp-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  vertical-align: middle;
+  margin-inline-end: 0.45em;
+  padding: 0.08em 0.5em;
+  border-radius: 999px;
+  border: 1px solid var(--kp-border);
+  background: var(--kp-bg);
+  color: var(--kp-fg);
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+  font-size: max(11px, 0.7em);
+  font-weight: 600;
+  line-height: 1.35;
+  text-indent: 0;
+  text-decoration: none !important;
+  user-select: none;
+  cursor: pointer;
+}
+:is([data-kp-shape="dot"] .cm-editor, #md-root[data-kp-shape="dot"]) .md-kp-badge {
+  padding: 0.05em 0.35em;
+  border: none;
+  background: transparent;
+}
+:is([data-kp-shape="dot"] .cm-editor, #md-root[data-kp-shape="dot"]) .md-kp-badge::before {
+  content: "";
+  display: inline-block;
+  width: 0.55em;
+  height: 0.55em;
+  border-radius: 50%;
+  background: var(--kp-fg);
+}
+:is([data-kp-shape="bar"] .cm-editor, #md-root[data-kp-shape="bar"]) .md-kp-badge {
+  padding: 0.05em 0.35em 0.05em 0.45em;
+  border: none;
+  border-inline-start: 3px solid var(--kp-fg);
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--kp-bg) 65%, transparent);
+}
+:is([data-kp-shape="text"] .cm-editor, #md-root[data-kp-shape="text"]) .md-kp-badge {
+  padding: 0;
+  border: none;
+  background: transparent;
+}
+:is([data-kp-shape="text"] .cm-editor, #md-root[data-kp-shape="text"]) .md-kp-badge::before { content: "["; }
+:is([data-kp-shape="text"] .cm-editor, #md-root[data-kp-shape="text"]) .md-kp-badge::after { content: "]"; }
+
 #md-root {
   --heading-weight: 650;
   padding: 12px 12px 3rem;

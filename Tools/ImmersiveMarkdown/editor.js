@@ -22,6 +22,7 @@ const {fragment, mathAt, renderMathText, levelPrefixLabel, levelPrefixUsesOrdina
 
 let removeScrollThumb
 import {classroomBackspace, classroomContinuationPrefix, classroomEnter, classroomLeft, classroomListPrefix, classroomMarker, classroomPlainMarker, continueOrdinal, hierarchyTab, normalizeClassroomParagraphs, normalizeTableParagraphs, pendingTableOpenerPattern, plainParagraphNormalization, protectClassroomHierarchy, tableBackspace, tableEnter, useComment, usePlainBody} from "./hierarchy.js"
+import {parseKPTag, protectKnowledgePoints, resolveShortcutToken, setKnowledgePointLevel, stripKPTags} from "./kp-tags.js"
 import {configureQuickInput, quickInput, finishQuickInputComposition} from "./quick-input.js"
 
 const formula = {
@@ -333,7 +334,132 @@ const deleteTableLine = view => tableBackspace(view, isProtectedTableHeader)
 let classroomHierarchy = false
 let singleListTableActive = false
 let lectureDecorationLevels = new Map()
-let markdownShortcuts = {plain: "r", continue: "t", comment: "y"}
+let markdownShortcuts = {plain: "r", continue: "t", comment: "y", kp0: "0", kp1: "1", kp2: "2", kp3: "3", kp4: "4", kpClear: "on"}
+let kpShowInEditor = true
+let kpLabels = ["0级", "1级", "2级", "3级", "4级"]
+let kpPopover = null
+
+function closeKPPopover() {
+  if (!kpPopover) return
+  kpPopover.cleanup()
+  kpPopover = null
+}
+
+function openKPPopover(anchorEl, view, currentLevel) {
+  closeKPPopover()
+  if (!editor || lessonInk.blocksEditing()) return
+  const mosaic = view.state.facet(mosaicSource)
+  const localPos = view.posAtDOM(anchorEl)
+  const docPos = Math.max(0, Math.min((mosaic?.from() ?? 0) + localPos, editor.state.doc.length))
+  const rowNumber = editor.state.doc.lineAt(docPos).number
+  const pop = document.createElement("div")
+  pop.className = "md-kp-popover"
+  pop.setAttribute("role", "menu")
+  for (let level = 0; level <= 4; level++) {
+    const btn = document.createElement("button")
+    btn.type = "button"
+    btn.className = "md-kp-popover-item md-kp-l" + level + (level === currentLevel ? " is-active" : "")
+    btn.textContent = kpLabels[level] || (level + "级")
+    btn.addEventListener("pointerdown", e => { e.preventDefault(); e.stopPropagation() })
+    btn.addEventListener("click", e => {
+      e.preventDefault()
+      e.stopPropagation()
+      closeKPPopover()
+      setKnowledgePointLevel(editor, level, {lineNumber: rowNumber, toggle: false})
+    })
+    pop.append(btn)
+  }
+  const clearBtn = document.createElement("button")
+  clearBtn.type = "button"
+  clearBtn.className = "md-kp-popover-item md-kp-popover-clear"
+  clearBtn.textContent = "清除"
+  clearBtn.addEventListener("pointerdown", e => { e.preventDefault(); e.stopPropagation() })
+  clearBtn.addEventListener("click", e => {
+    e.preventDefault()
+    e.stopPropagation()
+    closeKPPopover()
+    setKnowledgePointLevel(editor, -1, {lineNumber: rowNumber, toggle: false})
+  })
+  pop.append(clearBtn)
+  document.body.append(pop)
+  const rect = anchorEl.getBoundingClientRect()
+  const popRect = pop.getBoundingClientRect()
+  const left = Math.max(8, Math.min(window.innerWidth - popRect.width - 8, rect.left))
+  const top = rect.bottom + popRect.height + 10 <= window.innerHeight
+    ? rect.bottom + 4 : Math.max(8, rect.top - popRect.height - 4)
+  pop.style.left = left + "px"
+  pop.style.top = top + "px"
+  const onOutside = event => {
+    if (!pop.contains(event.target)) closeKPPopover()
+  }
+  const onKey = event => {
+    if (event.key === "Escape") { event.preventDefault(); closeKPPopover() }
+  }
+  const onScroll = () => closeKPPopover()
+  document.addEventListener("pointerdown", onOutside, true)
+  document.addEventListener("keydown", onKey, true)
+  window.addEventListener("scroll", onScroll, true)
+  kpPopover = {
+    cleanup() {
+      pop.remove()
+      document.removeEventListener("pointerdown", onOutside, true)
+      document.removeEventListener("keydown", onKey, true)
+      window.removeEventListener("scroll", onScroll, true)
+    }
+  }
+}
+
+class KnowledgePointBadgeWidget extends WidgetType {
+  constructor(level, label, uuid) {
+    super()
+    this.level = level
+    this.label = label
+    this.uuid = uuid
+  }
+  eq(other) {
+    return this.level === other.level && this.label === other.label && this.uuid === other.uuid
+  }
+  toDOM(view) {
+    const badge = document.createElement("span")
+    badge.className = "md-kp-badge md-kp-l" + this.level
+    badge.dataset.kpLevel = String(this.level)
+    badge.textContent = this.label
+    badge.title = "点击切换或清除知识点级别"
+    badge.setAttribute("contenteditable", "false")
+    badge.addEventListener("pointerdown", event => {
+      if (event.button !== 0) return
+      event.preventDefault()
+      event.stopPropagation()
+      openKPPopover(badge, view, this.level)
+    })
+    return badge
+  }
+  ignoreEvent() { return true }
+}
+
+function handleKnowledgePointShortcut(event, view, isMosaic = false) {
+  if (!classroomHierarchy || !event.metaKey || !event.altKey || event.ctrlKey || event.shiftKey || event.isComposing) {
+    return false
+  }
+  const run = level => {
+    event.preventDefault()
+    event.stopPropagation()
+    if (isMosaic) {
+      return structuredLecture.run(view, root => setKnowledgePointLevel(root, level))
+    }
+    return setKnowledgePointLevel(view, level)
+  }
+  if (markdownShortcuts.kpClear !== "off" && (event.key === "Backspace" || event.code === "Backspace")) {
+    return run(-1)
+  }
+  const token = resolveShortcutToken(event)
+  if (!token) return false
+  for (let level = 0; level <= 4; level++) {
+    const key = (markdownShortcuts["kp" + level] || "").toLowerCase()
+    if (key && token === key) return run(level)
+  }
+  return false
+}
 const nativeSearch = StateField.define({
   create: () => Decoration.none,
   update(value, tr) {
@@ -1620,6 +1746,31 @@ const preview = ViewPlugin.fromClass(class {
         }
       }
     }
+    if (classroomHierarchy) {
+      const decoratedKP = new Set()
+      for (const visible of view.visibleRanges) {
+        const start = state.doc.lineAt(visible.from).number
+        const end = state.doc.lineAt(visible.to).number
+        for (let number = start; number <= end; number++) {
+          const line = state.doc.line(number)
+          if (decoratedKP.has(line.from) || !line.text.includes("<!--")) continue
+          decoratedKP.add(line.from)
+          const kp = parseKPTag(line.text)
+          if (!kp) continue
+          concealHierarchy(line.from + kp.from, line.to)
+          lineClass(line.from, "md-kp-row md-kp-row-l" + kp.level)
+          if (kpShowInEditor) {
+            const prefixLen = classroomMarker(state, line)?.length ?? 0
+            const badgePos = Math.min(line.from + prefixLen, line.from + kp.from)
+            const label = kpLabels[kp.level] || (kp.level + "级")
+            result.push(Decoration.widget({
+              widget: new KnowledgePointBadgeWidget(kp.level, label, kp.uuid),
+              side: -1
+            }).range(badgePos))
+          }
+        }
+      }
+    }
     if (tableHeaders) {
       // Blank rows have no Markdown paragraph node until the first keystroke; lay them out
       // unconditionally so entering or leaving a blank row never shifts content below.
@@ -1898,6 +2049,7 @@ function createMosaicEditor(parent, doc, bridge) {
       }),
       EditorView.domEventHandlers({
         keydown(event, view) {
+          if (handleKnowledgePointShortcut(event, view, true)) return true
           if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.isComposing) return false
           const key = event.key.toLowerCase()
           if (key === markdownShortcuts.plain) {
@@ -1928,9 +2080,11 @@ function classroomSingleLineCopy(state) {
   const line = state.doc.lineAt(range.from)
   if (range.to > line.to + 1) return null
   const prefix = classroomMarker(state, line)
+  const kp = parseKPTag(line.text)
+  const lineLimit = kp ? line.from + kp.from : line.to
   const start = Math.max(range.empty ? line.from : range.from, line.from + (prefix?.length ?? 0))
-  const end = range.empty ? line.to : Math.min(range.to, line.to)
-  return state.sliceDoc(Math.min(start, end), end)
+  const end = Math.min(range.empty ? lineLimit : Math.min(range.to, lineLimit), lineLimit)
+  return stripKPTags(state.sliceDoc(Math.min(start, end), end))
 }
 
 const classroomCopy = Prec.highest(EditorView.domEventHandlers({
@@ -1998,6 +2152,14 @@ window.immersive = {
       userEvent: "input.package", scrollIntoView: true
     })
   },
+  setKnowledgePoint(level, sourceEpoch, useMenu = false) {
+    if (!editor || !classroomHierarchy || epoch !== sourceEpoch) return
+    const selectionOverride = useMenu && menuSelection && menuSelection.doc === editor.state.doc
+      ? menuSelection.selection.main : null
+    if (useMenu) menuSelection = undefined
+    if (!structuredLecture.focus()) editor.focus()
+    setKnowledgePointLevel(editor, level, {selectionOverride, toggle: level >= 0})
+  },
   insertFromHost(text, sourceEpoch, useMenu = false, image = false) {
     if (!editor || epoch !== sourceEpoch) return
     if (useMenu && (!menuSelection || menuSelection.doc !== editor.state.doc)) return
@@ -2017,6 +2179,27 @@ window.immersive = {
       const prefix = classroomHierarchy
         ? (classroomContinuationPrefix(state, hierarchyLine, isProtectedH3) || "- ")
         : singleListTableActive ? "- " : ""
+      const kp = classroomHierarchy ? parseKPTag(line.text) : null
+      if (kp) {
+        const kpStart = line.from + kp.from
+        const clampedFrom = Math.min(from, kpStart)
+        const clampedTo = Math.min(to, kpStart)
+        if (clampedTo >= kpStart) {
+          const insert = text + kp.raw + "\n" + prefix
+          editor.dispatch({
+            changes: {from: clampedFrom, to: line.to, insert},
+            selection: {anchor: clampedFrom + insert.length},
+            userEvent: "input.image"
+          })
+          return
+        }
+        editor.dispatch({
+          changes: {from: clampedFrom, to: clampedTo, insert: text},
+          selection: {anchor: clampedFrom + text.length},
+          userEvent: "input.image"
+        })
+        return
+      }
       const insert = to === line.to ? text + "\n" + prefix : text
       editor.dispatch({changes: {from, to, insert}, selection: {anchor: from + insert.length}, userEvent: "input.image"})
       return
@@ -2084,6 +2267,7 @@ window.immersive = {
         ] : [],
         classroomHierarchy ? [
           protectedH3Offsets.init(state => offsetsForProtectedH3Rows(state.doc, protectedRows)),
+          protectKnowledgePoints(),
           protectClassroomHierarchy(isProtectedH3, () => send({kind: "protectedH3BackspaceBlocked", epoch})),
           Prec.highest(keymap.of([
             {key: "Enter", run: view => classroomEnter(view, isProtectedH3),
@@ -2141,6 +2325,7 @@ window.immersive = {
         ]),
         EditorView.domEventHandlers({
           keydown(event, view) {
+            if (handleKnowledgePointShortcut(event, view, false)) return true
             if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.isComposing) return false
             const key = event.key.toLowerCase()
             if (key === markdownShortcuts.plain) {
@@ -2365,11 +2550,26 @@ window.immersive = {
     if (regionsChanged) lectureDecorationLevels = nextLevels
     document.documentElement.classList.toggle("md-lecture-bounded", Boolean(properties["--lecture-width"]))
     document.documentElement.classList.toggle("md-lecture-number-style", Boolean(properties["--lecture-number-size"]))
+    const nextKPShow = properties["--kp-show-editor"] !== "0"
+    const nextKPShape = properties["--kp-badge-shape"] || "pill"
+    let nextKPLabels = ["0级", "1级", "2级", "3级", "4级"]
+    if (properties["--kp-labels"]) {
+      try {
+        const bytes = Uint8Array.from(atob(properties["--kp-labels"]), ch => ch.charCodeAt(0))
+        const decoded = JSON.parse(new TextDecoder().decode(bytes))
+        if (Array.isArray(decoded) && decoded.length === 5) nextKPLabels = decoded.map((s, i) => String(s || (i + "级")))
+      } catch {}
+    }
+    const kpChanged = nextKPShow !== kpShowInEditor || nextKPLabels.some((v, i) => v !== kpLabels[i])
+    kpShowInEditor = nextKPShow
+    kpLabels = nextKPLabels
+    document.documentElement.dataset.kpShape = nextKPShape
+    document.documentElement.classList.toggle("md-kp-hidden", !kpShowInEditor)
     lecturePresentation = properties["--lecture-presentation"]
     const wasMosaic = structuredLecture.isReading
     const willBeMosaic = classroomHierarchy && lecturePresentation === "mosaic" && !lessonInk.blocksEditing()
     const effects = anchor ? [anchor] : []
-    const refresh = highlightsChanged || prefixesChanged || classroomHierarchy && (regionsChanged || geometryChanged)
+    const refresh = highlightsChanged || prefixesChanged || kpChanged || classroomHierarchy && (regionsChanged || geometryChanged)
     if (refresh && !willBeMosaic) effects.push(refreshPreviewDecorations.of(null))
     if (effects.length) editor?.dispatch({effects})
     if (editor) {

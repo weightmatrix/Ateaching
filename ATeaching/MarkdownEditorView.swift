@@ -775,6 +775,94 @@ struct MarkdownLectureLayout: Codable, Hashable {
     }
 
     var mathAppearance: MathAppearance?
+
+    struct KnowledgePointAppearance: Codable, Hashable {
+        enum BadgeShape: String, Codable, CaseIterable, Identifiable {
+            case pill, dot, bar, text
+            var id: Self { self }
+            var label: String {
+                switch self {
+                case .pill: "圆角胶囊"
+                case .dot: "圆点数字"
+                case .bar: "左侧细条"
+                case .text: "纯文字前缀"
+                }
+            }
+        }
+
+        struct LevelStyle: Codable, Hashable {
+            var label: String
+            var foreground: MarkdownColorRecord
+            var background: MarkdownColorRecord
+            var border: MarkdownColorRecord
+            var rowHighlight: Bool = false
+        }
+
+        static let defaultLevels: [LevelStyle] = [
+            LevelStyle(
+                label: "0级",
+                foreground: MarkdownColorRecord(color: markdownHexColor(0x6B21A8), semanticColor: nil),
+                background: MarkdownColorRecord(color: markdownHexColor(0xF3E8FF), semanticColor: nil),
+                border: MarkdownColorRecord(color: markdownHexColor(0xD8B4FE), semanticColor: nil)
+            ),
+            LevelStyle(
+                label: "1级",
+                foreground: MarkdownColorRecord(color: markdownHexColor(0xB91C1C), semanticColor: nil),
+                background: MarkdownColorRecord(color: markdownHexColor(0xFEE2E2), semanticColor: nil),
+                border: MarkdownColorRecord(color: markdownHexColor(0xFCA5A5), semanticColor: nil)
+            ),
+            LevelStyle(
+                label: "2级",
+                foreground: MarkdownColorRecord(color: markdownHexColor(0x1D4ED8), semanticColor: nil),
+                background: MarkdownColorRecord(color: markdownHexColor(0xDBEAFE), semanticColor: nil),
+                border: MarkdownColorRecord(color: markdownHexColor(0x93C5FD), semanticColor: nil)
+            ),
+            LevelStyle(
+                label: "3级",
+                foreground: MarkdownColorRecord(color: markdownHexColor(0x0F766E), semanticColor: nil),
+                background: MarkdownColorRecord(color: markdownHexColor(0xCCFBF1), semanticColor: nil),
+                border: MarkdownColorRecord(color: markdownHexColor(0x5EEAD4), semanticColor: nil)
+            ),
+            LevelStyle(
+                label: "4级",
+                foreground: MarkdownColorRecord(color: markdownHexColor(0x92400E), semanticColor: nil),
+                background: MarkdownColorRecord(color: markdownHexColor(0xFEF3C7), semanticColor: nil),
+                border: MarkdownColorRecord(color: markdownHexColor(0xFCD34D), semanticColor: nil)
+            )
+        ]
+
+        var showInEditor = true
+        var showInExport = false
+        var badgeShape = BadgeShape.pill
+        var levels: [LevelStyle] = Self.defaultLevels
+
+        func level(_ index: Int) -> LevelStyle {
+            guard (0...4).contains(index) else { return Self.defaultLevels[0] }
+            if levels.indices.contains(index) { return levels[index] }
+            return Self.defaultLevels[index]
+        }
+
+        mutating func setLevel(_ style: LevelStyle, for index: Int) {
+            guard (0...4).contains(index) else { return }
+            while levels.count < 5 {
+                levels.append(Self.defaultLevels[levels.count])
+            }
+            levels[index] = style
+        }
+
+        var resolvedLabels: [String] {
+            (0...4).map { idx in
+                let trimmed = level(idx).label.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.isEmpty ? Self.defaultLevels[idx].label : trimmed
+            }
+        }
+
+        var encodedLabels: String {
+            (try? JSONEncoder().encode(resolvedLabels))?.base64EncodedString() ?? ""
+        }
+    }
+
+    var knowledgePoints: KnowledgePointAppearance?
 }
 
 struct MarkdownDocumentStyle: Hashable {
@@ -972,6 +1060,20 @@ extension MarkdownDocumentStyle {
             if let connector = mosaic.connectorColor {
                 properties["--mosaic-connector"] = color(connector, fallback: "#94A3B8")
             }
+        }
+        let kp = lecture.knowledgePoints ?? MarkdownLectureLayout.KnowledgePointAppearance()
+        properties["--kp-show-editor"] = kp.showInEditor ? "1" : "0"
+        properties["--kp-show-export"] = kp.showInExport ? "1" : "0"
+        properties["--kp-badge-shape"] = kp.badgeShape.rawValue
+        properties["--kp-labels"] = kp.encodedLabels
+        for index in 0...4 {
+            let item = kp.level(index)
+            let bg = color(item.background, fallback: "#EEF2FF")
+            properties["--kp-l\(index)-fg"] = color(item.foreground, fallback: "#1D4ED8")
+            properties["--kp-l\(index)-bg"] = bg
+            properties["--kp-l\(index)-border"] = color(item.border, fallback: "#93C5FD")
+            properties["--kp-l\(index)-row-bg"] = item.rowHighlight
+                ? "color-mix(in srgb, \(bg) 42%, transparent)" : "transparent"
         }
         if lecture.styledNumbers {
             properties["--lecture-number-size"] = "\(min(1.2, max(0.55, lecture.numberScale)))em"
@@ -5215,6 +5317,71 @@ struct MarkdownStyleSettingsView: View {
         .markdownStyleSurface(radius: 18)
     }
 
+    private var lectureKnowledgePointSection: some View {
+        let kp = Binding(
+            get: { documentStyle.lectureLayout.knowledgePoints ?? MarkdownLectureLayout.KnowledgePointAppearance() },
+            set: { documentStyle.lectureLayout.knowledgePoints = $0 }
+        )
+        let names = ["0 级 · 哲学 / 底层思想", "1 级 · 公理 / 定理 / 大概念", "2 级 · 完整模型", "3 级 · 子模型 / 原子考点", "4 级 · 碎片技巧 / 触发词"]
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("知识点层级样式（0–4 级）").font(.headline)
+            Toggle("编辑态显示徽章", isOn: kp.showInEditor)
+            Toggle("导出 PDF / HTML 时显示徽章", isOn: kp.showInExport)
+            Picker("徽章形态", selection: kp.badgeShape) {
+                ForEach(MarkdownLectureLayout.KnowledgePointAppearance.BadgeShape.allCases) { shape in
+                    Text(shape.label).tag(shape)
+                }
+            }
+            Divider()
+            ForEach(0...4, id: \.self) { index in
+                let level = Binding(
+                    get: { kp.wrappedValue.level(index) },
+                    set: { var copy = kp.wrappedValue; copy.setLevel($0, for: index); kp.wrappedValue = copy }
+                )
+                DisclosureGroup {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 8) {
+                            Text("显示文案")
+                            TextField("如 0级 / L0", text: level.label)
+                                .textFieldStyle(.roundedBorder)
+                        }
+                        HStack(spacing: 16) {
+                            ColorPicker("文字", selection: Binding(
+                                get: { level.wrappedValue.foreground.styleColor.0 },
+                                set: { level.wrappedValue.foreground = MarkdownColorRecord(color: $0, semanticColor: nil) }
+                            ), supportsOpacity: false)
+                            ColorPicker("背景", selection: Binding(
+                                get: { level.wrappedValue.background.styleColor.0 },
+                                set: { level.wrappedValue.background = MarkdownColorRecord(color: $0, semanticColor: nil) }
+                            ), supportsOpacity: false)
+                            ColorPicker("边框", selection: Binding(
+                                get: { level.wrappedValue.border.styleColor.0 },
+                                set: { level.wrappedValue.border = MarkdownColorRecord(color: $0, semanticColor: nil) }
+                            ), supportsOpacity: false)
+                        }
+                        Toggle("整行微弱底色高亮", isOn: level.rowHighlight)
+                    }
+                    .padding(.top, 6)
+                } label: {
+                    HStack(spacing: 10) {
+                        let displayText = level.wrappedValue.label.trimmingCharacters(in: .whitespacesAndNewlines)
+                        Text(displayText.isEmpty ? "\(index)级" : displayText)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(level.wrappedValue.foreground.styleColor.0)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(level.wrappedValue.background.styleColor.0, in: Capsule())
+                            .overlay(Capsule().strokeBorder(level.wrappedValue.border.styleColor.0, lineWidth: 1))
+                        Text(names[index])
+                            .font(.subheadline)
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .markdownStyleSurface(radius: 18)
+    }
+
     private func lectureLevelSection(_ number: Int) -> some View {
         let level = Binding(
             get: { documentStyle.lectureLayout.level(number) },
@@ -5452,6 +5619,7 @@ struct MarkdownStyleSettingsView: View {
                         lectureHighlightSection
                         lectureImageSection
                         lectureMathSection
+                        lectureKnowledgePointSection
                     } else {
                         MarkdownNamedPresetPicker(
                             titles: settings.documentBook.entries.map(\.name),
@@ -8449,6 +8617,8 @@ func markdownWebBootstrapHTML(
         }
         """
     }.joined(separator: "\n")
+    let kp = style.lectureLayout.knowledgePoints ?? MarkdownLectureLayout.KnowledgePointAppearance()
+    let kpLabels = kp.encodedLabels
     let sharedCSS = markdownWebAssetURL(fileName: "markdown-shared.css")
         .flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
     return """
@@ -8479,7 +8649,7 @@ func markdownWebBootstrapHTML(
       \(markdownWebInlineScriptTag(fileName: "markdown-content.js"))
       \(markdownWebInlineScriptTag(fileName: "markdown-renderer.js"))
     </head>
-    <body><div id="md-root" data-local-images="\(usesLocalImages)" data-lecture-layout="\(style.showsLessonHeadingBands)" data-level-highlights="\(highlightedLevels)" data-level-prefixes="\(prefixes)"></div></body>
+    <body><div id="md-root" data-local-images="\(usesLocalImages)" data-lecture-layout="\(style.showsLessonHeadingBands)" data-level-highlights="\(highlightedLevels)" data-level-prefixes="\(prefixes)" data-kp-show-editor="\(kp.showInEditor)" data-kp-show-export="\(kp.showInExport)" data-kp-shape="\(kp.badgeShape.rawValue)" data-kp-labels="\(kpLabels)"></div></body>
     </html>
     """
 }

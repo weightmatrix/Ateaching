@@ -98,6 +98,16 @@
                         continue;
                     }
                 }
+                if (name === "md-kp-slot") {
+                    const level = child.getAttribute("data-level");
+                    if (/^[0-4]$/.test(level || "")) {
+                        const pin = document.createElement("span");
+                        pin.className = "md-kp-pin";
+                        pin.dataset.kpLevel = level;
+                        target.append(pin);
+                    }
+                    continue;
+                }
                 if (name === "md-math-slot" && options.formulas?.length) {
                     const token = options.formulas[Number(child.getAttribute("data-index"))];
                     if (token) {

@@ -165,6 +165,12 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
     @AppStorage(MarkdownShortcutDefaults.continueNumber) var continueNumberShortcut = "t"
     @AppStorage(MarkdownShortcutDefaults.comment) var commentShortcut = "y"
     @AppStorage(MarkdownShortcutDefaults.topicArrows) var topicArrows = true
+    @AppStorage(MarkdownShortcutDefaults.kp0) var kp0Shortcut = "0"
+    @AppStorage(MarkdownShortcutDefaults.kp1) var kp1Shortcut = "1"
+    @AppStorage(MarkdownShortcutDefaults.kp2) var kp2Shortcut = "2"
+    @AppStorage(MarkdownShortcutDefaults.kp3) var kp3Shortcut = "3"
+    @AppStorage(MarkdownShortcutDefaults.kp4) var kp4Shortcut = "4"
+    @AppStorage(MarkdownShortcutDefaults.kpClear) var kpClearShortcut = true
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -385,7 +391,14 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
             let allowsPlainBody = !parent.isLessonLab && !parent.isSingleListTable
             let shortcuts = ["plain": allowsPlainBody ? parent.plainBodyShortcut : "",
                              "continue": parent.continueNumberShortcut,
-                             "comment": parent.commentShortcut, "topicArrows": parent.topicArrows ? "on" : "off"]
+                             "comment": parent.commentShortcut,
+                             "topicArrows": parent.topicArrows ? "on" : "off",
+                             "kp0": parent.isLessonLab ? parent.kp0Shortcut : "",
+                             "kp1": parent.isLessonLab ? parent.kp1Shortcut : "",
+                             "kp2": parent.isLessonLab ? parent.kp2Shortcut : "",
+                             "kp3": parent.isLessonLab ? parent.kp3Shortcut : "",
+                             "kp4": parent.isLessonLab ? parent.kp4Shortcut : "",
+                             "kpClear": parent.isLessonLab && parent.kpClearShortcut ? "on" : "off"]
             if lastShortcuts != shortcuts {
                 lastShortcuts = shortcuts
                 send("window.immersive.shortcuts(keys)", ["keys": shortcuts])
@@ -800,6 +813,10 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 }
                 send("window.immersive.replaceLinesFromHost(startLine, endLine, text, epoch)",
                      ["startLine": pkg.startLine, "endLine": pkg.endLine, "text": "", "epoch": epoch])
+            case "kp0", "kp1", "kp2", "kp3", "kp4", "kpClear":
+                let level = action == "kpClear" ? -1 : (Int(String(action.dropFirst(2))) ?? -1)
+                send("window.immersive.setKnowledgePoint(level, epoch, useMenu)",
+                     ["level": level, "epoch": epoch, "useMenu": true])
             case "motherDelete":
                 guard let target, isCurrent(target) else { return }
                 parent.onRequestMotherDeleteLine?(lineNumber)
@@ -863,6 +880,35 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 ) ?? (parent.imageInsertionPolicy == nil)
             } ?? false
             if parent.isLessonLab {
+                let kpParentItem = NSMenuItem(title: "知识点级别", action: nil, keyEquivalent: "")
+                let kpSubmenu = NSMenu(title: "知识点级别")
+                kpSubmenu.autoenablesItems = false
+                let kpLabels = ["0 级 · 哲学", "1 级 · 公理", "2 级 · 模型", "3 级 · 子模型", "4 级 · 碎片"]
+                for idx in 0...4 {
+                    let menuAction = ImmersiveMenuAction { [weak self] in
+                        self?.performMenuAction("kp\(idx)", selectedText: selectedText, lineNumber: lineNumber,
+                                                menuEpoch: menuEpoch, target: target)
+                    }
+                    let item = NSMenuItem(title: kpLabels[idx], action: #selector(ImmersiveMenuAction.invoke), keyEquivalent: "")
+                    item.target = menuAction
+                    item.isEnabled = true
+                    kpSubmenu.addItem(item)
+                    targets.append(menuAction)
+                }
+                kpSubmenu.addItem(.separator())
+                let clearAction = ImmersiveMenuAction { [weak self] in
+                    self?.performMenuAction("kpClear", selectedText: selectedText, lineNumber: lineNumber,
+                                            menuEpoch: menuEpoch, target: target)
+                }
+                let clearItem = NSMenuItem(title: "清除标记", action: #selector(ImmersiveMenuAction.invoke), keyEquivalent: "")
+                clearItem.target = clearAction
+                clearItem.isEnabled = true
+                kpSubmenu.addItem(clearItem)
+                targets.append(clearAction)
+                kpParentItem.submenu = kpSubmenu
+                menu.addItem(.separator())
+                menu.addItem(kpParentItem)
+
                 let pkg = headingPackageRange(at: lineNumber)
                 menu.addItem(.separator())
                 addItem("包剪切", action: "packageCut", enabled: pkg != nil)

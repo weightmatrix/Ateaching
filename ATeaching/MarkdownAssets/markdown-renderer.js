@@ -20,6 +20,46 @@
         return levelPrefixes;
     }
 
+    var kpLabelsCache;
+    function configuredKPLabels() {
+        if (!kpLabelsCache) {
+            try {
+                var encoded = ensureRoot().dataset.kpLabels || '';
+                if (encoded) {
+                    var bytes = Uint8Array.from(atob(encoded), function (char) { return char.charCodeAt(0); });
+                    var decoded = JSON.parse(new TextDecoder().decode(bytes));
+                    if (Array.isArray(decoded) && decoded.length === 5) kpLabelsCache = decoded;
+                }
+            } catch (e) {}
+            if (!kpLabelsCache) kpLabelsCache = ['0级', '1级', '2级', '3级', '4级'];
+        }
+        return kpLabelsCache;
+    }
+
+    function shouldShowKPBadges() {
+        var root = ensureRoot();
+        if (root.dataset.exportCompatibility === 'true') return root.dataset.kpShowExport === 'true';
+        return root.dataset.kpShowEditor !== 'false';
+    }
+
+    var kpTrailingRegex = /[ \t]*<!--\s*kp:[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}:L([0-4])\s*-->[ \t]*$/;
+    function transformKnowledgePointLines(markdown, keepBadge) {
+        if (!markdown || markdown.indexOf('<!--') < 0) return markdown;
+        var lines = String(markdown).split('\n');
+        var inFence = false;
+        return lines.map(function (line) {
+            var trimmed = line.trim();
+            if (trimmed.indexOf('```') === 0 || trimmed.indexOf('~~~') === 0) {
+                inFence = !inFence;
+                return line;
+            }
+            if (inFence) return line;
+            return line.replace(kpTrailingRegex, function (_match, level) {
+                return keepBadge ? '<md-kp-slot data-level="' + level + '"></md-kp-slot>' : '';
+            });
+        }).join('\n');
+    }
+
     var blocks = [];
     var heights = [];
     var tree = [0];
@@ -356,7 +396,7 @@
             if (node.dataset.hash !== block.hash || node.dataset.hugeWindow) {
                 delete node.dataset.hugeWindow;
                 node.dataset.hash = block.hash;
-                var cacheKey = block.markdown;
+                var cacheKey = (shouldShowKPBadges() ? 'kp1:' : 'kp0:') + block.markdown;
                 var cachedHTML = fragmentCache.get(cacheKey);
                 node.innerHTML = cachedHTML || renderMarkdown(block.markdown);
                 if (!cachedHTML) rememberFragment(cacheKey, node.innerHTML);
@@ -469,6 +509,23 @@
                 }
             });
         }
+        node.querySelectorAll('.md-kp-pin').forEach(function (pin) {
+            var level = pin.dataset.kpLevel;
+            var owner = pin.closest('h1,h2,h3,h4,h5,h6,li,blockquote,p');
+            pin.remove();
+            if (!owner || !/^[0-4]$/.test(level || '')) return;
+            var idx = Number(level);
+            var labels = configuredKPLabels();
+            var badge = document.createElement('span');
+            badge.className = 'md-kp-badge md-kp-l' + idx;
+            badge.dataset.kpLevel = String(idx);
+            badge.textContent = labels[idx] || (idx + '级');
+            owner.classList.add('md-kp-row', 'md-kp-row-l' + idx);
+            var target = (owner.localName === 'li' || owner.localName === 'blockquote')
+                ? (owner.querySelector(':scope > p') || owner)
+                : owner;
+            target.prepend(badge);
+        });
         var highlightedLevels = new Set((ensureRoot().dataset.levelHighlights || '').split(' '));
         node.querySelectorAll('[data-md-layout]').forEach(function (block) {
             if (!highlightedLevels.has(block.dataset.mdLayout)) return;
@@ -610,7 +667,10 @@
     }
 
     function renderMarkdown(markdown) {
-        if (!/^ {0,3}(?:`{3,}|~{3,})/.test(markdown)) markdown = preserveExplicitNumberedLines(markdown);
+        if (!/^ {0,3}(?:`{3,}|~{3,})/.test(markdown)) {
+            markdown = transformKnowledgePointLines(markdown, shouldShowKPBadges());
+            markdown = preserveExplicitNumberedLines(markdown);
+        }
         // A marker-only line needs a space too. Fenced code above bypasses this rule.
         if (/^ {0,3}#{1,6}$/.test(markdown)) return '<p>' + escapeHTML(markdown) + '</p>';
         if (window.marked && typeof window.marked.parse === 'function') {

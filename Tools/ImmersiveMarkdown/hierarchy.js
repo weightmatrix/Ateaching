@@ -1,6 +1,7 @@
 import {ChangeSet, EditorSelection, EditorState, StateEffect, Transaction} from "@codemirror/state"
 import {ensureSyntaxTree, syntaxTree} from "@codemirror/language"
 import {prepareOrdinaryReuse} from "./ordinary-incremental.js"
+import {parseKPTag, visualLineEnd} from "./kp-tags.js"
 
 function numbered(text) {
   text = text.replace(/\r$/, "")
@@ -343,6 +344,7 @@ export const protectClassroomHierarchy = (isProtected, notifyProtected) => Edito
   }
   if (tr.annotation(Transaction.remote) || tr.isUserEvent("undo") ||
       tr.isUserEvent("redo") || tr.isUserEvent("input.hierarchy") ||
+      tr.isUserEvent("input.kp") ||
       tr.isUserEvent("input.package") || tr.isUserEvent("input.classroom.normalize") ||
       tr.isUserEvent("delete.classroom.line")) return tr
 
@@ -513,7 +515,19 @@ export function classroomBackspace(view, isProtected, notifyProtected) {
       if (contentStart < line.to) return true
       view.dispatch({
         changes: {from: previous.to, to: line.to},
-        selection: EditorSelection.cursor(previous.to),
+        selection: EditorSelection.cursor(visualLineEnd(previous)),
+        userEvent: "delete.classroom.line", scrollIntoView: true
+      })
+      return true
+    }
+    const prevTag = parseKPTag(previous.text)
+    if (prevTag) {
+      const currTag = parseKPTag(line.text)
+      const currBody = line.text.slice(prefix.length, currTag ? currTag.from : line.text.length)
+      const joinPos = previous.from + prevTag.from
+      view.dispatch({
+        changes: {from: joinPos, to: line.to, insert: currBody + prevTag.raw},
+        selection: EditorSelection.cursor(joinPos),
         userEvent: "delete.classroom.line", scrollIntoView: true
       })
       return true
@@ -521,7 +535,7 @@ export function classroomBackspace(view, isProtected, notifyProtected) {
   }
   const from = previous?.to ?? line.from
   const to = next?.from ?? contentStart
-  const anchor = previous?.to ?? (next ? (classroomMarker(state, next)?.length ?? 0) : 0)
+  const anchor = previous ? visualLineEnd(previous) : (next ? (classroomMarker(state, next)?.length ?? 0) : 0)
   view.dispatch({
     changes: {from, to}, selection: EditorSelection.cursor(anchor),
     userEvent: "delete.classroom.line", scrollIntoView: true
@@ -598,7 +612,7 @@ export function classroomLeft(view) {
   for (let row = line.number - 1; row > 0; row--) {
     const previous = state.doc.line(row)
     if (previous.text.trim() === classroomPlainMarker) continue
-    view.dispatch({selection: EditorSelection.cursor(previous.to), userEvent: "select", scrollIntoView: true})
+    view.dispatch({selection: EditorSelection.cursor(visualLineEnd(previous)), userEvent: "select", scrollIntoView: true})
     return true
   }
   return true
@@ -637,7 +651,32 @@ export function classroomEnter(view, isProtected = () => false) {
     contentStart = first.from + leading.length
   }
   const start = Math.max(from, contentStart)
+  const firstTag = parseKPTag(first.text)
   const insert = "\n" + nextPrefix
+  if (firstTag && first.number === last.number) {
+    const kpStart = first.from + firstTag.from
+    if (start >= kpStart) {
+      // Visual EOL: place newline after trailing KP tag so the tag stays on the original line.
+      changes.push({from: first.to, to: first.to, insert})
+      view.dispatch({
+        changes,
+        selection: EditorSelection.cursor(first.to + prefixAdded + insert.length),
+        userEvent: "input.classroom.enter", scrollIntoView: true
+      })
+      return true
+    }
+    // Mid-line Enter on a tagged line: keep the KP tag on line 1, move only visible tail to line 2.
+    const clampedTo = Math.min(Math.max(start, to), kpStart)
+    const tail = first.text.slice(clampedTo - first.from, firstTag.from)
+    const replacement = firstTag.raw + insert + tail
+    changes.push({from: start, to: first.to, insert: replacement})
+    view.dispatch({
+      changes,
+      selection: EditorSelection.cursor(start + prefixAdded + firstTag.raw.length + insert.length),
+      userEvent: "input.classroom.enter", scrollIntoView: true
+    })
+    return true
+  }
   changes.push({from: start, to: Math.max(start, to), insert})
   view.dispatch({
     changes,
@@ -678,7 +717,32 @@ export function tableEnter(view, isProtectedHeader = () => false) {
     contentStart = first.from + leading.length
   }
   const start = Math.max(from, contentStart)
+  const firstTag = parseKPTag(first.text)
   const insert = "\n" + nextPrefix
+  if (firstTag && first.number === last.number) {
+    const kpStart = first.from + firstTag.from
+    if (start >= kpStart) {
+      // Visual EOL: place newline after trailing KP tag so the tag stays on the original line.
+      changes.push({from: first.to, to: first.to, insert})
+      view.dispatch({
+        changes,
+        selection: EditorSelection.cursor(first.to + prefixAdded + insert.length),
+        userEvent: "input.classroom.enter", scrollIntoView: true
+      })
+      return true
+    }
+    // Mid-line Enter on a tagged line: keep the KP tag on line 1, move only visible tail to line 2.
+    const clampedTo = Math.min(Math.max(start, to), kpStart)
+    const tail = first.text.slice(clampedTo - first.from, firstTag.from)
+    const replacement = firstTag.raw + insert + tail
+    changes.push({from: start, to: first.to, insert: replacement})
+    view.dispatch({
+      changes,
+      selection: EditorSelection.cursor(start + prefixAdded + firstTag.raw.length + insert.length),
+      userEvent: "input.classroom.enter", scrollIntoView: true
+    })
+    return true
+  }
   changes.push({from: start, to: Math.max(start, to), insert})
   view.dispatch({
     changes,

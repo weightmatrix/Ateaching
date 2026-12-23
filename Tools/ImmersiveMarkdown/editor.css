@@ -202,6 +202,37 @@ html:not(.md-editor-indicator-off, .md-editor-indicator-wash) .cm-editor .md-cla
 .md-table-header .md-table-cell span:not(.md-link, .md-underline) { text-decoration: none; }
 .cm-editor .md-formula-closed { font-size: 1px; line-height: 1px; }
 .native-search { background: #ffd65a88; }
+.md-kp-hidden .cm-editor .md-kp-badge { display: none !important; }
+.md-kp-popover {
+  position: fixed;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 8px;
+  border-radius: 12px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+}
+.md-kp-popover-item {
+  border: 1px solid var(--kp-border, var(--line));
+  background: var(--kp-bg, var(--shade));
+  color: var(--kp-fg, var(--ink));
+  font: 600 12px/1.2 -apple-system, BlinkMacSystemFont, sans-serif;
+  padding: 4px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.md-kp-popover-item.is-active {
+  outline: 2px solid var(--kp-fg, #1D4ED8);
+  outline-offset: 1px;
+}
+.md-kp-popover-clear {
+  --kp-fg: var(--muted);
+  --kp-bg: transparent;
+  --kp-border: var(--line);
+}
 
 
 .md-underline { text-decoration: underline; }
