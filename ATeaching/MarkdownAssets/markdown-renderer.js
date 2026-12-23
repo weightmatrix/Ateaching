@@ -256,7 +256,7 @@
             var incoming = heading && heading[1].length;
             var list = /^([ \t]*)(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)/.exec(blocks[index].markdown);
             var bodyLevel = list ? Math.min(11, 7 + Math.floor(list[1].replace(/\t/g, "    ").length / 2))
-                : /^\s*>/.test(blocks[index].markdown) ? 12 : 13;
+                : /^\s*>/.test(blocks[index].markdown) ? 12 : 7;
             active = active.filter(region => !region.last || (incoming || bodyLevel) <= region.last);
             if (incoming) {
                 active = active.filter(region => incoming > region.level && (!region.last || incoming <= region.last));
@@ -442,7 +442,7 @@
                         ? 'calc(' + markerWidth + ' * var(--lecture-number-size, 1em) + var(--lecture-number-spacing, .45em))'
                         : Math.max(3, label.length + 1) * .65 + 'em');
                 block.style.setProperty('--md-marker-indent', 'calc(var(--md-indent, 0px) + ' + (Math.max(0, depth - 1) * 2) + 'ch)');
-            } else if (!block.closest('li,blockquote')) block.dataset.mdLayout = '13';
+            } else if (!block.closest('li,blockquote')) block.dataset.mdLayout = lectureLayout ? '7' : '13';
         });
         if (lectureLevels.length) {
             node.querySelectorAll('[data-md-layout]').forEach(function (item) {

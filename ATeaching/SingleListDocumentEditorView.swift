@@ -447,7 +447,7 @@ struct SingleListDocumentEditorView: View {
             color: colorFromHex(firstConfig.contentStyle.colorHex),
             semanticColor: nil
         )
-        for role in MarkdownStyleRole.layoutRoles {
+        for role in MarkdownStyleRole.structuredDisplayRoles {
             style.update(role == .h2 ? keyStyle : contentStyle, for: role)
         }
         style.immersiveLayouts = markdownSettings.tableParagraphSpacing.map(\.layout)
@@ -844,7 +844,7 @@ private struct SingleListParagraphSettings: View {
                     onRename: settings.renameTablePreset,
                     onDelete: settings.deleteTablePreset
                 )
-                ForEach(MarkdownStyleRole.displayRoles) { role in
+                ForEach(MarkdownStyleRole.structuredDisplayRoles) { role in
                     if let index = MarkdownStyleRole.layoutRoles.firstIndex(of: role) {
                         DisclosureGroup(role.rawValue) {
                             HStack(alignment: .top, spacing: 12) {
@@ -975,7 +975,6 @@ private struct SingleListFullMarkdownEditor: View {
 
     private var style: MarkdownDocumentStyle {
         var style = settings.documentStyle(isLessonLab: false)
-        style.plainBody = contentStyle
         style.body = contentStyle
         style.body2 = contentStyle
         style.body3 = contentStyle
@@ -1001,6 +1000,7 @@ private struct SingleListFullMarkdownEditor: View {
                 source: source, targetOffset: .constant(nil),
                 quickInputSettings: settings.quickInputSettings, style: style, colorScheme: scheme,
                 activeSearchRange: nil, commitBridge: commitBridge, documentURL: documentURL, initialLine: 0,
+                isSingleListTable: true,
                 onScroll: { _ in }
             )
         }

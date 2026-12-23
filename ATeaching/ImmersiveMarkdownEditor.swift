@@ -375,7 +375,9 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                      """, sourceArguments.merging(styleArguments) { source, _ in source }, opening: true)
                 didOpen = true
             }
-            let shortcuts = ["plain": parent.plainBodyShortcut, "continue": parent.continueNumberShortcut,
+            let allowsPlainBody = !parent.isLessonLab && !parent.isSingleListTable
+            let shortcuts = ["plain": allowsPlainBody ? parent.plainBodyShortcut : "",
+                             "continue": parent.continueNumberShortcut,
                              "comment": parent.commentShortcut, "topicArrows": parent.topicArrows ? "on" : "off"]
             if lastShortcuts != shortcuts {
                 lastShortcuts = shortcuts
@@ -427,7 +429,10 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
         }
 
         private func documentStyleArguments() -> [String: Any] {
-            parent.style.immersiveWebStyleArguments(dark: parent.dark)
+            parent.style.immersiveWebStyleArguments(
+                dark: parent.dark,
+                includesPlainBody: !parent.isLessonLab && !parent.isSingleListTable
+            )
         }
 
         private func recordOpen(_ stage: String, detail: String = "", since: ContinuousClock.Instant? = nil) {
@@ -1178,9 +1183,13 @@ nonisolated enum TeachingRuntimeLog {
 
 
 extension MarkdownDocumentStyle {
-    func immersiveWebStyleArguments(dark: Bool) -> [String: Any] {
+    func immersiveWebStyleArguments(dark: Bool, includesPlainBody: Bool = true) -> [String: Any] {
         var properties = webLayoutProperties
-        Self.applyImmersiveRoleStyle(plainBody, for: "plain-body", properties: &properties)
+        if includesPlainBody {
+            Self.applyImmersiveRoleStyle(plainBody, for: "plain-body", properties: &properties)
+        } else {
+            properties = properties.filter { !$0.key.hasPrefix("--layout-13-") }
+        }
         Self.applyImmersiveRoleStyle(body, for: "body", properties: &properties)
         for (index, role) in MarkdownStyleRole.bodyLevels.enumerated().dropFirst() {
             Self.applyImmersiveRoleStyle(style(for: role), for: "body\(index + 1)", properties: &properties)

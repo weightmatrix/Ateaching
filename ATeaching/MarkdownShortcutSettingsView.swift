@@ -23,7 +23,7 @@ struct MarkdownShortcutSettingsView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                 AppSettingsDivider()
-                shortcut("切换到无标记正文", key: $plainBody, otherKeys: [save, continueNumber, comment])
+                shortcut("切换到无标记正文（仅普通 Markdown）", key: $plainBody, otherKeys: [save, continueNumber, comment])
                 AppSettingsDivider()
                 shortcut("延续同层编号", key: $continueNumber, otherKeys: [save, plainBody, comment])
                 AppSettingsDivider()

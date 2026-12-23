@@ -21,7 +21,7 @@ import {createLessonInk} from "./lesson-ink.js"
 const {fragment, mathAt, renderMathText, levelPrefixLabel, levelPrefixUsesOrdinal, nextNumberedPrefix} = window.markdownContent
 
 let removeScrollThumb
-import {classroomBackspace, classroomContinuationPrefix, classroomEnter, classroomLeft, classroomListPrefix, classroomMarker, classroomPlainMarker, continueOrdinal, hierarchyTab, normalizeClassroomParagraphs, protectClassroomHierarchy, useComment, usePlainBody} from "./hierarchy.js"
+import {classroomBackspace, classroomContinuationPrefix, classroomEnter, classroomLeft, classroomListPrefix, classroomMarker, classroomPlainMarker, continueOrdinal, hierarchyTab, normalizeClassroomParagraphs, normalizeTableParagraphs, pendingTableOpenerPattern, plainParagraphNormalization, protectClassroomHierarchy, tableBackspace, tableEnter, useComment, usePlainBody} from "./hierarchy.js"
 import {configureQuickInput, quickInput, finishQuickInputComposition} from "./quick-input.js"
 
 const formula = {
@@ -223,6 +223,8 @@ const protectedTableHeaderOffsets = StateField.define({
     return tr.docChanged ? offsets.map(offset => tr.changes.mapPos(offset, 1)) : offsets
   }
 })
+const isProtectedTableHeader = (state, row) =>
+  state.field(protectedTableHeaderOffsets, false)?.includes(state.doc.line(row).from) ?? false
 const singleListTableProtection = EditorState.transactionFilter.of(tr => {
   if (tr.effects.some(effect => effect.is(foldEffect))) return []
   if (!tr.docChanged || tr.annotation(Transaction.remote)) return tr
@@ -251,13 +253,32 @@ const singleListTableProtection = EditorState.transactionFilter.of(tr => {
   })
   if (blocked) return []
 
+  const skipPlainGuard = tr.isUserEvent("undo") || tr.isUserEvent("redo") ||
+    tr.isUserEvent("input.hierarchy") || tr.isUserEvent("input.classroom.normalize") ||
+    tr.isUserEvent("delete.classroom.line") || tr.isUserEvent("input.type.compose")
   const mappedHeaders = new Set(offsets.map(pos => tr.changes.mapPos(pos, 1)))
+  if (!skipPlainGuard) {
+    tr.changes.iterChanges((fromA, toA, fromB, _toB, inserted) => {
+      if (blocked || inserted.length > 0 || fromA >= toA) return
+      const startLine = doc.lineAt(fromA)
+      if (doc.lineAt(toA).number !== startLine.number) return
+      const oldPrefix = classroomMarker(tr.startState, startLine)
+      if (!oldPrefix || fromA >= startLine.from + oldPrefix.length) return
+      const newLine = tr.newDoc.lineAt(fromB)
+      if (mappedHeaders.has(newLine.from) || !newLine.text.trim()) return
+      if (!classroomMarker(tr.state, newLine)) blocked = true
+    })
+    if (blocked) return []
+  }
+
   const changes = new Map()
+  const changedRanges = []
   tr.changes.iterChangedRanges((_from, _to, start, end) => {
     const {newDoc} = tr
     const from = newDoc.lineAt(start).from
     const to = newDoc.lineAt(end).to
-    const tree = ensureSyntaxTree(tr.state, to, 8) ?? syntaxTree(tr.state)
+    changedRanges.push({from, to})
+    const tree = ensureSyntaxTree(tr.state, to, 16) ?? syntaxTree(tr.state)
     tree.iterate({from, to, enter(node) {
       if (!/^(?:ATX|Setext)Heading[12]$/.test(node.name)) return
       if (mappedHeaders.has(newDoc.lineAt(node.from).from)) return false
@@ -275,9 +296,27 @@ const singleListTableProtection = EditorState.transactionFilter.of(tr => {
       return false
     }})
   })
+  if (!skipPlainGuard && changedRanges.length) {
+    const allowPending = tr.isUserEvent("input.type") && !tr.isUserEvent("input.paste") && !tr.isUserEvent("input.drop")
+    const plainChanges = plainParagraphNormalization(tr.state, changedRanges, {
+      allowPending,
+      pendingPattern: pendingTableOpenerPattern,
+      protectedOffsets: mappedHeaders
+    })
+    for (const change of plainChanges) {
+      if (!changes.has(change.from)) changes.set(change.from, change)
+    }
+  }
   if (!changes.size) return tr
   const normalization = tr.state.changes([...changes.values()].sort((a, b) => a.from - b.from))
-  return [tr, {changes: normalization, selection: tr.newSelection.map(normalization), sequential: true}]
+  return tr.startState.update({
+    changes: tr.changes.compose(normalization),
+    selection: tr.newSelection.map(normalization, 1),
+    annotations: tr.annotations,
+    effects: StateEffect.mapEffects(tr.effects, normalization),
+    scrollIntoView: tr.scrollIntoView,
+    filter: false
+  })
 })
 const singleListTableHeaderOffsets = doc => {
   const offsets = []
@@ -290,7 +329,9 @@ const singleListTableHeaderOffsets = doc => {
 const deleteClassroomLine = view => classroomBackspace(
   view, isProtectedH3, () => send({kind: "protectedH3BackspaceBlocked", epoch})
 )
+const deleteTableLine = view => tableBackspace(view, isProtectedTableHeader)
 let classroomHierarchy = false
+let singleListTableActive = false
 let lectureDecorationLevels = new Map()
 let markdownShortcuts = {plain: "r", continue: "t", comment: "y"}
 const nativeSearch = StateField.define({
@@ -1123,14 +1164,14 @@ const preview = ViewPlugin.fromClass(class {
             }
             return finish([level])
           }
-          return finish([13])
+          return finish([classroomHierarchy || singleListTableActive ? 7 : 13])
         }
         const hit = cache.get(key)
         if (hit) return finish(hit)
         visited.push(key)
         number--
       }
-      return finish([13])
+      return finish([classroomHierarchy || singleListTableActive ? 7 : 13])
     }
     const previousLineIndentLevel = from => previousLineLayout(from)[0]
     const layoutAfterPreviousContent = (from, to, visible) => {
@@ -1184,9 +1225,10 @@ const preview = ViewPlugin.fromClass(class {
             if (classroomHierarchy && imageOnly && !classroomListPrefix(state.doc.lineAt(from).text)) {
               layoutAfterPreviousContent(from, to, visible)
             }
+            const fallbackBodyLevel = classroomHierarchy || singleListTableActive ? 7 : 13
             const level = depth > 0
               ? bodyLevel(depth, from)
-              : (imageOnly ? previousLineIndentLevel(from) : 13)
+              : (imageOnly ? previousLineIndentLevel(from) : fallbackBodyLevel)
             layoutBlock(from, to, level, visible)
             if (classroomHierarchy && name === "Paragraph" && depth > 0 && !imageOnly) {
               const first = state.doc.lineAt(Math.max(from, visible.from)).number
@@ -1273,7 +1315,7 @@ const preview = ViewPlugin.fromClass(class {
               if (parent.name === "ListItem") depth++
               if (parent.name === "Blockquote") quoted = true
             }
-            if (!quoted) layoutBlock(from, to, depth > 0 ? bodyLevel(depth, from) : 13, visible)
+            if (!quoted) layoutBlock(from, to, depth > 0 ? bodyLevel(depth, from) : (classroomHierarchy || singleListTableActive ? 7 : 13), visible)
           }
           if (task) {
             if (classroomHierarchy) concealHierarchy(from, end)
@@ -1560,7 +1602,7 @@ const preview = ViewPlugin.fromClass(class {
         const end = state.doc.lineAt(visible.to).number
         for (let number = start; number <= end; number++) {
           const line = state.doc.line(number)
-          if (!line.text.trim() && !laidOut.has(line.from)) layoutBlock(line.from, line.to, 13, visible)
+          if (!line.text.trim() && !laidOut.has(line.from)) layoutBlock(line.from, line.to, 7, visible)
         }
       }
     }
@@ -1792,7 +1834,9 @@ function createMosaicEditor(parent, doc, bridge) {
     extensions: [
       mosaicSource.of(bridge),
       Prec.highest(keymap.of([
-        {key: "Enter", run: onRoot(view => classroomEnter(view, isProtectedH3), true)},
+        {key: "Enter", run: onRoot(view => classroomEnter(view, isProtectedH3), true),
+         shift: onRoot(view => classroomEnter(view, isProtectedH3), true)},
+        {key: "Mod-Enter", run: onRoot(view => classroomEnter(view, isProtectedH3), true)},
         {key: "ArrowLeft", run: onRoot(classroomLeft)},
         {key: "Backspace", run: onRoot(deleteClassroomLine)},
         {key: "Mod-z", run: onRoot(undo), shift: onRoot(redo)},
@@ -1819,15 +1863,20 @@ function createMosaicEditor(parent, doc, bridge) {
         compositionend(_event, view) {
           view.dom.classList.remove("md-ime-composing")
           finishQuickInputComposition(view)
+          structuredLecture.run(view, root => { normalizeClassroomParagraphs(root, false, true); return true })
         },
-        blur(_event, view) { view.dom.classList.remove("md-ime-composing") }
+        blur(_event, view) {
+          view.dom.classList.remove("md-ime-composing")
+          structuredLecture.run(view, root => { normalizeClassroomParagraphs(root, false, true); return true })
+        }
       }),
       EditorView.domEventHandlers({
         keydown(event, view) {
           if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.isComposing) return false
           const key = event.key.toLowerCase()
           if (key === markdownShortcuts.plain) {
-            return structuredLecture.run(view, root => usePlainBody(root, true, row => isProtectedH3(root.state, row)))
+            event.preventDefault()
+            return true
           }
           if (key === markdownShortcuts.continue) {
             return structuredLecture.run(view, root => continueOrdinal(root, nextNumberedPrefix))
@@ -1939,7 +1988,9 @@ window.immersive = {
           hierarchyLine = state.doc.line(hierarchyLine.number - 1)
         }
       }
-      const prefix = classroomHierarchy ? classroomContinuationPrefix(state, hierarchyLine, isProtectedH3) : ""
+      const prefix = classroomHierarchy
+        ? (classroomContinuationPrefix(state, hierarchyLine, isProtectedH3) || "- ")
+        : singleListTableActive ? "- " : ""
       const insert = to === line.to ? text + "\n" + prefix : text
       editor.dispatch({changes: {from, to, insert}, selection: {anchor: from + insert.length}, userEvent: "input.image"})
       return
@@ -1964,6 +2015,7 @@ window.immersive = {
   open(text, nextEpoch, line, bundledDiagramURL, nativeMenu = false, requiresH3ForImages = false, lessonMode = false, protectedRows = [], inset = 0, singleListTableMode = false) {
     const wasOpen = Boolean(editor)
     classroomHierarchy = lessonMode
+    singleListTableActive = singleListTableMode
     hasLessonInsertionPosition = false
     document.documentElement.classList.toggle("md-lecture-editor", lessonMode)
     document.documentElement.classList.toggle("md-singlelist-table", singleListTableMode)
@@ -1986,13 +2038,31 @@ window.immersive = {
         lessonInkEditing.of(lessonInkInputExtensions(lessonInk.blocksEditing())),
         singleListTableMode ? [
           protectedTableHeaderOffsets.init(state => singleListTableHeaderOffsets(state.doc)),
-          singleListTableProtection
+          singleListTableProtection,
+          Prec.highest(keymap.of([
+            {key: "Enter", run: view => tableEnter(view, isProtectedTableHeader),
+             shift: view => tableEnter(view, isProtectedTableHeader)},
+            {key: "Mod-Enter", run: view => tableEnter(view, isProtectedTableHeader)},
+            {key: "Backspace", run: deleteTableLine}
+          ])),
+          Prec.highest(EditorView.domEventHandlers({
+            beforeinput(event, view) {
+              return event.cancelable && event.inputType === "deleteContentBackward" && deleteTableLine(view)
+            }
+          })),
+          EditorView.domEventObservers({
+            blur(_event, view) {
+              normalizeTableParagraphs(view, new Set(view.state.field(protectedTableHeaderOffsets, false) ?? []))
+            }
+          })
         ] : [],
         classroomHierarchy ? [
           protectedH3Offsets.init(state => offsetsForProtectedH3Rows(state.doc, protectedRows)),
           protectClassroomHierarchy(isProtectedH3, () => send({kind: "protectedH3BackspaceBlocked", epoch})),
           Prec.highest(keymap.of([
-            {key: "Enter", run: view => classroomEnter(view, isProtectedH3)},
+            {key: "Enter", run: view => classroomEnter(view, isProtectedH3),
+             shift: view => classroomEnter(view, isProtectedH3)},
+            {key: "Mod-Enter", run: view => classroomEnter(view, isProtectedH3)},
             {key: "ArrowLeft", run: classroomLeft}
           ])),
           Prec.highest(keymap.of([{key: "Backspace", run: deleteClassroomLine}])),
@@ -2016,6 +2086,7 @@ window.immersive = {
             blur(_event, view) {
               clearTimeout(restoreSelectionBackground)
               view.dom.classList.remove("md-ime-composing")
+              normalizeClassroomParagraphs(view, false, true)
             }
           })
         ] : [],
@@ -2044,7 +2115,13 @@ window.immersive = {
           keydown(event, view) {
             if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.isComposing) return false
             const key = event.key.toLowerCase()
-            if (key === markdownShortcuts.plain) return usePlainBody(view, classroomHierarchy, row => isProtectedH3(view.state, row))
+            if (key === markdownShortcuts.plain) {
+              if (classroomHierarchy || singleListTableActive) {
+                event.preventDefault()
+                return true
+              }
+              return usePlainBody(view, false, row => isProtectedH3(view.state, row))
+            }
             if (key === markdownShortcuts.continue) return continueOrdinal(view, nextNumberedPrefix, classroomHierarchy)
             if (classroomHierarchy && key === markdownShortcuts.comment) return useComment(view, isProtectedH3)
             return false
@@ -2058,7 +2135,10 @@ window.immersive = {
             setTimeout(() => {
               if (editor === view && !view.composing && inputRevision === revision) {
                 finishQuickInputComposition(view)
-                if (classroomHierarchy) normalizeClassroomParagraphs(view, false)
+                if (classroomHierarchy) normalizeClassroomParagraphs(view, false, true)
+                else if (singleListTableActive) {
+                  normalizeTableParagraphs(view, new Set(view.state.field(protectedTableHeaderOffsets, false) ?? []))
+                }
               }
             }, 60)
           }

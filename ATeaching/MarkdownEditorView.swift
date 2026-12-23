@@ -332,6 +332,7 @@ enum MarkdownStyleRole: String, CaseIterable, Identifiable {
     static let bodyLevels: [Self] = [.body, .body2, .body3, .body4, .body5]
     static let layoutRoles = headings + bodyLevels + [.comment, .plainBody]
     static let displayRoles = headings + [.plainBody] + bodyLevels + [.comment]
+    static let structuredDisplayRoles = headings + bodyLevels + [.comment]
 
     var id: String { rawValue }
 }
@@ -1644,7 +1645,7 @@ struct MarkdownLessonStylePresets: Codable, Hashable {
                 text.bold = isBold
                 style.update(text, for: role)
             }
-            for role in MarkdownStyleRole.bodyLevels + [.plainBody] {
+            for role in MarkdownStyleRole.bodyLevels {
                 var text = style.style(for: role)
                 text.color = markdownHexColor(spec.noteColor)
                 text.semanticColor = nil
@@ -1775,7 +1776,7 @@ struct MarkdownLessonStylePresets: Codable, Hashable {
                 lineHeight: role == .h6 ? 1.58 : 1.38
             )
         }
-        for (index, role) in (MarkdownStyleRole.bodyLevels + [.plainBody]).enumerated() {
+        for (index, role) in MarkdownStyleRole.bodyLevels.enumerated() {
             var text = style.style(for: role)
             text.fontSize = 14
             text.color = markdownHexColor(0x586575)
@@ -1784,8 +1785,7 @@ struct MarkdownLessonStylePresets: Codable, Hashable {
             text.highlight = false
             text.bold = false
             style.update(text, for: role)
-            let layoutIndex = role == .plainBody
-                ? MarkdownStyleRole.layoutRoles.count - 1 : MarkdownStyleRole.headings.count + index
+            let layoutIndex = MarkdownStyleRole.headings.count + index
             style.immersiveLayouts[layoutIndex] = MarkdownLevelLayout(before: 3, after: 5, lineHeight: 1.52)
         }
     }
@@ -5433,6 +5433,10 @@ struct MarkdownStyleSettingsView: View {
         .markdownStyleSurface(radius: 18)
     }
 
+    private var visibleStyleRoles: [MarkdownStyleRole] {
+        courseAppearance == nil ? MarkdownStyleRole.displayRoles : MarkdownStyleRole.structuredDisplayRoles
+    }
+
     var body: some View {
         ScrollViewReader { scroll in
             ScrollView {
@@ -5500,7 +5504,7 @@ struct MarkdownStyleSettingsView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("分级样式").font(.headline)
                         VStack(spacing: 0) {
-                            ForEach(Array(MarkdownStyleRole.displayRoles.enumerated()), id: \.element) { displayIndex, role in
+                            ForEach(Array(visibleStyleRoles.enumerated()), id: \.element) { displayIndex, role in
                                 let layoutIndex = MarkdownStyleRole.layoutRoles.firstIndex(of: role) ?? 0
                                 if displayIndex > 0 { Divider().padding(.horizontal, 14) }
                                 roleRow(role, layout: $documentStyle.immersiveLayouts[layoutIndex])

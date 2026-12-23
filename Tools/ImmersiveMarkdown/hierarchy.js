@@ -158,23 +158,82 @@ export function hierarchyTab(shift, options = {}) {
 
 // The source remains Markdown. Only the hierarchy commands may edit a line's
 // protected prefix; ordinary typing can edit only the content after it.
-function classroomLiteral(state, position) {
-  let node = syntaxTree(state).resolveInner(position, 1)
-  for (; node.parent; node = node.parent) {
+function classroomLiteral(state, position, tree = syntaxTree(state)) {
+  let node = tree.resolveInner(position, 1)
+  for (; node; node = node.parent) {
     if (["FencedCode", "CodeBlock", "HTMLBlock", "DisplayFormula", "Table"].includes(node.name)) return true
   }
   return false
 }
 
-export function classroomMarker(state, line, includeQuotes = true) {
+export function classroomMarker(state, line, includeQuotes = true, tree = syntaxTree(state)) {
   const marker = /^([ \t]*)(?:#{1,6}(?:[ \t]+|$)|(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)|(?:>[ \t]*)+)/.exec(line.text)
   if (!marker || !includeQuotes && marker[0].trimStart().startsWith(">")) return null
-  return classroomLiteral(state, line.from + marker[1].length) ? null : marker[0]
+  return classroomLiteral(state, line.from + marker[1].length, tree) ? null : marker[0]
 }
 
 export const classroomPlainMarker = "<!-- ateaching:plain -->"
 
 const setextUnderlinePattern = /^[ \t]{0,3}(?:=+|-+)[ \t]*$/m
+const imageOnlyLinePattern = /^(?:!\[[^\]]*\]\([^)]+\)(?:\{\s*width\s*=\s*\d+\s*\})?|<img\b[^<>]*>)$/i
+const htmlCommentLinePattern = /^<!--[\s\S]*-->$/
+const horizontalRulePattern = /^[ \t]{0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/
+const pendingClassroomOpenerPattern = /^[ \t]*(?:`{1,2}|~{1,2}|\$|\\|\\begin\{[a-z*]*\}?|!\[[^\]]*(?:\]\([^)]*)?|<img\b[^>]*|\|.*)$/i
+export const pendingTableOpenerPattern = /^[ \t]*(?:[-+*]|--|\*\*|_{1,2}|#{1,6}|>+|\d{1,9}[.)]?|`{1,2}|~{1,2}|\$|\\|\\begin\{[a-z*]*\}?|!\[[^\]]*(?:\]\([^)]*)?|<img\b[^>]*|\|.*)$/i
+
+function continuationBodyPrefix(state, lineNumber, tree) {
+  for (let row = lineNumber - 1; row >= 1; row--) {
+    const prev = state.doc.line(row)
+    if (!prev.text.trim()) return "- "
+    const prefix = classroomMarker(state, prev, true, tree)
+    if (!prefix) continue
+    const trimmed = prefix.trimStart()
+    if (trimmed.startsWith("#")) return "- "
+    if (trimmed.startsWith(">")) return "> "
+    return /^[ \t]*/.exec(prefix)[0] + "- "
+  }
+  return "- "
+}
+
+export function plainParagraphNormalization(state, ranges, {
+  allowPending = false,
+  pendingPattern = pendingClassroomOpenerPattern,
+  protectedOffsets = null
+} = {}) {
+  if (!ranges.length) return []
+  const maxTo = ranges.reduce((max, range) => Math.max(max, Math.min(range.to, state.doc.length)), 0)
+  const tree = ensureSyntaxTree(state, maxTo, 30) ?? syntaxTree(state)
+  const cursorLine = allowPending && state.selection.ranges.length === 1 && state.selection.main.empty
+    ? state.doc.lineAt(state.selection.main.head).number : -1
+  const seenLines = new Set()
+  const changes = []
+  for (const {from, to} of ranges) {
+    const first = state.doc.lineAt(Math.max(0, Math.min(from, state.doc.length))).number
+    const last = state.doc.lineAt(Math.max(0, Math.min(to, state.doc.length))).number
+    for (let number = first; number <= last; number++) {
+      if (seenLines.has(number)) continue
+      seenLines.add(number)
+      const line = state.doc.line(number)
+      if (protectedOffsets?.has(line.from)) continue
+      const trimmed = line.text.trim()
+      if (!trimmed) continue
+      if (classroomMarker(state, line, true, tree)) continue
+      if (classroomLiteral(state, line.from, tree)) continue
+      if (imageOnlyLinePattern.test(trimmed) || htmlCommentLinePattern.test(trimmed) ||
+          horizontalRulePattern.test(line.text)) continue
+      const resolved = tree.resolveInner(line.from + line.text.search(/\S/), 1)
+      let isSetext = false
+      for (let node = resolved; node; node = node.parent) {
+        if (node.name === "SetextHeading1" || node.name === "SetextHeading2") { isSetext = true; break }
+      }
+      if (isSetext) continue
+      if (allowPending && number === cursorLine && pendingPattern.test(line.text)) continue
+      const leading = /^[ \t]*/.exec(line.text)[0]
+      changes.push({from: line.from, to: line.from + leading.length, insert: continuationBodyPrefix(state, number, tree)})
+    }
+  }
+  return changes.sort((a, b) => a.from - b.from)
+}
 
 function classroomNormalization(state, ranges) {
   if (!ranges.length) return []
@@ -206,11 +265,28 @@ function classroomNormalization(state, ranges) {
   return [...changes.values()].sort((a, b) => a.from - b.from)
 }
 
-export function normalizeClassroomParagraphs(view, entireDocument = true) {
+export function normalizeClassroomParagraphs(view, entireDocument = true, includePlain = false) {
   const {state} = view
   const line = state.doc.lineAt(state.selection.main.head)
-  const changes = classroomNormalization(state, entireDocument
-    ? [{from: 0, to: state.doc.length}] : [{from: line.from, to: line.to}])
+  const ranges = entireDocument ? [{from: 0, to: state.doc.length}] : [{from: line.from, to: line.to}]
+  const setext = classroomNormalization(state, ranges)
+  const plain = includePlain ? plainParagraphNormalization(state, ranges, {allowPending: false}) : []
+  const changes = [...setext, ...plain].sort((a, b) => a.from - b.from)
+  if (changes.length) view.dispatch({
+    changes, userEvent: "input.classroom.normalize",
+    annotations: Transaction.addToHistory.of(false)
+  })
+}
+
+export function normalizeTableParagraphs(view, protectedOffsets = null) {
+  const {state} = view
+  if (state.readOnly) return
+  const line = state.doc.lineAt(state.selection.main.head)
+  const changes = plainParagraphNormalization(state, [{from: line.from, to: line.to}], {
+    allowPending: false,
+    pendingPattern: pendingTableOpenerPattern,
+    protectedOffsets
+  })
   if (changes.length) view.dispatch({
     changes, userEvent: "input.classroom.normalize",
     annotations: Transaction.addToHistory.of(false)
@@ -302,7 +378,17 @@ export const protectClassroomHierarchy = (isProtected, notifyProtected) => Edito
     for (let number = first.number; !replacesSelection && number <= last.number; number++) {
       const line = doc.line(number), prefix = classroomMarker(startState, line)
       if (!prefix) continue
-      const wholeLine = from <= line.from && (to > line.to || to === doc.length && to === line.to)
+      const singleLineContentDelete = first.number === last.number && !inserted.length &&
+        from <= line.from + prefix.length && to > line.from + prefix.length && to <= line.to
+      if (singleLineContentDelete) {
+        const removedPrefix = line.from + prefix.length - from
+        if (removedPrefix > 0) {
+          restoredPrefix = doc.sliceString(from, from + removedPrefix)
+          markerRepairs.push({from: start, insert: restoredPrefix})
+        }
+        continue
+      }
+      const wholeLine = from <= line.from && to > line.to
       const consumesLineBreak = from < line.from && to === line.from
       if (!wholeLine && (consumesLineBreak || from < line.from + prefix.length && to >= line.from)) {
         blocked = true
@@ -356,12 +442,23 @@ export const protectClassroomHierarchy = (isProtected, notifyProtected) => Edito
   if (tr.isUserEvent("input.type.compose")) return tr
   if (!changed.length) return tr
   if (repair) prepareOrdinaryReuse(tr)
-  const changes = classroomNormalization(tr.state, repair ? changed.map(({from, to}) => ({
+  const mappedRanges = repair ? changed.map(({from, to}) => ({
     from: repair.mapPos(from, -1), to: repair.mapPos(to, 1)
-  })) : changed)
+  })) : changed
+  const allowPending = tr.isUserEvent("input.type") && !tr.isUserEvent("input.paste") && !tr.isUserEvent("input.drop")
+  const setextChanges = classroomNormalization(tr.state, mappedRanges)
+  const plainChanges = plainParagraphNormalization(tr.state, mappedRanges, {allowPending})
+  const changes = [...setextChanges, ...plainChanges].sort((a, b) => a.from - b.from)
   if (!changes.length) return tr
   const mapping = tr.state.changes(changes)
-  return [tr, {changes: mapping, selection: tr.newSelection.map(mapping, 1), sequential: true}]
+  return startState.update({
+    changes: tr.changes.compose(mapping),
+    selection: tr.newSelection.map(mapping, 1),
+    annotations: tr.annotations,
+    effects: StateEffect.mapEffects(tr.effects, mapping),
+    scrollIntoView: tr.scrollIntoView,
+    filter: false
+  })
 })
 
 export function classroomBackspace(view, isProtected, notifyProtected) {
@@ -380,14 +477,92 @@ export function classroomBackspace(view, isProtected, notifyProtected) {
 
   // Join at the visible text boundary, leaving image tokens and their width suffixes intact.
   const contentStart = line.from + prefix.length
-  if (line.number === 1 && contentStart < line.to) return true
+  if (line.number === 1 && (contentStart < line.to || doc.lines === 1)) return true
   const previous = line.number > 1 ? doc.line(line.number - 1) : null
   const next = !previous && doc.lines > 1 ? doc.line(2) : null
+  if (previous) {
+    if (!previous.text.trim()) {
+      view.dispatch({
+        changes: {from: previous.from, to: line.from},
+        selection: EditorSelection.cursor(previous.from + prefix.length),
+        userEvent: "delete.classroom.line", scrollIntoView: true
+      })
+      return true
+    }
+    if (!classroomMarker(state, previous)) {
+      if (contentStart < line.to) return true
+      view.dispatch({
+        changes: {from: previous.to, to: line.to},
+        selection: EditorSelection.cursor(previous.to),
+        userEvent: "delete.classroom.line", scrollIntoView: true
+      })
+      return true
+    }
+  }
   const from = previous?.to ?? line.from
   const to = next?.from ?? contentStart
   const anchor = previous?.to ?? (next ? (classroomMarker(state, next)?.length ?? 0) : 0)
   view.dispatch({
     changes: {from, to}, selection: EditorSelection.cursor(anchor),
+    userEvent: "delete.classroom.line", scrollIntoView: true
+  })
+  return true
+}
+
+export function tableBackspace(view, isProtectedHeader = () => false) {
+  if (view.composing || view.state.readOnly) return false
+  const {state} = view
+  const {doc} = state
+  const {main, ranges} = state.selection
+  if (!main.empty || ranges.length !== 1) return false
+  const line = doc.lineAt(main.head)
+  if (isProtectedHeader(state, line.number)) return true
+  const prefix = classroomMarker(state, line)
+  if (!prefix || main.head > line.from + prefix.length) return false
+  const contentStart = line.from + prefix.length
+  const previous = line.number > 1 ? doc.line(line.number - 1) : null
+  const next = line.number < doc.lines ? doc.line(line.number + 1) : null
+  const prevIsHeader = !previous || isProtectedHeader(state, previous.number)
+  const nextIsHeader = !next || isProtectedHeader(state, next.number)
+
+  if (contentStart === line.to) {
+    if (!prevIsHeader && previous) {
+      view.dispatch({
+        changes: {from: previous.to, to: line.to},
+        selection: EditorSelection.cursor(previous.to),
+        userEvent: "delete.classroom.line", scrollIntoView: true
+      })
+      return true
+    }
+    if (!nextIsHeader && next) {
+      const nextPrefix = classroomMarker(state, next)?.length ?? 0
+      view.dispatch({
+        changes: {from: line.from, to: next.from},
+        selection: EditorSelection.cursor(line.from + nextPrefix),
+        userEvent: "delete.classroom.line", scrollIntoView: true
+      })
+      return true
+    }
+    view.dispatch({
+      changes: {from: line.from, to: contentStart},
+      selection: EditorSelection.cursor(line.from),
+      userEvent: "delete.classroom.line", scrollIntoView: true
+    })
+    return true
+  }
+  if (prevIsHeader || !previous) return true
+  if (!previous.text.trim()) {
+    view.dispatch({
+      changes: {from: previous.from, to: line.from},
+      selection: EditorSelection.cursor(previous.from + prefix.length),
+      userEvent: "delete.classroom.line", scrollIntoView: true
+    })
+    return true
+  }
+  if (!classroomMarker(state, previous)) return true
+  view.dispatch({
+    changes: {from: previous.to, to: contentStart},
+    selection: EditorSelection.cursor(previous.to),
     userEvent: "delete.classroom.line", scrollIntoView: true
   })
   return true
@@ -424,17 +599,70 @@ export function classroomEnter(view, isProtected = () => false) {
   const {state} = view
   if (selectionTouchesProtectedHeading(state, state.selection.main, isProtected)) return true
   const {from, to} = state.selection.main
-  const line = state.doc.lineAt(from)
-  if (state.doc.lineAt(to).number !== line.number) return false
-  const prefix = classroomMarker(state, line)
-  if (!prefix) return false
-
-  const nextPrefix = classroomContinuationPrefix(state, line, isProtected)
-  const start = Math.max(from, line.from + prefix.length)
+  const first = state.doc.lineAt(from)
+  const last = state.doc.lineAt(to)
+  const tree = ensureSyntaxTree(state, last.to, 20) ?? syntaxTree(state)
+  if (classroomLiteral(state, from, tree) && classroomLiteral(state, to, tree)) return false
+  const prefix = classroomMarker(state, first, true, tree)
+  const nextPrefix = prefix ? classroomContinuationPrefix(state, first, isProtected) : "- "
+  const changes = []
+  const trimmedFirst = first.text.trim()
+  let prefixAdded = 0
+  let contentStart = prefix ? first.from + prefix.length : first.from
+  if (!prefix && trimmedFirst && !imageOnlyLinePattern.test(trimmedFirst) &&
+      !htmlCommentLinePattern.test(trimmedFirst) && !horizontalRulePattern.test(first.text)) {
+    const leading = /^[ \t]*/.exec(first.text)[0]
+    changes.push({from: first.from, to: first.from + leading.length, insert: "- "})
+    prefixAdded = 2 - leading.length
+    contentStart = first.from + leading.length
+  }
+  const start = Math.max(from, contentStart)
   const insert = "\n" + nextPrefix
+  changes.push({from: start, to: Math.max(start, to), insert})
   view.dispatch({
-    changes: {from: start, to: Math.max(start, to), insert},
-    selection: EditorSelection.cursor(start + insert.length),
+    changes,
+    selection: EditorSelection.cursor(start + prefixAdded + insert.length),
+    userEvent: "input.classroom.enter", scrollIntoView: true
+  })
+  return true
+}
+
+export function tableEnter(view, isProtectedHeader = () => false) {
+  if (view.composing || view.state.readOnly || view.state.selection.ranges.length !== 1) return false
+  const {state} = view
+  const {from, to} = state.selection.main
+  const first = state.doc.lineAt(from)
+  const last = state.doc.lineAt(to)
+  for (let row = first.number; row <= last.number; row++) {
+    if (isProtectedHeader(state, row)) return true
+  }
+  const tree = ensureSyntaxTree(state, last.to, 20) ?? syntaxTree(state)
+  if (classroomLiteral(state, from, tree) && classroomLiteral(state, to, tree)) return false
+  const prefix = classroomMarker(state, first, true, tree)
+  let nextPrefix = "- "
+  if (prefix) {
+    const trimmed = prefix.trimStart()
+    if (trimmed.startsWith("#")) nextPrefix = "- "
+    else if (trimmed.startsWith(">")) nextPrefix = "> "
+    else nextPrefix = classroomContinuationPrefix(state, first, () => false) || "- "
+  }
+  const changes = []
+  const trimmedFirst = first.text.trim()
+  let prefixAdded = 0
+  let contentStart = prefix ? first.from + prefix.length : first.from
+  if (!prefix && trimmedFirst && !imageOnlyLinePattern.test(trimmedFirst) &&
+      !htmlCommentLinePattern.test(trimmedFirst) && !horizontalRulePattern.test(first.text)) {
+    const leading = /^[ \t]*/.exec(first.text)[0]
+    changes.push({from: first.from, to: first.from + leading.length, insert: "- "})
+    prefixAdded = 2 - leading.length
+    contentStart = first.from + leading.length
+  }
+  const start = Math.max(from, contentStart)
+  const insert = "\n" + nextPrefix
+  changes.push({from: start, to: Math.max(start, to), insert})
+  view.dispatch({
+    changes,
+    selection: EditorSelection.cursor(start + prefixAdded + insert.length),
     userEvent: "input.classroom.enter", scrollIntoView: true
   })
   return true
@@ -442,11 +670,12 @@ export function classroomEnter(view, isProtected = () => false) {
 
 
 export function usePlainBody(view, classroom, isProtected) {
+  if (classroom) return true
   if (view.composing || view.state.readOnly) return false
   const {state} = view
   const line = state.doc.lineAt(state.selection.main.head)
   if (classroomLiteral(state, line.from) || isProtected?.(line.number)) return true
-  const prefix = classroomMarker(state, line, classroom)
+  const prefix = classroomMarker(state, line, false)
   if (!prefix) return true
   const change = {from: line.from, to: line.from + prefix.length}
   const position = Math.max(line.from, state.selection.main.head - prefix.length)

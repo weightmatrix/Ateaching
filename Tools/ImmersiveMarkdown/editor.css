@@ -2,6 +2,7 @@ html, body, main, .cm-editor { height: 100%; margin: 0; }
 html, body, main { overflow: hidden; }
 body { background: var(--paper); color: var(--ink); }
 .cm-editor .cm-scroller { font-family: var(--body-font, monospace); font-size: var(--body-size, 15px); line-height: var(--layout-13-height, 1.62); }
+:is(.md-lecture-editor, .md-singlelist-table) .cm-editor .cm-scroller { line-height: var(--layout-7-height, 1.62); }
 .cm-editor .cm-content { padding: 12px 0 clamp(3rem, 4lh, 25vh); color: var(--body-color, var(--ink)); caret-color: var(--ink); }
 .cm-editor .cm-line { padding-inline: 12px; }
 .cm-editor .md-level-layout {
@@ -10,6 +11,9 @@ body { background: var(--paper); color: var(--ink); }
   padding-block-start: var(--md-before, 0px);
   padding-block-end: var(--md-after, 0px);
   line-height: var(--md-height, var(--layout-13-height, 1.62));
+}
+:is(.md-lecture-editor, .md-singlelist-table) .cm-editor .md-level-layout {
+  line-height: var(--md-height, var(--layout-7-height, 1.62));
 }
 .md-lecture-editor.md-lecture-bounded .cm-editor .cm-content {
   width: 100%;
