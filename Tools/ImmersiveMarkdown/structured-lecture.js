@@ -613,23 +613,67 @@ export function createStructuredLecture({createEditor, edit, moved, highlight, r
     },
     reveal(offset, from, to) {
       if (!visible()) return false
+      ensureSyntaxTree(root.state, Math.min(root.state.doc.length, offset + 4096), 150)
       show(offset, {focus: true})
       this.highlight(from, to)
       const leaf = atOffset(offset)
       const document = root.state.doc
       const local = leaf && offset - leaf.from
-      if (leaf) leaf.view.requestMeasure({
-        read(view) {
-          return view.coordsAtPos(local, 1)
-        },
-        write(rect, view) {
-          if (!rect || !visible() || root.state.doc !== document || !leaves.includes(leaf) ||
-              view.state.selection.main.head !== local) return
-          const bounds = panel.getBoundingClientRect()
-          panel.scrollTop += (rect.top + rect.bottom - bounds.top - bounds.bottom) / 2
-          moved(offset)
+      if (leaf) {
+        let stopped = false
+        let rafId = 0
+        let remaining = 4
+        const stop = () => {
+          if (stopped) return
+          stopped = true
+          if (rafId) { cancelAnimationFrame(rafId); rafId = 0 }
+          clearTimeout(timer)
+          panel.removeEventListener("wheel", stop, true)
+          panel.removeEventListener("pointerdown", stop, true)
+          panel.removeEventListener("keydown", stop, true)
+          page.removeEventListener("load", onMedia, true)
+          page.removeEventListener("error", onMedia, true)
         }
-      })
+        const align = () => {
+          if (stopped) return
+          leaf.view.requestMeasure({
+            read(view) {
+              return view.coordsAtPos(local, 1)
+            },
+            write(rect, view) {
+              if (stopped || !visible() || root.state.doc !== document || !leaves.includes(leaf) ||
+                  view.state.selection.main.head !== local) {
+                stop()
+                return
+              }
+              if (rect) {
+                const bounds = panel.getBoundingClientRect()
+                const delta = (rect.top + rect.bottom - bounds.top - bounds.bottom) / 2
+                if (Math.abs(delta) > 12) {
+                  panel.scrollTop += delta
+                  moved(offset)
+                }
+              }
+              if (remaining > 0) {
+                remaining--
+                rafId = requestAnimationFrame(() => { rafId = 0; align() })
+              }
+            }
+          })
+        }
+        const onMedia = event => {
+          if (event.target?.tagName !== "IMG" || stopped) return
+          remaining = Math.max(remaining, 1)
+          align()
+        }
+        panel.addEventListener("wheel", stop, {capture: true, passive: true})
+        panel.addEventListener("pointerdown", stop, {capture: true, passive: true})
+        panel.addEventListener("keydown", stop, {capture: true, passive: true})
+        page.addEventListener("load", onMedia, true)
+        page.addEventListener("error", onMedia, true)
+        const timer = setTimeout(stop, 600)
+        align()
+      }
       moved(offset)
       return true
     },

@@ -92,6 +92,7 @@ extension NodeMarkdownTextKit2Coordinator {
         let handledToken = navigationRequestToken
         let transaction = beginDiagnostic41("搜索/目录定位 row=\(activeRowIndex) token=\(handledToken)", in: textView)
         lastHandledNavigationRequestToken = handledToken
+        ensureNavigationLayout(for: rowCharacterRanges[activeRowIndex], in: textView)
         textView.scrollRangeToVisible(rowCharacterRanges[activeRowIndex])
         alignNavigationTargetNearTop(
             token: handledToken,
@@ -114,6 +115,28 @@ extension NodeMarkdownTextKit2Coordinator {
             row: activeRowIndex,
             textView: textView
         )
+        scheduleNavigationTargetAlignment(
+            stage: "延迟180ms顶部复测",
+            delay: 0.18,
+            token: handledToken,
+            row: activeRowIndex,
+            textView: textView
+        )
+    }
+
+    private func ensureNavigationLayout(
+        for range: NSRange,
+        in textView: NodeMarkdownTextKit2TextView
+    ) {
+        guard let exactRange = range.exact(toLength: textView.nodeTextStorage.length) else { return }
+        let contentStorage = textView.nodeTextContentStorage
+        let documentStart = contentStorage.documentRange.location
+        if let start = contentStorage.location(documentStart, offsetBy: exactRange.location),
+           let end = contentStorage.location(start, offsetBy: exactRange.length),
+           let textRange = NSTextRange(location: start, end: end) {
+            textView.nodeTextLayoutManager.ensureLayout(for: textRange)
+        }
+        textView.enclosingScrollView?.layoutSubtreeIfNeeded()
     }
 
     private func scheduleNavigationTargetAlignment(
@@ -145,8 +168,9 @@ extension NodeMarkdownTextKit2Coordinator {
         guard token == navigationRequestToken,
               token == lastHandledNavigationRequestToken,
               rowCharacterRanges.indices.contains(row),
-              let scrollView = textView.enclosingScrollView,
-              let targetRect = navigationVisualRect(for: rowCharacterRanges[row], in: textView) else { return }
+              let scrollView = textView.enclosingScrollView else { return }
+        ensureNavigationLayout(for: rowCharacterRanges[row], in: textView)
+        guard let targetRect = navigationVisualRect(for: rowCharacterRanges[row], in: textView) else { return }
 
         let clipView = scrollView.contentView
         var proposedBounds = clipView.bounds
@@ -157,6 +181,7 @@ extension NodeMarkdownTextKit2Coordinator {
         if abs(constrainedBounds.origin.y - clipView.bounds.origin.y) > 0.5 {
             clipView.setBoundsOrigin(constrainedBounds.origin)
             scrollView.reflectScrolledClipView(clipView)
+            textView.nodeTextLayoutManager.textViewportLayoutController.layoutViewport()
         }
     }
 

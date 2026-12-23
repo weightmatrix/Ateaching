@@ -1622,6 +1622,14 @@ let lastScrollLine
 let lastScrollInset
 let openingViewport
 let revealGeneration = 0
+let activeReveal = null
+const revealMeasureKey = {}
+
+function clearActiveReveal() {
+  if (!activeReveal) return
+  activeReveal.cleanup()
+  activeReveal = null
+}
 let menuSelection
 let hasLessonInsertionPosition = false
 document.addEventListener("pointerdown", event => {
@@ -1957,6 +1965,7 @@ window.immersive = {
     lastScrollInset = undefined
     menuSelection = undefined
     openingViewport = {line, inset}
+    clearActiveReveal()
     removeScrollThumb?.()
     lessonInk.detach()
     editor?.destroy()
@@ -2050,6 +2059,11 @@ window.immersive = {
         EditorView.contentAttributes.of({"aria-label": "Markdown 沉浸编辑", spellcheck: "false"}),
         EditorView.updateListener.of(update => {
           structuredLecture.update(update)
+          if (activeReveal && (update.docChanged || update.selectionSet)) {
+            if (!activeReveal.isValid()) clearActiveReveal()
+          } else if (activeReveal && syntaxTree(update.startState) !== syntaxTree(update.state)) {
+            activeReveal.recheck()
+          }
           if (classroomHierarchy && update.transactions.some(tr => tr.isUserEvent("select") || tr.isUserEvent("input"))) {
             hasLessonInsertionPosition = true
           }
@@ -2205,10 +2219,12 @@ window.immersive = {
   },
   reveal(offset, start, end) {
     if (!editor) return
+    clearActiveReveal()
     const anchor = Math.min(Math.max(0, offset), editor.state.doc.length)
     const generation = ++revealGeneration
     openingViewport = undefined
     if (structuredLecture.reveal(anchor, start, end)) return
+    ensureSyntaxTree(editor.state, Math.min(editor.state.doc.length, anchor + 4096), 150)
     const effects = [updateSearch.of([start, end]), EditorView.scrollIntoView(anchor, {y: "center"})]
     foldedRanges(editor.state).between(anchor, anchor, (from, to) => effects.push(unfoldEffect.of({from, to})))
     editor.dispatch({
@@ -2217,13 +2233,86 @@ window.immersive = {
     })
     const revealedEditor = editor
     const revealedDocument = editor.state.doc
-    // A fold or estimated line height can move the target after the first measurement.
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      if (editor !== revealedEditor || generation !== revealGeneration ||
-          editor.state.doc !== revealedDocument || editor.state.selection.main.head !== anchor ||
-          structuredLecture.isReading) return
-      editor.dispatch({effects: EditorView.scrollIntoView(anchor, {y: "center"})})
-    }))
+    const isValid = () =>
+      editor === revealedEditor && generation === revealGeneration &&
+      editor.state.doc === revealedDocument && editor.state.selection.main.head === anchor &&
+      !structuredLecture.isReading
+    let rafId = 0
+    let framesRemaining = 8
+    let stableFrames = 0
+    const cancelOnUserInput = () => clearActiveReveal()
+    const onMediaSettled = event => {
+      if (event.target?.tagName === "IMG") recheck()
+    }
+    const scheduleFrame = () => {
+      if (rafId || framesRemaining <= 0 || !isValid()) return
+      framesRemaining--
+      rafId = requestAnimationFrame(() => {
+        rafId = 0
+        if (!isValid()) { clearActiveReveal(); return }
+        revealedEditor.requestMeasure({
+          key: revealMeasureKey,
+          read(view) {
+            const scrollerRect = view.scrollDOM.getBoundingClientRect()
+            if (scrollerRect.height <= 0) return {kind: "done"}
+            const rect = view.coordsAtPos(anchor, 1)
+            if (!rect) return {kind: "scrollIntoView"}
+            const delta = (rect.top + rect.bottom - scrollerRect.top - scrollerRect.bottom) / 2
+            const outOfView = rect.top < scrollerRect.top + 8 || rect.bottom > scrollerRect.bottom - 8
+            if (!outOfView && Math.abs(delta) <= 24) return {kind: "centered"}
+            const scroller = view.scrollDOM
+            const atEdge = (delta < 0 && scroller.scrollTop <= 1) ||
+              (delta > 0 && scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1)
+            return atEdge ? {kind: "centered"} : {kind: "adjust", delta}
+          },
+          write(result, view) {
+            if (!isValid()) { clearActiveReveal(); return }
+            if (result.kind === "scrollIntoView") {
+              stableFrames = 0
+              view.dispatch({effects: EditorView.scrollIntoView(anchor, {y: "center"})})
+              scheduleFrame()
+            } else if (result.kind === "adjust") {
+              stableFrames = 0
+              view.scrollDOM.scrollTop = Math.max(0, view.scrollDOM.scrollTop + result.delta)
+              scheduleFrame()
+            } else if (result.kind === "centered") {
+              stableFrames++
+              if (stableFrames < 2 && framesRemaining > 0) scheduleFrame()
+            }
+          }
+        })
+      })
+    }
+    const recheck = () => {
+      if (!isValid()) { clearActiveReveal(); return }
+      stableFrames = 0
+      framesRemaining = Math.max(framesRemaining, 3)
+      scheduleFrame()
+    }
+    const dom = revealedEditor.dom
+    const contentDOM = revealedEditor.contentDOM
+    dom.addEventListener("wheel", cancelOnUserInput, {capture: true, passive: true})
+    dom.addEventListener("pointerdown", cancelOnUserInput, {capture: true, passive: true})
+    dom.addEventListener("touchstart", cancelOnUserInput, {capture: true, passive: true})
+    dom.addEventListener("keydown", cancelOnUserInput, {capture: true, passive: true})
+    contentDOM.addEventListener("load", onMediaSettled, true)
+    contentDOM.addEventListener("error", onMediaSettled, true)
+    const timer = setTimeout(() => clearActiveReveal(), 800)
+    activeReveal = {
+      isValid,
+      recheck,
+      cleanup() {
+        if (rafId) { cancelAnimationFrame(rafId); rafId = 0 }
+        clearTimeout(timer)
+        dom.removeEventListener("wheel", cancelOnUserInput, true)
+        dom.removeEventListener("pointerdown", cancelOnUserInput, true)
+        dom.removeEventListener("touchstart", cancelOnUserInput, true)
+        dom.removeEventListener("keydown", cancelOnUserInput, true)
+        contentDOM.removeEventListener("load", onMediaSettled, true)
+        contentDOM.removeEventListener("error", onMediaSettled, true)
+      }
+    }
+    scheduleFrame()
   },
   highlight(from, to) {
     if (!structuredLecture.highlight(from, to)) editor?.dispatch({effects: updateSearch.of([from, to])})
