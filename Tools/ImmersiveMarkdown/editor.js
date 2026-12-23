@@ -842,6 +842,9 @@ const preview = ViewPlugin.fromClass(class {
     }
     if (update.docChanged) {
       this.editingCursors = this.editingCursors.map(position => update.changes.mapPos(position))
+      this.decorations = this.decorations.map(update.changes)
+      this.tableCells = this.tableCells.map(update.changes)
+      this.hierarchyAtoms = this.hierarchyAtoms.map(update.changes)
     }
     if (update.docChanged || update.selectionSet || update.viewportChanged || update.focusChanged ||
         update.startState.readOnly !== update.state.readOnly ||
@@ -854,7 +857,12 @@ const preview = ViewPlugin.fromClass(class {
   compute(view) {
     this.composing = view.composing
     const {state} = view
-    const tree = ensureSyntaxTree(state, view.viewport.to, 35) ?? syntaxTree(state)
+    const ensured = ensureSyntaxTree(state, view.viewport.to, 35)
+    const tree = ensured ?? syntaxTree(state)
+    // Preserve mapped decorations when an incremental parse temporarily times out before the viewport.
+    if (!ensured && tree.length < view.viewport.to && this.decorations?.size) {
+      return this.decorations
+    }
     const mosaic = state.facet(mosaicSource)
     const listDepthOffset = mosaic?.level >= 7 && mosaic.level <= 11 ? mosaic.level - 7 : 0
     const regionIndent = level => mosaic

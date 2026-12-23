@@ -171,11 +171,13 @@ function resize(node, from, to, delta, tr, base) {
   const doc = tr.startState.doc
   if (!(node instanceof Tree)) return null
   const name = node.type.name
-  if (name === "Paragraph") {
+  if (name === "Paragraph" || /^ATXHeading[1-6]$/.test(name)) {
     // Reparse a bounded, self-contained line. Preserve the parent context hash.
     if (node.length > 4096 || doc.lineAt(base).to !== base + node.length) return null
     const text = tr.newDoc.sliceString(base, base + node.length + delta)
-    if (text.includes("\n") || !/^[\p{L}*_`~$]/u.test(text)) return null
+    if (text.includes("\n")) return null
+    if (name === "Paragraph" && !/^[\p{L}*_`~$]/u.test(text)) return null
+    if (name !== "Paragraph" && !/^#{1,6}(?: |$)/.test(text)) return null
     const local = tr.startState.facet(language).parser.parse(text)
     const block = local.children[0]
     if (local.children.length !== 1 || !(block instanceof Tree) ||
@@ -237,10 +239,15 @@ function reparseWindow(tree, tr, from, to, delta) {
   const leading = !block.prevSibling && from <= block.from
   if (!independent(block) && !(leading && block.name === "BulletList")) return null
   const isHeading = node => node && /^ATXHeading[1-6]$/.test(node.name)
+  const isListOrQuote = node => node && /^(?:BulletList|OrderedList|Blockquote)$/.test(node.name)
   const start = block.from
+  const prev = block.prevSibling
+  const interruptsListOrQuote = isHeading(block) && isListOrQuote(prev) &&
+    prev.to === start - 1 && doc.sliceString(start - 1, start) === "\n"
   const cleanBefore = !leading && start && (
-    (independent(block.prevSibling) && block.prevSibling.to === start - 2 && doc.sliceString(start - 2, start) === "\n\n") ||
-    (isHeading(block.prevSibling) && block.prevSibling.to === start - 1 && doc.sliceString(start - 1, start) === "\n")
+    (independent(prev) && prev.to === start - 2 && doc.sliceString(start - 2, start) === "\n\n") ||
+    (isHeading(prev) && prev.to === start - 1 && doc.sliceString(start - 1, start) === "\n") ||
+    interruptsListOrQuote
   )
   if (!leading && start && !cleanBefore) return null
   while (block.to <= to && block.nextSibling) {
@@ -259,6 +266,7 @@ function reparseWindow(tree, tr, from, to, delta) {
   )
   if (!cleanAfter) return null
   const text = tr.newDoc.sliceString(origin, end + delta)
+  if (interruptsListOrQuote && !/^#{1,6}(?: |$)/.test(text)) return null
   const local = tr.startState.facet(language).parser.parse(text)
   if (next && (!independent(local.topNode.lastChild) ||
       local.topNode.lastChild.from !== guard.from + delta - origin ||
