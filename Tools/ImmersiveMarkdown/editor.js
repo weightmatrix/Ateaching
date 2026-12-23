@@ -13,7 +13,7 @@ import "../../ATeaching/MarkdownAssets/markdown-content.js"
 import "../../ATeaching/MarkdownAssets/markdown-shared.css"
 import "./editor.css"
 import {installScrollThumb} from "./scroll-thumb.js"
-import {ordinaryReuse, trackOrdinaryEdit} from "./ordinary-incremental.js"
+import {lastOrdinaryReuseInfo, ordinaryReuse, trackOrdinaryEdit} from "./ordinary-incremental.js"
 import {typingScroll} from "./typing-scroll.js"
 import {createStructuredLecture} from "./structured-lecture.js"
 import {createLessonInk} from "./lesson-ink.js"
@@ -856,6 +856,19 @@ function refreshClassroomFocus(_event, view) {
   })
 }
 
+let lastPreviewInfo = {ensured: true, treeLen: 0, viewportTo: 0, ms: 0, keptStale: false}
+let lastHierarchyDiagTime = 0
+
+function countFoldedRanges(state) {
+  let count = 0
+  foldedRanges(state).between(0, state.doc.length, () => { count++ })
+  return count
+}
+
+function countFoldGutterSpans(view) {
+  return view.dom.querySelectorAll(".cm-foldGutter .cm-gutterElement > span").length
+}
+
 const preview = ViewPlugin.fromClass(class {
   constructor(view) {
     this.editingCursors = []
@@ -896,12 +909,21 @@ const preview = ViewPlugin.fromClass(class {
     }
   }
   compute(view) {
+    const computeStarted = performance.now()
     this.composing = view.composing
     const {state} = view
     const ensured = ensureSyntaxTree(state, view.viewport.to, 35)
     const tree = ensured ?? syntaxTree(state)
+    const keptStale = Boolean(!ensured && tree.length < view.viewport.to && this.decorations?.size)
+    lastPreviewInfo = {
+      ensured: Boolean(ensured),
+      treeLen: tree.length,
+      viewportTo: view.viewport.to,
+      ms: Math.round((performance.now() - computeStarted) * 100) / 100,
+      keptStale
+    }
     // Preserve mapped decorations when an incremental parse temporarily times out before the viewport.
-    if (!ensured && tree.length < view.viewport.to && this.decorations?.size) {
+    if (keptStale) {
       return this.decorations
     }
     const mosaic = state.facet(mosaicSource)
@@ -910,8 +932,10 @@ const preview = ViewPlugin.fromClass(class {
       ? "max(0px,calc(var(--layout-" + level + "-indent,0px) - var(--mosaic-card-indent,0px)))"
       : "var(--layout-" + level + "-indent,0px)"
     const bodyLevel = (depth, from) => {
-      const prefix = classroomHierarchy && from != null ? classroomListPrefix(state.doc.lineAt(from).text) : null
-      return 6 + (prefix?.depth ?? Math.min(5, depth + listDepthOffset))
+      const prefix = from != null ? classroomListPrefix(state.doc.lineAt(from).text) : null
+      return 6 + (classroomHierarchy
+        ? (prefix?.depth ?? Math.min(5, depth + listDepthOffset))
+        : Math.max(Math.min(5, depth + listDepthOffset), prefix?.depth ?? 0))
     }
     // WebKit can keep keyboard focus in its editable DOM without document-level focus.
     const hasEditingFocus = !state.readOnly &&
@@ -1008,8 +1032,10 @@ const preview = ViewPlugin.fromClass(class {
         const {from: position, to: lineEnd, text} = state.doc.line(number)
         if (laidOut.has(position)) continue
         laidOut.add(position)
-        const listPrefix = classroomHierarchy && level >= 7 && level <= 11 ? classroomListPrefix(text) : null
-        const rowLevel = listPrefix ? 6 + listPrefix.depth : level
+        const listPrefix = level >= 7 && level <= 11 ? classroomListPrefix(text) : null
+        const rowLevel = listPrefix
+          ? (classroomHierarchy ? 6 + listPrefix.depth : Math.max(level, 6 + listPrefix.depth))
+          : level
         const key = "--layout-" + rowLevel + "-"
         const inset = "var(" + key + "indent,0px)"
         const style = "--md-configured-indent:" + (extraIndent ? "calc(" + inset + " + " + extraIndent + ")" : inset) +
@@ -2100,11 +2126,13 @@ window.immersive = {
             key: "Tab",
             run: hierarchyTab(false, {
               classroom: classroomHierarchy,
+              minHeadingLevel: singleListTableMode ? 3 : 1,
               isProtectedH3Line: (row, state) => isProtectedH3(state, row),
               onProtectedBatchBlocked: () => send({kind: "protectedH3TabBlocked", epoch})
             }),
             shift: hierarchyTab(true, {
               classroom: classroomHierarchy,
+              minHeadingLevel: singleListTableMode ? 3 : 1,
               isProtectedH3Line: (row, state) => isProtectedH3(state, row),
               onProtectedBatchBlocked: () => send({kind: "protectedH3TabBlocked", epoch})
             })
@@ -2147,6 +2175,47 @@ window.immersive = {
         EditorView.contentAttributes.of({"aria-label": "Markdown 沉浸编辑", spellcheck: "false"}),
         EditorView.updateListener.of(update => {
           structuredLecture.update(update)
+          if (classroomHierarchy && host) {
+            const isHierarchy = update.transactions.some(tr => tr.isUserEvent("input.hierarchy"))
+            const unfolded = update.transactions.some(tr => tr.effects.some(effect => effect.is(unfoldEffect)))
+            const foldedBefore = countFoldedRanges(update.startState)
+            const foldedAfter = countFoldedRanges(update.state)
+            if (isHierarchy) {
+              lastHierarchyDiagTime = performance.now()
+              const row = update.state.doc.lineAt(update.state.selection.main.head)
+              const reuse = lastOrdinaryReuseInfo()
+              const gutter = countFoldGutterSpans(update.view)
+              const scrollTop = Math.round(update.view.scrollDOM.scrollTop)
+              send({
+                kind: "hierarchyDiag", epoch, event: "tab",
+                line: row.number, prefix: row.text.slice(0, 14),
+                docLen: update.state.doc.length,
+                foldedBefore, foldedAfter, unfolded, gutter, scrollTop,
+                reuseHit: reuse.hit, reuseBranch: reuse.branch, reuseReason: reuse.reason,
+                reuseMs: reuse.ms, reuseWin: reuse.windowLen,
+                ensured: lastPreviewInfo.ensured, treeLen: lastPreviewInfo.treeLen,
+                viewportTo: lastPreviewInfo.viewportTo, previewMs: lastPreviewInfo.ms,
+                keptStale: lastPreviewInfo.keptStale
+              })
+            } else if (performance.now() - lastHierarchyDiagTime < 1500 &&
+                (foldedBefore !== foldedAfter || unfolded ||
+                 (!update.docChanged && syntaxTree(update.startState) !== syntaxTree(update.state)))) {
+              send({
+                kind: "hierarchyDiag", epoch,
+                event: unfolded || foldedBefore !== foldedAfter ? "foldChange" : "bgTree",
+                line: update.state.doc.lineAt(update.state.selection.main.head).number,
+                prefix: "", docLen: update.state.doc.length,
+                foldedBefore, foldedAfter, unfolded,
+                gutter: countFoldGutterSpans(update.view),
+                scrollTop: Math.round(update.view.scrollDOM.scrollTop),
+                reuseHit: false, reuseBranch: "-", reuseReason: "-",
+                reuseMs: 0, reuseWin: 0,
+                ensured: lastPreviewInfo.ensured, treeLen: syntaxTree(update.state).length,
+                viewportTo: update.view.viewport.to, previewMs: lastPreviewInfo.ms,
+                keptStale: lastPreviewInfo.keptStale
+              })
+            }
+          }
           if (activeReveal && (update.docChanged || update.selectionSet)) {
             if (!activeReveal.isValid()) clearActiveReveal()
           } else if (activeReveal && syntaxTree(update.startState) !== syntaxTree(update.state)) {
@@ -2166,6 +2235,15 @@ window.immersive = {
         })
       ]
     })
+    if (wasOpen && lessonMode && host) {
+      send({
+        kind: "hierarchyDiag", epoch, event: "jsReopen",
+        line: line + 1, prefix: "", docLen: text.length,
+        foldedBefore: -1, foldedAfter: 0, unfolded: false, gutter: 0, scrollTop: 0,
+        reuseHit: false, reuseBranch: "-", reuseReason: "window.immersive.open",
+        reuseMs: 0, reuseWin: 0, ensured: false, treeLen: 0, viewportTo: 0, previewMs: 0, keptStale: false
+      })
+    }
     if (classroomHierarchy) {
       normalizeClassroomParagraphs(editor)
       editor.dispatch({selection: editor.state.selection})

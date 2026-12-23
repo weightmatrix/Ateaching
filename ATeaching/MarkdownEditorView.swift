@@ -326,7 +326,7 @@ enum MarkdownStyleRole: String, CaseIterable, Identifiable {
     case body3 = "正文 3"
     case body4 = "正文 4"
     case body5 = "正文 5"
-    case comment = "注释"
+    case comment = "引用"
 
     static let headings: [Self] = [.h1, .h2, .h3, .h4, .h5, .h6]
     static let bodyLevels: [Self] = [.body, .body2, .body3, .body4, .body5]
@@ -335,6 +335,7 @@ enum MarkdownStyleRole: String, CaseIterable, Identifiable {
     static let structuredDisplayRoles = headings + bodyLevels + [.comment]
 
     var id: String { rawValue }
+    var settingsLabel: String { self == .comment ? "引用（> ）" : rawValue }
 }
 
 // MARK: - 语义颜色枚举 - v1 - 定义可持久化的自适应黑白颜色语义
@@ -5407,13 +5408,15 @@ struct MarkdownStyleSettingsView: View {
                 }
                 ForEach(0..<12, id: \.self) { index in
                     let numbering = $documentStyle.levelNumbering[index]
+                    let roleTitle = MarkdownStyleRole.layoutRoles[index].rawValue
                     HStack(spacing: 8) {
-                        Text("L\(index + 1)")
-                            .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                            .frame(width: 32, alignment: .leading)
+                        Text("L\(index + 1) \(roleTitle)")
+                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                            .frame(width: 74, alignment: .leading)
+                            .lineLimit(1)
                         TextField("前缀", text: numbering.prefix)
                             .textFieldStyle(.roundedBorder)
-                            .accessibilityLabel("L\(index + 1) 前缀")
+                            .accessibilityLabel("L\(index + 1) \(roleTitle) 前缀")
                         Picker("编号样式", selection: numbering.format) {
                             ForEach(MarkdownNumberingFormat.allCases) { format in
                                 Text(format.label).tag(format)
@@ -5421,10 +5424,10 @@ struct MarkdownStyleSettingsView: View {
                         }
                         .labelsHidden()
                         .pickerStyle(.menu)
-                        .accessibilityLabel("L\(index + 1) 编号样式")
+                        .accessibilityLabel("L\(index + 1) \(roleTitle) 编号样式")
                         TextField("后缀", text: numbering.suffix)
                             .textFieldStyle(.roundedBorder)
-                            .accessibilityLabel("L\(index + 1) 后缀")
+                            .accessibilityLabel("L\(index + 1) \(roleTitle) 后缀")
                     }
                 }
             }
@@ -5503,6 +5506,9 @@ struct MarkdownStyleSettingsView: View {
 
                     VStack(alignment: .leading, spacing: 10) {
                         Text("分级样式").font(.headline)
+                        Text("Tab 降级：H1–H6 → 正文 1–5 → 引用（> ）；Shift+Tab 逐级回升")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                         VStack(spacing: 0) {
                             ForEach(Array(visibleStyleRoles.enumerated()), id: \.element) { displayIndex, role in
                                 let layoutIndex = MarkdownStyleRole.layoutRoles.firstIndex(of: role) ?? 0
@@ -5592,7 +5598,7 @@ struct MarkdownStyleSettingsView: View {
                         .markdownStyleSurface(radius: 10)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(role.rawValue).font(.body.weight(.semibold))
+                        Text(role.settingsLabel).font(.body.weight(.semibold))
                         Text("\(fontName) · \(style.fontSize.formatted(.number.precision(.fractionLength(0...2)))) pt")
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -12010,6 +12016,19 @@ final class MarkdownTextKit2PlainTextView: NSTextView {
             return true
         }
 
+        if let quote = parseQuoteForHierarchy(in: line) {
+            let newPrefix = isShift ? "        - " : "> "
+            replaceCurrentLineForHierarchy(
+                textStorage: textStorage,
+                lineRange: lineRange,
+                oldPrefixLength: quote.prefixLength,
+                newPrefix: newPrefix,
+                content: quote.content,
+                caretOffsetInLine: caretOffsetInLine
+            )
+            return true
+        }
+
         if let bullet = parseBulletForHierarchy(in: line) {
             let oldPrefixLength = bullet.prefixLength
             let content = bullet.content
@@ -12027,7 +12046,7 @@ final class MarkdownTextKit2PlainTextView: NSTextView {
                     return true
                 }
 
-                let newIndent = max(0, bullet.indentSpaces - 2)
+                let newIndent = max(0, min(6, bullet.indentSpaces - 2))
                 let newPrefix = String(repeating: " ", count: newIndent) + "- "
                 replaceCurrentLineForHierarchy(
                     textStorage: textStorage,
@@ -12040,7 +12059,9 @@ final class MarkdownTextKit2PlainTextView: NSTextView {
                 return true
             }
 
-            let newPrefix = String(repeating: " ", count: bullet.indentSpaces + 2) + "- "
+            let newPrefix = bullet.indentSpaces >= 8
+                ? "> "
+                : String(repeating: " ", count: bullet.indentSpaces + 2) + "- "
             replaceCurrentLineForHierarchy(
                 textStorage: textStorage,
                 lineRange: lineRange,
@@ -12065,13 +12086,25 @@ final class MarkdownTextKit2PlainTextView: NSTextView {
                     )
                     return true
                 }
-                let newIndent = String(repeating: " ", count: max(0, numbered.indentSpaces - 2))
+                let newIndent = String(repeating: " ", count: max(0, min(6, numbered.indentSpaces - 2)))
                 replaceCurrentNumberedLineForHierarchy(
                     textStorage: textStorage,
                     lineRange: lineRange,
                     oldLine: line,
                     oldNumbered: numbered,
                     newIndent: newIndent,
+                    caretOffsetInLine: caretOffsetInLine
+                )
+                return true
+            }
+
+            if numbered.indentSpaces >= 8 {
+                replaceCurrentLineForHierarchy(
+                    textStorage: textStorage,
+                    lineRange: lineRange,
+                    oldPrefixLength: numbered.markerLength,
+                    newPrefix: "> ",
+                    content: numbered.content,
                     caretOffsetInLine: caretOffsetInLine
                 )
                 return true
@@ -12090,7 +12123,7 @@ final class MarkdownTextKit2PlainTextView: NSTextView {
 
         let leadingSpaces = line.prefix { $0 == " " }.count
         let content = String(line.dropFirst(leadingSpaces))
-        let newPrefix = isShift ? "###### " : String(repeating: " ", count: leadingSpaces) + "- "
+        let newPrefix = isShift ? "###### " : String(repeating: " ", count: min(8, leadingSpaces)) + "- "
         replaceCurrentLineForHierarchy(
             textStorage: textStorage,
             lineRange: lineRange,
@@ -12177,17 +12210,24 @@ final class MarkdownTextKit2PlainTextView: NSTextView {
             return (true, newPrefix + content)
         }
 
+        if let quote = parseQuoteForHierarchy(in: line) {
+            return (true, (isShift ? "        - " : "> ") + quote.content)
+        }
+
         if let bullet = parseBulletForHierarchy(in: line) {
             let content = bullet.content
             if isShift {
                 if bullet.indentSpaces == 0 {
                     return (true, "###### " + content)
                 }
-                let newIndent = max(0, bullet.indentSpaces - 2)
+                let newIndent = max(0, min(6, bullet.indentSpaces - 2))
                 let newPrefix = String(repeating: " ", count: newIndent) + "- "
                 return (true, newPrefix + content)
             }
 
+            if bullet.indentSpaces >= 8 {
+                return (true, "> " + content)
+            }
             let newPrefix = String(repeating: " ", count: bullet.indentSpaces + 2) + "- "
             return (true, newPrefix + content)
         }
@@ -12197,16 +12237,19 @@ final class MarkdownTextKit2PlainTextView: NSTextView {
                 if numbered.indentSpaces == 0 {
                     return (true, "###### " + numbered.content)
                 }
-                let newIndent = String(repeating: " ", count: max(0, numbered.indentSpaces - 2))
+                let newIndent = String(repeating: " ", count: max(0, min(6, numbered.indentSpaces - 2)))
                 return (true, newIndent + numbered.numberPrefix + "\(numbered.number). " + numbered.content)
             }
 
+            if numbered.indentSpaces >= 8 {
+                return (true, "> " + numbered.content)
+            }
             return (true, "  " + line)
         }
 
         let leadingSpaces = line.prefix { $0 == " " }.count
         let content = String(line.dropFirst(leadingSpaces))
-        let newPrefix = isShift ? "###### " : String(repeating: " ", count: leadingSpaces) + "- "
+        let newPrefix = isShift ? "###### " : String(repeating: " ", count: min(8, leadingSpaces)) + "- "
         return (true, newPrefix + content)
     }
 
@@ -12282,6 +12325,17 @@ final class MarkdownTextKit2PlainTextView: NSTextView {
         }
         let start = line.index(line.startIndex, offsetBy: prefixLength)
         return (level, prefixLength, String(line[start...]))
+    }
+
+    private func parseQuoteForHierarchy(in line: String) -> (prefixLength: Int, content: String)? {
+        let indentCount = line.prefix { $0 == " " }.count
+        let remaining = String(line.dropFirst(indentCount))
+        guard remaining.hasPrefix(">") else { return nil }
+        let afterMarker = remaining.dropFirst()
+        let hasSpace = afterMarker.first == " " || afterMarker.first == "\t"
+        let prefixLength = indentCount + 1 + (hasSpace ? 1 : 0)
+        let content = hasSpace ? String(afterMarker.dropFirst()) : String(afterMarker)
+        return (prefixLength, content)
     }
 
     private func parseBulletForHierarchy(in line: String) -> (indentSpaces: Int, prefixLength: Int, content: String)? {

@@ -5,6 +5,9 @@ import {Tree} from "@lezer/common"
 // Only reuse blocks whose content cannot introduce Markdown delimiters.
 // All cache keys are immutable CodeMirror documents or Lezer subtrees.
 const replacements = new WeakMap()
+let lastReuseInfo = {hit: false, branch: "none", reason: "init", ms: 0, windowLen: 0}
+
+export function lastOrdinaryReuseInfo() { return lastReuseInfo }
 
 const textRun = /^[\p{L}\p{N}，。？！、；：“”‘’（）]+$/u
 const simpleText = /^[\p{L}\p{N}，。？！、；：“”‘’（） .,?!;\n]+$/u
@@ -233,55 +236,84 @@ function spliceBlocks(node, start, end, replacement, shift) {
   return {offset, tree:new Tree(node.type, children, positions.map(pos => pos - offset), length, node.propValues)}
 }
 
-// Plain paragraphs and ATX headings separated by a blank line cannot
-// continue across that boundary. Include the next unchanged block as a guard.
+// Top-level structured blocks (headings, paragraphs, lists, quotes) bounded by
+// verified non-merging neighbors can be reparsed locally and spliced into the tree.
 function reparseWindow(tree, tr, from, to, delta) {
-  if (to > tree.length || to - from > 8192) return null
+  if (to > tree.length || to - from > 8192) return {tree: null, reason: "rangeTooLarge"}
   const {doc} = tr.startState
-  const independent = node => node && /^(?:Paragraph|ATXHeading[1-6])$/.test(node.name)
-  let block = tree.topNode.childBefore(from + 1) ?? tree.topNode.firstChild
-  if (!block) return null
-  const leading = !block.prevSibling && from <= block.from
-  if (!independent(block) && !(leading && block.name === "BulletList")) return null
   const isHeading = node => node && /^ATXHeading[1-6]$/.test(node.name)
-  const isListOrQuote = node => node && /^(?:BulletList|OrderedList|Blockquote)$/.test(node.name)
-  const start = block.from
-  const prev = block.prevSibling
-  const interruptsListOrQuote = isHeading(block) && isListOrQuote(prev) &&
-    prev.to === start - 1 && doc.sliceString(start - 1, start) === "\n"
-  const cleanBefore = !leading && start && (
-    (independent(prev) && prev.to === start - 2 && doc.sliceString(start - 2, start) === "\n\n") ||
-    (isHeading(prev) && prev.to === start - 1 && doc.sliceString(start - 1, start) === "\n") ||
-    interruptsListOrQuote
-  )
-  if (!leading && start && !cleanBefore) return null
-  while (block.to <= to && block.nextSibling) {
-    block = block.nextSibling
-    if (!independent(block)) return null
+  const isList = node => node && /^(?:BulletList|OrderedList)$/.test(node.name)
+  const reparseable = node => node && /^(?:Paragraph|ATXHeading[1-6]|BulletList|OrderedList|Blockquote)$/.test(node.name)
+  const hasBlankGap = (a, b) => a.to <= b.from - 2 && doc.sliceString(a.to, b.from).includes("\n\n")
+
+  let first = tree.topNode.childBefore(from + 1) ?? tree.topNode.firstChild
+  if (!first) return {tree: null, reason: "noBlock"}
+  if (!reparseable(first)) return {tree: null, reason: "block:" + first.name}
+
+  // Walk left until the predecessor cannot merge with changes inside our window.
+  while (first.prevSibling) {
+    const prev = first.prevSibling
+    if (from >= first.from) {
+      if (isHeading(prev)) break
+      if (hasBlankGap(prev, first) && !isList(prev) && reparseable(prev)) break
+    }
+    if (!reparseable(prev) || to - prev.from > 16384) {
+      return {tree: null, reason: "leftBoundary:" + prev.name}
+    }
+    first = prev
   }
-  const guard = block.nextSibling
-  if (guard && !independent(guard)) return null
+  const leading = !first.prevSibling && from <= first.from
+  const start = first.from
+  const origin = leading ? 0 : start
+  if (!leading && from < origin) return {tree: null, reason: "beforeOrigin"}
+
+  let last = first
+  while (last.to <= to && last.nextSibling) {
+    last = last.nextSibling
+    if (!reparseable(last)) return {tree: null, reason: "span:" + last.name}
+  }
+
+  // Walk right until we reach a verified guard block that cannot merge with `last`.
+  let guard = last.nextSibling
+  while (guard) {
+    if (!reparseable(guard)) return {tree: null, reason: "guard:" + guard.name}
+    if (isHeading(guard)) break
+    const next = guard.nextSibling
+    const cleanAfter = !next || isHeading(next) || (reparseable(next) && !isList(next) && hasBlankGap(guard, next))
+    if (hasBlankGap(last, guard) && !isList(guard) && cleanAfter) break
+    if (guard.to - origin > 16384) return {tree: null, reason: "windowTooLarge"}
+    last = guard
+    guard = guard.nextSibling
+  }
+
   const next = guard?.nextSibling
   const end = next?.from ?? tree.length
-  const origin = leading ? 0 : start
-  if (end - origin > 8192 || (!next && end !== doc.length)) return null
-  const cleanAfter = !next || (
-    (guard.to === end - 2 && doc.sliceString(end - 2, end) === "\n\n") ||
-    (isHeading(guard) && guard.to === end - 1 && doc.sliceString(end - 1, end) === "\n")
-  )
-  if (!cleanAfter) return null
+  if (end - origin > 32768 || end + delta <= origin || (!next && end !== doc.length)) {
+    return {tree: null, reason: "endLimit"}
+  }
+  const oldText = doc.sliceString(origin, end)
   const text = tr.newDoc.sliceString(origin, end + delta)
-  if (interruptsListOrQuote && !/^#{1,6}(?: |$)/.test(text)) return null
+  if (/^ {0,3}\[[^\]]+\]:/m.test(oldText) || /^ {0,3}\[[^\]]+\]:/m.test(text)) {
+    return {tree: null, reason: "linkRef"}
+  }
   const local = tr.startState.facet(language).parser.parse(text)
-  if (next && (!independent(local.topNode.lastChild) ||
-      local.topNode.lastChild.from !== guard.from + delta - origin ||
-      local.topNode.lastChild.to !== guard.to + delta - origin)) return null
-  const replacement = {children:local.children, positions:local.positions.map(pos => pos + origin - start)}
+  if (guard) {
+    const localLast = local.topNode.lastChild
+    if (!localLast || localLast.type !== guard.type ||
+        localLast.from !== guard.from + delta - origin ||
+        localLast.to !== guard.to + delta - origin) {
+      return {tree: null, reason: "guardMismatch"}
+    }
+  }
+  const replacement = {children: local.children, positions: local.positions.map(pos => pos + origin - start)}
   const result = spliceBlocks(tree, start, end, replacement, delta)
-  if (!result) return null
+  if (!result) return {tree: null, reason: "spliceFailed"}
   const {children, positions} = result.tree
-  return new Tree(tree.type, children, positions.map(pos => pos + result.offset),
-    tree.length + delta, tree.propValues)
+  return {
+    tree: new Tree(tree.type, children, positions.map(pos => pos + result.offset),
+      tree.length + delta, tree.propValues),
+    windowLen: end - origin
+  }
 }
 
 // Editing the first marker can split off a paragraph or join it back.
@@ -361,37 +393,73 @@ function listEdit(tree, tr, from, to, delta) {
 
 export function prepareOrdinaryReuse(tr) {
   if (!tr.docChanged || replacements.has(tr.newDoc)) return
+  const started = typeof performance !== "undefined" ? performance.now() : 0
   const state = tr.startState, doc = state.doc
-  if (doc.length < 4096) return
+  if (doc.length < 4096) {
+    lastReuseInfo = {hit: false, branch: "small", reason: "doc<4096", ms: 0, windowLen: 0}
+    return
+  }
   const tree = syntaxTree(state)
-  if (!tree.length) return
+  if (!tree.length) {
+    lastReuseInfo = {hit: false, branch: "none", reason: "emptyTree", ms: 0, windowLen: 0}
+    return
+  }
   let canResize = false, listChange, count = 0
+  let minFrom = Infinity, maxTo = -1
   if (plainDocuments.has(tree)) {
     let replacement
     tr.changes.iterChanges((from, to, a, b, inserted) => {
       count++
       if (inserted.length <= 4096) replacement = changePlainTree(tree, doc, from, to, inserted.toString())
     })
-    if (count === 1 && replacement) replacements.set(tr.newDoc, replacement)
+    if (count === 1 && replacement) {
+      replacements.set(tr.newDoc, replacement)
+      lastReuseInfo = {hit: true, branch: "plain", reason: "ok", ms: (typeof performance !== "undefined" ? performance.now() : 0) - started, windowLen: 0}
+    }
     return
   }
   tr.changes.iterChanges((from, to, a, b, inserted) => {
     count++
+    if (from < minFrom) minFrom = from
+    if (to > maxTo) maxTo = to
     const text = inserted.toString()
     if (text.length <= 256) listChange = {from, to, delta: b - a - (to - from), inserted: text}
     if (to - from > 256 || text.length > 256) return
     if (text.includes("\n") || doc.sliceString(from, to).includes("\n")) return
     canResize = true
   })
+  const elapsed = () => Math.round(((typeof performance !== "undefined" ? performance.now() : 0) - started) * 100) / 100
   if (count === 1 && listChange) {
     const {from, to, delta} = listChange
-    const next = proseTail(tree, tr, from, to, listChange.inserted) ||
-      (canResize && resize(tree, from, to, delta, tr, 0)) ||
-      listLead(tree, tr, to, delta) ||
-      listEdit(tree, tr, from, to, delta) ||
-      reparseWindow(tree, tr, from, to, delta)
-    if (next) replacements.set(tr.newDoc, next)
+    const hit = (branch, next, windowLen = 0) => {
+      if (!next) return false
+      replacements.set(tr.newDoc, next)
+      lastReuseInfo = {hit: true, branch, reason: "ok", ms: elapsed(), windowLen}
+      return true
+    }
+    if (hit("proseTail", proseTail(tree, tr, from, to, listChange.inserted))) return
+    if (canResize && hit("resize", resize(tree, from, to, delta, tr, 0))) return
+    if (hit("listLead", listLead(tree, tr, to, delta))) return
+    if (hit("listEdit", listEdit(tree, tr, from, to, delta))) return
+    const win = reparseWindow(tree, tr, from, to, delta)
+    if (hit("reparseWindow", win.tree, win.windowLen ?? 0)) return
+    lastReuseInfo = {hit: false, branch: "none", reason: win.reason ?? "miss", ms: elapsed(), windowLen: 0}
+    return
   }
+  if (count > 1 && minFrom <= maxTo && maxTo - minFrom <= 8192) {
+    const totalDelta = tr.newDoc.length - doc.length
+    if (Math.abs(totalDelta) <= 4096) {
+      const win = reparseWindow(tree, tr, minFrom, maxTo, totalDelta)
+      if (win.tree) {
+        replacements.set(tr.newDoc, win.tree)
+        lastReuseInfo = {hit: true, branch: "reparseWindowMulti", reason: "ok", ms: elapsed(), windowLen: win.windowLen ?? 0}
+        return
+      }
+      lastReuseInfo = {hit: false, branch: "none", reason: "multi:" + (win.reason ?? "miss"), ms: elapsed(), windowLen: 0}
+      return
+    }
+  }
+  lastReuseInfo = {hit: false, branch: "none", reason: "changes:" + count, ms: elapsed(), windowLen: 0}
 }
 
 export const trackOrdinaryEdit = EditorState.transactionExtender.of(tr => {

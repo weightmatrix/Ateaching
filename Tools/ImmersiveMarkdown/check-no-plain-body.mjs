@@ -5,6 +5,7 @@ import {GFM} from "@lezer/markdown"
 import {
   classroomBackspace,
   classroomEnter,
+  hierarchyTab,
   normalizeClassroomParagraphs,
   normalizeTableParagraphs,
   pendingTableOpenerPattern,
@@ -258,6 +259,43 @@ function makeTableView(doc) {
   ord.dispatch({selection: EditorSelection.cursor(6)})
   assert.equal(usePlainBody(ord, false), true)
   assert.equal(ord.state.doc.toString(), "内容\n标题")
+}
+
+// 4. Full 12-level Tab / Shift+Tab chain: H1..H6 -> 正文 1..5 -> 引用 (> )
+{
+  const chain = [
+    "# 项", "## 项", "### 项", "#### 项", "##### 项", "###### 项",
+    "- 项", "  - 项", "    - 项", "      - 项", "        - 项", "> 项"
+  ]
+  for (const classroom of [false, true]) {
+    const v = classroom ? makeClassroomView("# 项") : makeView("# 项")
+    v.dispatch({selection: EditorSelection.cursor(v.state.doc.length)})
+    for (let i = 1; i < chain.length; i++) {
+      assert.equal(hierarchyTab(false, {classroom})(v), true)
+      assert.equal(v.state.doc.toString(), chain[i])
+    }
+    // Extra Tab at level 12 (> ) stays at level 12
+    assert.equal(hierarchyTab(false, {classroom})(v), true)
+    assert.equal(v.state.doc.toString(), "> 项")
+    // Shift+Tab walks all the way back from 引用 -> 正文 5..1 -> H6..H1
+    for (let i = chain.length - 2; i >= 0; i--) {
+      assert.equal(hierarchyTab(true, {classroom})(v), true)
+      assert.equal(v.state.doc.toString(), chain[i])
+    }
+  }
+  // Numbered list at 正文 5 (8 spaces) + Tab -> 引用 (> ) and renumbers sibling
+  const num = makeClassroomView("        1. 甲\n        2. 乙")
+  num.dispatch({selection: EditorSelection.cursor(11)})
+  assert.equal(hierarchyTab(false, {classroom: true})(num), true)
+  assert.equal(num.state.doc.toString(), "> 甲\n        1. 乙")
+
+  // Single-list table clamps Shift+Tab heading at H3 and still reaches 引用 (> )
+  const tbl = makeTableView("## 字段\n### 项")
+  tbl.dispatch({selection: EditorSelection.cursor(tbl.state.doc.length)})
+  assert.equal(hierarchyTab(true, {minHeadingLevel: 3})(tbl), true)
+  assert.equal(tbl.state.doc.toString(), "## 字段\n### 项")
+  for (let i = 0; i < 9; i++) assert.equal(hierarchyTab(false, {minHeadingLevel: 3})(tbl), true)
+  assert.equal(tbl.state.doc.toString(), "## 字段\n> 项")
 }
 
 console.log("PASS: all classroom, single-list table, and ordinary Markdown plain-body checks passed")

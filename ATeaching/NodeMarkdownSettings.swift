@@ -20,7 +20,7 @@ nonisolated enum NodeMarkdownStyleRole: String, CaseIterable, Identifiable {
     case body3 = "正文3"
     case body4 = "正文4"
     case body5 = "正文5"
-    case comment = "注释"
+    case comment = "引用"
 
     var id: String { rawValue }
 

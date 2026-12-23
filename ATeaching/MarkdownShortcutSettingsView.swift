@@ -27,7 +27,7 @@ struct MarkdownShortcutSettingsView: View {
                 AppSettingsDivider()
                 shortcut("延续同层编号", key: $continueNumber, otherKeys: [save, plainBody, comment])
                 AppSettingsDivider()
-                shortcut("切换到注释（上课与教案）", key: $comment, otherKeys: [save, plainBody, continueNumber])
+                shortcut("切换到引用（> ，上课与教案）", key: $comment, otherKeys: [save, plainBody, continueNumber])
             }
             AppSettingsCard(title: "错落卡片导航", systemImage: "arrow.up.arrow.down") {
                 Toggle("⇧↑ / ⇧↓ 切换上一个或下一个词条", isOn: $topicArrows)

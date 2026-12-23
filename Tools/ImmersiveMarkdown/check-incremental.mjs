@@ -3,7 +3,8 @@ import {EditorState} from "@codemirror/state"
 import {ensureSyntaxTree, language} from "@codemirror/language"
 import {markdown} from "@codemirror/lang-markdown"
 import {GFM} from "@lezer/markdown"
-import {ordinaryReuse, trackOrdinaryEdit} from "./ordinary-incremental.js"
+import {lastOrdinaryReuseInfo, ordinaryReuse, trackOrdinaryEdit} from "./ordinary-incremental.js"
+import {hierarchyTab} from "./hierarchy.js"
 
 function ranges(tree) {
   const nodes = []
@@ -55,5 +56,36 @@ for (const doc of documents) {
   }
   apply([{from:1, insert:"甲"}, {from:100, insert:"乙"}])
   apply({from:100, to:1200})
+}
+
+// Verify Tab / Shift+Tab across all 12 hierarchy levels on a long lesson-plan-like document
+// both hits incremental reuse and matches a fresh full syntax tree.
+{
+  const section = "# 第一章 力学\n## 第一节 牛顿定律\n### 例题一\n- 第一条要点\n  - 二级说明\n> 引用提示\n\n"
+  const longDoc = section.repeat(300) + "## 末尾小节\n###### 演示标题\n- 末尾要点\n"
+  let state = EditorState.create({
+    doc: longDoc,
+    extensions: [trackOrdinaryEdit, markdown({extensions: [GFM, {remove: ["IndentedCode"]}, ordinaryReuse]})]
+  })
+  const parser = state.facet(language).parser
+  ensureSyntaxTree(state, state.doc.length, 2000)
+  state = state.update({}).state
+  const view = {
+    composing: false,
+    get state() { return state },
+    dispatch(spec) {
+      state = state.update(spec).state
+      const actual = ensureSyntaxTree(state, state.doc.length, 2000)
+      assert.deepEqual(ranges(actual), ranges(parser.parse(state.doc.toString())))
+      const info = lastOrdinaryReuseInfo()
+      assert.equal(info.hit, true, "Expected incremental reuse hit on Tab/Shift+Tab: " + JSON.stringify(info))
+      checked++
+    }
+  }
+  const targetOffset = state.doc.toString().lastIndexOf("演示标题")
+  state = state.update({selection: {anchor: targetOffset}}).state
+  for (let i = 0; i < 6; i++) hierarchyTab(false, {classroom: true})(view) // H6 -> 正文1..5 -> 引用 (> )
+  for (let i = 0; i < 11; i++) hierarchyTab(true, {classroom: true})(view) // 引用 -> 正文5..1 -> H6..H1
+  for (let i = 0; i < 5; i++) hierarchyTab(false, {classroom: true})(view) // H1 -> H6
 }
 console.log(checked, "edits matched fresh syntax trees")

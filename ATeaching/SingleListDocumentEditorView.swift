@@ -844,22 +844,28 @@ private struct SingleListParagraphSettings: View {
                     onRename: settings.renameTablePreset,
                     onDelete: settings.deleteTablePreset
                 )
-                ForEach(MarkdownStyleRole.structuredDisplayRoles) { role in
-                    if let index = MarkdownStyleRole.layoutRoles.firstIndex(of: role) {
-                        DisclosureGroup(role.rawValue) {
-                            HStack(alignment: .top, spacing: 12) {
-                                MarkdownStyleNumberField(title: "段前", unit: "pt", value: $spacing[index].before,
-                                                         range: 0...60, presets: [0, 3, 6, 12, 18, 24])
-                                MarkdownStyleNumberField(title: "段后", unit: "pt", value: $spacing[index].after,
-                                                         range: 0...60, presets: [0, 3, 6, 12, 18, 24])
-                                MarkdownStyleNumberField(title: "行间距", unit: "×", value: $spacing[index].lineHeight,
-                                                         range: 0.5...3, presets: [1, 1.25, 1.5, 1.62, 2, 3])
-                                MarkdownStyleNumberField(title: "缩进", unit: "pt",
-                                                         value: Binding(get: { spacing[index].indent ?? 0 }, set: { spacing[index].indent = $0 }),
-                                                         range: 0...600, presets: [0, 12, 24, 36, 48, 60])
+                Section {
+                    ForEach(MarkdownStyleRole.structuredDisplayRoles) { role in
+                        if let index = MarkdownStyleRole.layoutRoles.firstIndex(of: role) {
+                            DisclosureGroup(role.settingsLabel) {
+                                HStack(alignment: .top, spacing: 12) {
+                                    MarkdownStyleNumberField(title: "段前", unit: "pt", value: $spacing[index].before,
+                                                             range: 0...60, presets: [0, 3, 6, 12, 18, 24])
+                                    MarkdownStyleNumberField(title: "段后", unit: "pt", value: $spacing[index].after,
+                                                             range: 0...60, presets: [0, 3, 6, 12, 18, 24])
+                                    MarkdownStyleNumberField(title: "行间距", unit: "×", value: $spacing[index].lineHeight,
+                                                             range: 0.5...3, presets: [1, 1.25, 1.5, 1.62, 2, 3])
+                                    MarkdownStyleNumberField(title: "缩进", unit: "pt",
+                                                             value: Binding(get: { spacing[index].indent ?? 0 }, set: { spacing[index].indent = $0 }),
+                                                             range: 0...600, presets: [0, 12, 24, 36, 48, 60])
+                                }
                             }
                         }
                     }
+                } header: {
+                    Text("分级样式")
+                } footer: {
+                    Text("Tab 降级：H3–H6 → 正文 1–5 → 引用（> ）；Shift+Tab 逐级回升")
                 }
             }
             .formStyle(.grouped)

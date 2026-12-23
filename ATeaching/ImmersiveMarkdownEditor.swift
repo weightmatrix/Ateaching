@@ -226,6 +226,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
         private var pageStarted: ContinuousClock.Instant?
         private var openedSource = false
         private var openReportTimeout: Task<Void, Never>?
+        private var hierarchyDiagEntries: [String] = []
 
         init(_ parent: ImmersiveMarkdownSurface) {
             self.parent = parent
@@ -341,6 +342,12 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
             let styleArguments = opensSource || updatesStyle ? documentStyleArguments() : [:]
             let lessonDocumentChanged = parent.lessonDocument?.source != lastProtectedH3DocumentSource
             if opensSource {
+                if didOpen && parent.isLessonLab {
+                    recordHierarchyDiagnostic(
+                        event: "swiftReopen",
+                        detail: "epoch=\(epoch + 1) srcLen=\(parent.source.text.utf16.count) lastLen=\(lastPublished?.text.utf16.count ?? -1) mode=\(parent.isLessonPlanMother ? "教案" : "上课")"
+                    )
+                }
                 if parent.isLessonLab {
                     TeachingClassStartDiagnostic.recordActive("11c.sync 进入 opensSource（len=\(parent.source.text.utf16.count)）")
                 }
@@ -537,6 +544,30 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                     || allowsImageInsertion(at: target, with: text) {
                     insertAtTarget(text, image: false, target: target)
                 }
+            }
+            if kind == "hierarchyDiag", parent.isLessonLab {
+                let event = data["event"] as? String ?? "tab"
+                let line = data["line"] as? Int ?? 0
+                let prefix = (data["prefix"] as? String ?? "").replacingOccurrences(of: "\n", with: " ")
+                let docLen = data["docLen"] as? Int ?? editableSource.length
+                let foldedBefore = data["foldedBefore"] as? Int ?? -1
+                let foldedAfter = data["foldedAfter"] as? Int ?? -1
+                let unfolded = data["unfolded"] as? Bool ?? false
+                let gutter = data["gutter"] as? Int ?? -1
+                let scrollTop = data["scrollTop"] as? Int ?? 0
+                let reuseHit = data["reuseHit"] as? Bool ?? false
+                let reuseBranch = data["reuseBranch"] as? String ?? "-"
+                let reuseReason = data["reuseReason"] as? String ?? "-"
+                let reuseMs = data["reuseMs"] as? Double ?? 0
+                let reuseWin = data["reuseWin"] as? Int ?? 0
+                let ensured = data["ensured"] as? Bool ?? false
+                let treeLen = data["treeLen"] as? Int ?? 0
+                let viewportTo = data["viewportTo"] as? Int ?? 0
+                let previewMs = data["previewMs"] as? Double ?? 0
+                let keptStale = data["keptStale"] as? Bool ?? false
+                let detail = "line=\(line) prefix=\"\(prefix)\" docLen=\(docLen) folded=\(foldedBefore)->\(foldedAfter) unfold=\(unfolded ? 1 : 0) gutter=\(gutter) scroll=\(scrollTop) reuse=\(reuseHit ? "hit" : "miss")(\(reuseBranch):\(reuseReason),win=\(reuseWin),\(reuseMs)ms) ensured=\(ensured ? 1 : 0) tree=\(treeLen)/vp=\(viewportTo) preview=\(previewMs)ms stale=\(keptStale ? 1 : 0)"
+                recordHierarchyDiagnostic(event: event, detail: detail)
+                return
             }
             if kind == "sourceDiag", let reason = data["reason"] as? String {
                 let docLen = data["docLen"] as? Int ?? editableSource.length
@@ -887,6 +918,39 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
             recordSourceDiagnostic(reason: "navFail", detail: error.localizedDescription)
             fail("WebKit 导航失败", error: error)
+        }
+
+        private func recordHierarchyDiagnostic(event: String, detail: String) {
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            let ts = formatter.string(from: Date())
+            hierarchyDiagEntries.append("- [\(ts)] \(event) \(detail)")
+            if hierarchyDiagEntries.count > 40 {
+                hierarchyDiagEntries.removeFirst(hierarchyDiagEntries.count - 40)
+            }
+            let mode = parent.isLessonPlanMother ? "教案模式" : "上课模式"
+            let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "-"
+            let report = ([
+                "# 检测·Tab层级与折叠",
+                "",
+                "- 模式：\(mode)",
+                "- 文件：\(parent.documentURL.lastPathComponent)",
+                "- 构建：\(build)",
+                "- 记录数：\(hierarchyDiagEntries.count)",
+                ""
+            ] + hierarchyDiagEntries).joined(separator: "\n") + "\n"
+            Task.detached(priority: .utility) {
+                if let workspace = try? ArchiveStorage.ensureWorkspace(),
+                   (try? report.write(to: workspace.appendingPathComponent("检测.md"), atomically: true, encoding: .utf8)) != nil {
+                    return
+                }
+                guard let fallback = try? FileManager.default.url(
+                    for: .applicationSupportDirectory, in: .userDomainMask,
+                    appropriateFor: nil, create: true
+                ).appendingPathComponent("ATeaching", isDirectory: true) else { return }
+                try? FileManager.default.createDirectory(at: fallback, withIntermediateDirectories: true)
+                try? report.write(to: fallback.appendingPathComponent("检测.md"), atomically: true, encoding: .utf8)
+            }
         }
 
         private func recordSourceDiagnostic(reason: String, detail: String) {

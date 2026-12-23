@@ -11,26 +11,46 @@ function numbered(text) {
   return {indent: match[1], key: match[1] + match[2], number: Number(match[3]), offset: match[1].length + match[2].length, digits: match[3]}
 }
 
-function changeHierarchy(text, shift, classroom) {
+function changeHierarchy(text, shift, classroom, minHeadingLevel = 1) {
   const heading = /^(#{1,6}) /.exec(text)?.[0]
   if (heading) {
     const level = heading.length - 1
-    return {old: heading.length, prefix: shift ? "#".repeat(Math.max(1, level - 1)) + " " : level === 6 ? "- " : "#".repeat(level + 1) + " "}
+    return {
+      old: heading.length,
+      prefix: shift ? "#".repeat(Math.max(minHeadingLevel, level - 1)) + " " : level === 6 ? "- " : "#".repeat(level + 1) + " "
+    }
+  }
+  const quote = /^( *)>[ \t]?/.exec(text)
+  if (quote) {
+    return {old: quote[0].length, prefix: shift ? "        - " : "> "}
   }
   const bullet = (classroom ? /^( *)[-+*] / : /^( *)- /).exec(text)
   if (bullet) {
     const indent = bullet[1].length
-    return {old: indent + 2, prefix: shift && !indent ? "###### " : " ".repeat(Math.max(0, indent + (shift ? -2 : 2))) + "- "}
+    if (shift) {
+      return {
+        old: indent + 2,
+        prefix: !indent ? "###### " : " ".repeat(Math.max(0, Math.min(6, indent - 2))) + "- "
+      }
+    }
+    return {
+      old: indent + 2,
+      prefix: indent >= 8 ? "> " : " ".repeat(indent + 2) + "- "
+    }
   }
   const item = numbered(text)
   if (item) {
     if (shift && !item.indent.length) {
       return {old: item.offset + item.digits.length + 2, prefix: "###### ", promotedFrom: item}
     }
-    return {old: item.indent.length, prefix: " ".repeat(Math.max(0, item.indent.length + (shift ? -2 : 2))), item}
+    if (!shift && item.indent.length >= 8) {
+      return {old: item.offset + item.digits.length + 2, prefix: "> ", promotedFrom: item}
+    }
+    const nextIndent = shift ? Math.max(0, Math.min(6, item.indent.length - 2)) : item.indent.length + 2
+    return {old: item.indent.length, prefix: " ".repeat(nextIndent), item}
   }
   const indent = /^ */.exec(text)[0]
-  return {old: indent.length, prefix: shift ? "###### " : indent + "- "}
+  return {old: indent.length, prefix: shift ? "###### " : " ".repeat(Math.min(8, indent.length)) + "- "}
 }
 
 // Classroom hierarchy commands encode one body level per two spaces.
@@ -86,7 +106,7 @@ export function hierarchyTab(shift, options = {}) {
     for (let row = first.number; row <= last.number; row++) {
       const line = state.doc.line(row)
       if (options.classroom && classroomLiteral(state, line.from)) continue
-      const action = changeHierarchy(line.text.replace(/\r$/, ""), shift, options.classroom)
+      const action = changeHierarchy(line.text.replace(/\r$/, ""), shift, options.classroom, options.minHeadingLevel ?? 1)
       if (line.text.slice(0, action.old) === action.prefix) continue
       changes.push({from: line.from, to: line.from + action.old, insert: action.prefix})
       if (empty) {
