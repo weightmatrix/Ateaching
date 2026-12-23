@@ -334,7 +334,7 @@ const deleteTableLine = view => tableBackspace(view, isProtectedTableHeader)
 let classroomHierarchy = false
 let singleListTableActive = false
 let lectureDecorationLevels = new Map()
-let markdownShortcuts = {plain: "r", continue: "t", comment: "y", kp0: "0", kp1: "1", kp2: "2", kp3: "3", kp4: "4", kpClear: "on"}
+let markdownShortcuts = {plain: "r", continue: "t", comment: "y", kp0: "0", kp1: "1", kp2: "2", kp3: "3", kp4: "4", kpClear: "backspace"}
 let kpShowInEditor = true
 let kpLabels = ["0级", "1级", "2级", "3级", "4级"]
 let kpPopover = null
@@ -449,11 +449,12 @@ function handleKnowledgePointShortcut(event, view, isMosaic = false) {
     }
     return setKnowledgePointLevel(view, level)
   }
-  if (markdownShortcuts.kpClear !== "off" && (event.key === "Backspace" || event.code === "Backspace")) {
-    return run(-1)
-  }
   const token = resolveShortcutToken(event)
   if (!token) return false
+  const clearKey = (markdownShortcuts.kpClear || "").toLowerCase()
+  if (clearKey && clearKey !== "off" && (token === clearKey || (clearKey === "on" && token === "backspace"))) {
+    return run(-1)
+  }
   for (let level = 0; level <= 4; level++) {
     const key = (markdownShortcuts["kp" + level] || "").toLowerCase()
     if (key && token === key) return run(level)

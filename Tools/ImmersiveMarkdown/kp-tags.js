@@ -52,6 +52,7 @@ function isLiteralLine(state, line, tree) {
 }
 
 export function resolveShortcutToken(event) {
+  if (event.code === "Backspace" || event.key === "Backspace") return "backspace"
   if (event.code) {
     const digit = /^Digit([0-9])$/.exec(event.code)
     if (digit) return digit[1]

@@ -117,7 +117,7 @@ struct AppSettingsView: View {
                 ProjectUsageSettingsView()
             }
             Divider()
-            macSettingsLink(title: "MD 快捷键", subtitle: "保存、正文与编号续写", systemImage: "keyboard") {
+            macSettingsLink(title: "MD 快捷键", subtitle: "保存、正文、编号续写与知识点标记", systemImage: "keyboard") {
                 MarkdownShortcutSettingsView()
             }
         }

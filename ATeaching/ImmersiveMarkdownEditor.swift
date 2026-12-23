@@ -170,7 +170,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
     @AppStorage(MarkdownShortcutDefaults.kp2) var kp2Shortcut = "2"
     @AppStorage(MarkdownShortcutDefaults.kp3) var kp3Shortcut = "3"
     @AppStorage(MarkdownShortcutDefaults.kp4) var kp4Shortcut = "4"
-    @AppStorage(MarkdownShortcutDefaults.kpClear) var kpClearShortcut = true
+    @AppStorage(MarkdownShortcutDefaults.kpClear) var kpClearShortcut = "backspace"
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -398,7 +398,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                              "kp2": parent.isLessonLab ? parent.kp2Shortcut : "",
                              "kp3": parent.isLessonLab ? parent.kp3Shortcut : "",
                              "kp4": parent.isLessonLab ? parent.kp4Shortcut : "",
-                             "kpClear": parent.isLessonLab && parent.kpClearShortcut ? "on" : "off"]
+                             "kpClear": parent.isLessonLab ? parent.kpClearShortcut : ""]
             if lastShortcuts != shortcuts {
                 lastShortcuts = shortcuts
                 send("window.immersive.shortcuts(keys)", ["keys": shortcuts])

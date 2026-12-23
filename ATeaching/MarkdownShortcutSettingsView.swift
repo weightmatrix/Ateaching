@@ -11,7 +11,7 @@ enum MarkdownShortcutDefaults {
     static let kp2 = "Markdown.shortcut.kp2"
     static let kp3 = "Markdown.shortcut.kp3"
     static let kp4 = "Markdown.shortcut.kp4"
-    static let kpClear = "Markdown.shortcut.kpClear"
+    static let kpClear = "Markdown.shortcut.kpClearKey"
 }
 
 struct MarkdownShortcutSettingsView: View {
@@ -25,7 +25,7 @@ struct MarkdownShortcutSettingsView: View {
     @AppStorage(MarkdownShortcutDefaults.kp2) private var kp2 = "2"
     @AppStorage(MarkdownShortcutDefaults.kp3) private var kp3 = "3"
     @AppStorage(MarkdownShortcutDefaults.kp4) private var kp4 = "4"
-    @AppStorage(MarkdownShortcutDefaults.kpClear) private var kpClear = true
+    @AppStorage(MarkdownShortcutDefaults.kpClear) private var kpClear = "backspace"
 
     var body: some View {
         AppSettingsPage(title: "MD 快捷键", subtitle: "Command 与所选字母或数字组合") {
@@ -41,19 +41,19 @@ struct MarkdownShortcutSettingsView: View {
                 AppSettingsDivider()
                 shortcut("切换到引用（> ，上课与教案）", key: $comment, otherKeys: [save, plainBody, continueNumber])
             }
-            AppSettingsCard(title: "知识点标记（上课与教案，⌘⌥ 组合）", systemImage: "tag") {
-                kpShortcut("设为 / 切换为 0 级（哲学）", key: $kp0, otherKeys: [kp1, kp2, kp3, kp4])
+            AppSettingsCard(title: "知识点层级标识（上课与教案，⌘⌥ 组合）", systemImage: "tag") {
+                kpShortcut("设为 / 切换为 0 级（哲学）", key: $kp0, otherKeys: [kp1, kp2, kp3, kp4, kpClear])
                 AppSettingsDivider()
-                kpShortcut("设为 / 切换为 1 级（公理）", key: $kp1, otherKeys: [kp0, kp2, kp3, kp4])
+                kpShortcut("设为 / 切换为 1 级（公理）", key: $kp1, otherKeys: [kp0, kp2, kp3, kp4, kpClear])
                 AppSettingsDivider()
-                kpShortcut("设为 / 切换为 2 级（模型）", key: $kp2, otherKeys: [kp0, kp1, kp3, kp4])
+                kpShortcut("设为 / 切换为 2 级（模型）", key: $kp2, otherKeys: [kp0, kp1, kp3, kp4, kpClear])
                 AppSettingsDivider()
-                kpShortcut("设为 / 切换为 3 级（子模型）", key: $kp3, otherKeys: [kp0, kp1, kp2, kp4])
+                kpShortcut("设为 / 切换为 3 级（子模型）", key: $kp3, otherKeys: [kp0, kp1, kp2, kp4, kpClear])
                 AppSettingsDivider()
-                kpShortcut("设为 / 切换为 4 级（碎片）", key: $kp4, otherKeys: [kp0, kp1, kp2, kp3])
+                kpShortcut("设为 / 切换为 4 级（碎片）", key: $kp4, otherKeys: [kp0, kp1, kp2, kp3, kpClear])
                 AppSettingsDivider()
-                Toggle("⌘⌥⌫ 清除当前行知识点标记", isOn: $kpClear)
-                Text("同一行切换级别保留原 UUID；再按同级快捷键清除标记；支持多行选区批量打标。")
+                kpClearShortcut("删除知识点层级标识", key: $kpClear, otherKeys: [kp0, kp1, kp2, kp3, kp4])
+                Text("同一行切换级别保留原 UUID；再按同级快捷键或删除快捷键可清除标识；支持多行选区批量操作。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -81,6 +81,19 @@ struct MarkdownShortcutSettingsView: View {
                     Text("⌘⌥" + token.uppercased()).tag(token)
                 }
             }
+        }
+        .pickerStyle(.menu)
+    }
+
+    private func kpClearShortcut(_ title: String, key: Binding<String>, otherKeys: Set<String>) -> some View {
+        Picker(title, selection: key) {
+            Text("⌘⌥⌫").tag("backspace")
+            ForEach(Array("0123456789abcdefghjklmnopqrstuvwxyz").map(String.init), id: \.self) { token in
+                if !otherKeys.contains(token) {
+                    Text("⌘⌥" + token.uppercased()).tag(token)
+                }
+            }
+            Text("关闭").tag("off")
         }
         .pickerStyle(.menu)
     }
