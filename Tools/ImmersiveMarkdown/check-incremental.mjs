@@ -18,7 +18,9 @@ const documents = samples.map(sample => sample.repeat(Math.ceil(4300/sample.leng
 documents.push("# 课堂\n\n" + "普通中文正文。\n".repeat(1000),
   "正文 **重点**\n" + "普通中文正文。\n".repeat(1000),
   "## 标题\n\n正文 **粗体**\n\n".repeat(600),
-  Array.from({length:800}, (_, i) => (i+1) + ". 文字内容\n").join(""))
+  Array.from({length:800}, (_, i) => (i+1) + ". 文字内容\n").join(""),
+  "###### $E_k = hv - W_0 $；\n- $E_k$是打出电子的初动能；\n# 1.12.电磁感应\n# 1.12.电磁感应章\n".repeat(80),
+  "甲 乙\n|---|---|\n一 二\n\n".repeat(260))
 for (const doc of documents) {
   let state = EditorState.create({doc,
     extensions:[trackOrdinaryEdit, markdown({extensions:[GFM, ordinaryReuse]})]})
@@ -35,7 +37,7 @@ for (const doc of documents) {
   apply({from:0, insert:doc.slice(0,40)})
   for (const ratio of [0, .5, 1]) {
     const from = Math.floor((state.doc.length-1)*ratio)
-    for (const insert of ["字", "🙂", "\n", "**", "# ", "a", "\n\n"]) {
+    for (const insert of ["字", "🙂", "\n", "**", "# ", "a", "\n\n", "\\", "/", "+", "-", ",", ".", ")", "|", " "]) {
       apply({from, insert})
       apply({from, to:from+insert.length})
     }

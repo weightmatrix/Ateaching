@@ -176,8 +176,13 @@ function resize(node, from, to, delta, tr, base) {
     if (node.length > 4096 || doc.lineAt(base).to !== base + node.length) return null
     const text = tr.newDoc.sliceString(base, base + node.length + delta)
     if (text.includes("\n")) return null
-    if (name === "Paragraph" && !/^[\p{L}*_`~$]/u.test(text)) return null
-    if (name !== "Paragraph" && !/^#{1,6}(?: |$)/.test(text)) return null
+    if (name === "Paragraph") {
+      // Exclude pipes (GFM table boundary) and leading block-marker syntax.
+      if (text.includes("|") || doc.sliceString(base, base + node.length).includes("|")) return null
+      if (!/^[\p{L}*_`~$]/u.test(text)) return null
+    } else if (!/^#{1,6}(?: |$)/.test(text)) {
+      return null
+    }
     const local = tr.startState.facet(language).parser.parse(text)
     const block = local.children[0]
     if (local.children.length !== 1 || !(block instanceof Tree) ||
@@ -372,13 +377,10 @@ export function prepareOrdinaryReuse(tr) {
   }
   tr.changes.iterChanges((from, to, a, b, inserted) => {
     count++
-    if (inserted.length <= 256) listChange = {from, to, delta: b - a - (to - from), inserted: inserted.toString()}
-    if (to - from > 256 || inserted.length > 256 ||
-        (inserted.length && !textRun.test(inserted.toString())) ||
-        (to > from && !textRun.test(doc.sliceString(from, to)))) return
-    // Keep a word on the edited line, including after deletion.
-    if (!textRun.test(doc.sliceString(Math.max(0, from - 1), from)) &&
-        !textRun.test(doc.sliceString(to, to + 1))) return
+    const text = inserted.toString()
+    if (text.length <= 256) listChange = {from, to, delta: b - a - (to - from), inserted: text}
+    if (to - from > 256 || text.length > 256) return
+    if (text.includes("\n") || doc.sliceString(from, to).includes("\n")) return
     canResize = true
   })
   if (count === 1 && listChange) {
