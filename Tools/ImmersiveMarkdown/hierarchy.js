@@ -2,6 +2,7 @@ import {ChangeSet, EditorSelection, EditorState, StateEffect, Transaction} from 
 import {ensureSyntaxTree, syntaxTree} from "@codemirror/language"
 import {prepareOrdinaryReuse} from "./ordinary-incremental.js"
 import {parseKPTag, visualLineEnd} from "./kp-tags.js"
+import {perf} from "./perf-diagnostics.js"
 
 function numbered(text) {
   text = text.replace(/\r$/, "")
@@ -187,6 +188,8 @@ function classroomLiteral(state, position, tree = syntaxTree(state)) {
   return false
 }
 
+const blockMarkerPattern = /^([ \t]*)(?:#{1,6}(?:[ \t]+|$)|(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)|(?:>[ \t]*)+)/
+
 export function classroomMarker(state, line, includeQuotes = true, tree = syntaxTree(state)) {
   const marker = /^([ \t]*)(?:#{1,6}(?:[ \t]+|$)|(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)|(?:>[ \t]*)+)/.exec(line.text)
   if (!marker || !includeQuotes && marker[0].trimStart().startsWith(">")) return null
@@ -223,7 +226,8 @@ export function plainParagraphNormalization(state, ranges, {
 } = {}) {
   if (!ranges.length) return []
   const maxTo = ranges.reduce((max, range) => Math.max(max, Math.min(range.to, state.doc.length)), 0)
-  const tree = ensureSyntaxTree(state, maxTo, 30) ?? syntaxTree(state)
+  let tree = null
+  const getTree = () => tree ??= ensureSyntaxTree(state, maxTo, 30) ?? syntaxTree(state)
   const cursorLine = allowPending && state.selection.ranges.length === 1 && state.selection.main.empty
     ? state.doc.lineAt(state.selection.main.head).number : -1
   const seenLines = new Set()
@@ -238,11 +242,14 @@ export function plainParagraphNormalization(state, ranges, {
       if (protectedOffsets?.has(line.from)) continue
       const trimmed = line.text.trim()
       if (!trimmed) continue
-      if (classroomMarker(state, line, true, tree)) continue
-      if (classroomLiteral(state, line.from, tree)) continue
       if (imageOnlyLinePattern.test(trimmed) || htmlCommentLinePattern.test(trimmed) ||
           horizontalRulePattern.test(line.text)) continue
-      const resolved = tree.resolveInner(line.from + line.text.search(/\S/), 1)
+      // 带块级标记的行无论是真标记还是代码块/表格内文本都保持原样，
+      // 因此无需为了判断字面区而把未解析的语法树补到当前行。
+      if (blockMarkerPattern.test(line.text)) continue
+      const resolvedTree = getTree()
+      if (classroomLiteral(state, line.from, resolvedTree)) continue
+      const resolved = resolvedTree.resolveInner(line.from + line.text.search(/\S/), 1)
       let isSetext = false
       for (let node = resolved; node; node = node.parent) {
         if (node.name === "SetextHeading1" || node.name === "SetextHeading2") { isSetext = true; break }
@@ -250,7 +257,7 @@ export function plainParagraphNormalization(state, ranges, {
       if (isSetext) continue
       if (allowPending && number === cursorLine && pendingPattern.test(line.text)) continue
       const leading = /^[ \t]*/.exec(line.text)[0]
-      changes.push({from: line.from, to: line.from + leading.length, insert: continuationBodyPrefix(state, number, tree)})
+      changes.push({from: line.from, to: line.from + leading.length, insert: continuationBodyPrefix(state, number, resolvedTree)})
     }
   }
   return changes.sort((a, b) => a.from - b.from)
@@ -329,7 +336,7 @@ function selectionTouchesProtectedHeading(state, range, isProtected) {
   return false
 }
 
-export const protectClassroomHierarchy = (isProtected, notifyProtected) => EditorState.transactionFilter.of(tr => {
+export const protectClassroomHierarchy = (isProtected, notifyProtected) => EditorState.transactionFilter.of(tr => perf.measure("filterClassroom", () => {
   if (!tr.docChanged) {
     if (!tr.selection) return tr
     const state = tr.startState
@@ -348,7 +355,7 @@ export const protectClassroomHierarchy = (isProtected, notifyProtected) => Edito
       tr.isUserEvent("input.package") || tr.isUserEvent("input.classroom.normalize") ||
       tr.isUserEvent("delete.classroom.line")) return tr
 
-  prepareOrdinaryReuse(tr)
+  perf.measure("filterReuse", () => prepareOrdinaryReuse(tr))
   const {startState} = tr
   const {doc, selection} = startState
   if (selection.ranges.some(range => selectionTouchesProtectedHeading(startState, range, isProtected))) {
@@ -468,8 +475,32 @@ export const protectClassroomHierarchy = (isProtected, notifyProtected) => Edito
     from: repair.mapPos(from, -1), to: repair.mapPos(to, 1)
   })) : changed
   const allowPending = tr.isUserEvent("input.type") && !tr.isUserEvent("input.paste") && !tr.isUserEvent("input.drop")
-  const setextChanges = classroomNormalization(tr.state, mappedRanges)
-  const plainChanges = plainParagraphNormalization(tr.state, mappedRanges, {allowPending})
+  const pendingDoc = tr.newDoc
+  const cursorLine = allowPending && tr.newSelection.ranges.length === 1 && tr.newSelection.main.empty
+    ? pendingDoc.lineAt(tr.newSelection.main.head).number : -1
+  let hasSetext = false, hasPlain = false
+  const checkedLines = new Set()
+  for (const {from, to} of mappedRanges) {
+    const first = pendingDoc.lineAt(Math.max(0, Math.min(from, pendingDoc.length))).number
+    const last = pendingDoc.lineAt(Math.max(0, Math.min(to, pendingDoc.length))).number
+    for (let number = first; number <= last; number++) {
+      if (checkedLines.has(number)) continue
+      checkedLines.add(number)
+      const line = pendingDoc.line(number)
+      if (setextUnderlinePattern.test(line.text)) hasSetext = true
+      const trimmed = line.text.trim()
+      if (!trimmed || imageOnlyLinePattern.test(trimmed) || htmlCommentLinePattern.test(trimmed) ||
+          horizontalRulePattern.test(line.text) || blockMarkerPattern.test(line.text)) continue
+      if (allowPending && number === cursorLine && pendingClassroomOpenerPattern.test(line.text)) continue
+      hasPlain = true
+    }
+  }
+  let setextChanges = [], plainChanges = []
+  if (hasSetext || hasPlain) {
+    const normalizedState = tr.state
+    if (hasSetext) setextChanges = perf.measure("setextNorm", () => classroomNormalization(normalizedState, mappedRanges))
+    if (hasPlain) plainChanges = perf.measure("plainNorm", () => plainParagraphNormalization(normalizedState, mappedRanges, {allowPending}))
+  }
   const changes = [...setextChanges, ...plainChanges].sort((a, b) => a.from - b.from)
   if (!changes.length) return tr
   const mapping = tr.state.changes(changes)
@@ -481,7 +512,7 @@ export const protectClassroomHierarchy = (isProtected, notifyProtected) => Edito
     scrollIntoView: tr.scrollIntoView,
     filter: false
   })
-})
+}))
 
 export function classroomBackspace(view, isProtected, notifyProtected) {
   if (view.composing || view.state.readOnly) return false

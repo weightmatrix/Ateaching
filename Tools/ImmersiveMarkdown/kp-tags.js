@@ -1,5 +1,6 @@
 import {EditorSelection, EditorState, StateEffect, Transaction} from "@codemirror/state"
 import {ensureSyntaxTree, syntaxTree} from "@codemirror/language"
+import {perf} from "./perf-diagnostics.js"
 
 export const kpTrailingPattern = /[ \t]*<!--\s*kp:([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}):L([0-4])\s*-->[ \t]*$/
 export const kpInlinePattern = /[ \t]*<!--\s*kp:([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}):L([0-4])\s*-->/g
@@ -152,7 +153,7 @@ function collectExistingUUIDs(doc, excludedRanges) {
   return seen
 }
 
-export const protectKnowledgePoints = () => EditorState.transactionFilter.of(tr => {
+export const protectKnowledgePoints = () => EditorState.transactionFilter.of(tr => perf.measure("filterKP", () => {
   if (!tr.docChanged) {
     if (!tr.selection) return tr
     const state = tr.startState
@@ -315,4 +316,4 @@ export const protectKnowledgePoints = () => EditorState.transactionFilter.of(tr 
   }
 
   return currentTr
-})
+}))

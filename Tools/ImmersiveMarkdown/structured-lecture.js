@@ -2,104 +2,155 @@ import {EditorSelection, Transaction} from "@codemirror/state"
 import {ensureSyntaxTree, syntaxTree} from "@codemirror/language"
 import {classroomListPrefix} from "./hierarchy.js"
 import {stripKPTags} from "./kp-tags.js"
+import {perf} from "./perf-diagnostics.js"
+import {walkLectureBlocks} from "./lecture-sections.js"
 
 const headingDepth = /^(?:ATX|Setext)Heading([1-6])$/
 const layouts = new WeakMap()
-const docLayouts = new WeakMap()
 const defaultRoles = ["follow", "bare", "sticky", "single", "bare",
   "multi", "multi", "multi", "multi", "multi", "multi", "multi", "follow"]
+const layoutPrefix = /^[ \t]*(?:#{1,6}(?:[ \t]+|$)|(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)|(?:>[ \t]*)+)?/
 
-function shiftLayoutIfSafe(update) {
-  const previous = docLayouts.get(update.startState.doc)
-  if (!previous) return
-  let count = 0, change = null
-  update.changes.iterChanges((fromA, toA, fromB, toB, inserted) => {
-    count++
-    if (count === 1) change = {fromA, toA, delta: (toB - fromB) - (toA - fromA), inserted: inserted.toString()}
-  })
-  if (count !== 1 || !change || change.inserted.includes("\n")) return
-  const oldDoc = update.startState.doc
-  if (change.toA > change.fromA && oldDoc.sliceString(change.fromA, change.toA).includes("\n")) return
-  const line = oldDoc.lineAt(change.fromA)
-  if (change.toA > line.to) return
-  const before = line.text.slice(0, change.fromA - line.from)
-  // Avoid structural changes: heading lines, leading whitespace/markers, or setext underlines.
-  if (!before.trim() || /^\s*#{1,6}\s/.test(line.text) || /^\s*[-=]+\s*$/.test(line.text)) return
-  const {fromA, delta} = change
+let layoutState = null
+
+function resetDocumentLayout() {
+  layoutState = null
+}
+
+function resolveLayoutSections(baseSections, changes, doc) {
+  const map = (pos, assoc) => changes ? changes.mapPos(pos, assoc) : pos
   const mapRow = row => {
-    if (row.to < fromA) return row
-    if (row.from > fromA) return {...row, from: row.from + delta, to: row.to + delta}
-    return {...row, to: row.to + delta}
+    if (!changes) return row
+    const from = map(row.from, -1)
+    const to = Math.max(from, map(row.to, 1))
+    return {...row, from, to}
   }
-  const shifted = previous.map(section => ({
-    ...section,
-    from: section.from > fromA ? section.from + delta : section.from,
-    leading: section.leading.map(mapRow),
-    rows: section.rows.map(mapRow)
+  return baseSections.map(base => {
+    const section = {level: base.level}
+    Object.defineProperties(section, {
+      from: {enumerable: true, get() { return map(base.from, -1) }},
+      title: {enumerable: true, get() {
+        if (!base.level) return base.title
+        const from = Math.max(0, Math.min(map(base.from, -1), doc.length))
+        const line = doc.lineAt(from)
+        return stripKPTags(line.text.replace(/^\s*#{1,6}\s*/, ""))
+      }},
+      leading: {enumerable: true, get() { return base.leading.map(mapRow) }},
+      rows: {enumerable: true, get() { return base.rows.map(mapRow) }}
+    })
+    return section
+  })
+}
+
+function buildBaseLayout(state) {
+  const tree = perf.measure("layoutParse", () => ensureSyntaxTree(state, state.doc.length, 80) ?? syntaxTree(state))
+  const cached = layouts.get(tree)
+  if (cached) return cached
+  const {doc} = state
+  const entries = new Map()
+  perf.measure("layoutWalk", () => walkLectureBlocks(tree, (name, from, to, ancestors) => {
+    if (ancestors[ancestors.length - 1] === "Document") {
+      const level = Number(headingDepth.exec(name)?.[1] ?? 0)
+      if (level) {
+        const line = doc.lineAt(from)
+        entries.set(line.from, {level, title: stripKPTags(line.text.replace(/^\s*#{1,6}\s*/, ""))})
+        if (level === 2 && line.to < doc.length) {
+          const next = doc.lineAt(Math.max(from, to - 1)).to + 1
+          if (next < doc.length) entries.set(next, {level: 0})
+        }
+        return true
+      }
+    }
+    if (name === "ListItem" || name === "Blockquote") {
+      const line = doc.lineAt(from)
+      let level = 12
+      if (name === "ListItem") {
+        let depth = 1
+        for (const parent of ancestors) {
+          if (parent === "ListItem") depth++
+        }
+        const prefix = classroomListPrefix(line.text)
+        level = 6 + (prefix?.depth ?? Math.min(5, depth))
+      }
+      if (!entries.get(line.from)?.level) entries.set(line.from, {level})
+    }
+    return false
   }))
-  docLayouts.set(update.state.doc, shifted)
+  const sections = perf.measure("layoutSections", () => {
+    const built = [{from: 0, level: 0, title: "文档开头", leading: [], rows: []}]
+    let sticky, section = built[0]
+    const starts = [...new Set([0, ...entries.keys()])].sort((a, b) => a - b)
+    for (let index = 0; index < starts.length; index++) {
+      const from = starts[index]
+      const entry = entries.get(from) ?? {level: 0}
+      const to = index + 1 < starts.length ? starts[index + 1] - 1 : doc.length
+      const row = {...entry, from, to}
+      if (entry.level === 1) sticky = undefined
+      if (entry.level && entry.level <= 3) {
+        if (section.rows.length) {
+          section = {from, level: entry.level, title: entry.title, leading: sticky ? [sticky] : [], rows: []}
+          built.push(section)
+        } else {
+          section.title = entry.title
+          section.level = entry.level
+        }
+      }
+      if (entry.level === 2) {
+        sticky = row
+        section.leading = []
+      }
+      section.rows.push(row)
+    }
+    return built
+  })
+  layouts.set(tree, sections)
+  return sections
+}
+
+function rebuildDocumentLayout(state) {
+  const base = buildBaseLayout(state)
+  layoutState = {
+    baseDoc: state.doc, baseSections: base, changes: null,
+    doc: state.doc, tree: syntaxTree(state),
+    sections: resolveLayoutSections(base, null, state.doc)
+  }
+  return layoutState.sections
 }
 
 function documentLayout(state) {
-  if (docLayouts.has(state.doc)) return docLayouts.get(state.doc)
-  const tree = ensureSyntaxTree(state, state.doc.length, 80) ?? syntaxTree(state)
-  if (layouts.has(tree)) {
-    const cached = layouts.get(tree)
-    docLayouts.set(state.doc, cached)
-    return cached
-  }
-  const {doc} = state
-  const entries = new Map()
-  tree.iterate({enter(node) {
-    const level = Number(headingDepth.exec(node.name)?.[1] ?? 0)
-    if (level && node.node.parent?.name === "Document") {
-      const line = doc.lineAt(node.from)
-      entries.set(line.from, {level, title: stripKPTags(line.text.replace(/^\s*#{1,6}\s*/, ""))})
-      if (level === 2 && line.to < doc.length) {
-        const next = doc.lineAt(Math.max(node.from, node.to - 1)).to + 1
-        if (next < doc.length) entries.set(next, {level: 0})
-      }
-      return false
+  const tree = syntaxTree(state)
+  if (layoutState?.doc === state.doc && layoutState.tree === tree) return layoutState.sections
+  return perf.measure("documentLayout", () => rebuildDocumentLayout(state))
+}
+
+// 把变更组合成从基础排版到当前文档的位置映射；结构性改动延后重建，
+// 打字期间任何文档大小都只做懒映射，不再全量遍历所有行。
+function shiftDocumentLayout(update) {
+  if (!layoutState || layoutState.doc !== update.startState.doc) return true
+  const oldDoc = update.startState.doc
+  let structural = false, count = 0
+  update.changes.iterChanges((fromA, toA, fromB, toB, inserted) => {
+    count++
+    const ins = inserted.toString()
+    const removed = fromA < toA ? oldDoc.sliceString(fromA, toA) : ""
+    if (/[\r\n]/.test(ins) || /[\r\n]/.test(removed)) structural = true
+    const oldFirst = oldDoc.lineAt(fromA), oldLast = oldDoc.lineAt(toA)
+    const newFirst = update.state.doc.lineAt(fromB), newLast = update.state.doc.lineAt(toB)
+    if (layoutPrefix.exec(oldFirst.text)[0] !== layoutPrefix.exec(newFirst.text)[0]) structural = true
+    if (oldFirst.number !== oldLast.number || newFirst.number !== newLast.number) structural = true
+  })
+  if (count > 1) structural = true
+  return perf.measure("layoutShift", () => {
+    const changes = layoutState.changes ? layoutState.changes.compose(update.changes) : update.changes
+    layoutState = {
+      ...layoutState,
+      changes,
+      doc: update.state.doc,
+      tree: syntaxTree(update.state),
+      sections: resolveLayoutSections(layoutState.baseSections, changes, update.state.doc)
     }
-    if (node.name === "ListItem" || node.name === "Blockquote") {
-      let depth = 1
-      for (let parent = node.node.parent; parent; parent = parent.parent) {
-        if (parent.name === "ListItem") depth++
-      }
-      const line = doc.lineAt(node.from)
-      const prefix = classroomListPrefix(line.text)
-      const level = node.name === "Blockquote" ? 12 : 6 + (prefix?.depth ?? Math.min(5, depth))
-      const from = line.from
-      if (!entries.get(from)?.level) entries.set(from, {level})
-    }
-  }})
-  const sections = [{from: 0, level: 0, title: "文档开头", leading: [], rows: []}]
-  let sticky, section = sections[0]
-  const starts = [...new Set([0, ...entries.keys()])].sort((a, b) => a - b)
-  for (let index = 0; index < starts.length; index++) {
-    const from = starts[index]
-    const entry = entries.get(from) ?? {level: 0}
-    const to = index + 1 < starts.length ? starts[index + 1] - 1 : doc.length
-    const row = {...entry, from, to}
-    if (entry.level === 1) sticky = undefined
-    if (entry.level && entry.level <= 3) {
-      if (section.rows.length) {
-        section = {from, level: entry.level, title: entry.title, leading: sticky ? [sticky] : [], rows: []}
-        sections.push(section)
-      } else {
-        section.title = entry.title
-        section.level = entry.level
-      }
-    }
-    if (entry.level === 2) {
-      sticky = row
-      section.leading = []
-    }
-    section.rows.push(row)
-  }
-  layouts.set(tree, sections)
-  docLayouts.set(state.doc, sections)
-  return sections
+    return structural
+  })
 }
 
 // The stack only extends through adjacent levels. Plain text is already part
@@ -193,6 +244,7 @@ export function createStructuredLecture({createEditor, edit, moved, highlight, r
   let animatedTitle, flyingChip
   let roles = defaultRoles
   let leaves = [], signature, topicIndex = 0, blocked = false
+  let layoutTimer = 0, refreshLeavesAll = false, pickerTitles = []
 
   const visible = () => panel && !panel.hidden
   function clearEdge() {
@@ -412,6 +464,10 @@ export function createStructuredLecture({createEditor, edit, moved, highlight, r
 
   function show(offset, {focus = false, reset = false, keepTopic = false} = {}) {
     if (!mode || blocked) return
+    perf.measureExternal("mosaicShow", () => showInner(offset, {focus, reset, keepTopic}))
+  }
+
+  function showInner(offset, {focus = false, reset = false, keepTopic = false} = {}) {
     if (reset) clearEdge()
     const sections = documentLayout(root.state)
     const editingDock = keepTopic && sections[topicIndex]?.leading.some(row => offset >= row.from && offset <= row.to)
@@ -425,20 +481,23 @@ export function createStructuredLecture({createEditor, edit, moved, highlight, r
       topicIndex++
     }
     const leading = topic.leading.filter(row => ["sticky", "stickyDown"].includes(roles[row.level]))
-    const blocks = arrange([...leading, ...topic.rows], roles, root.state.doc)
+    const blocks = perf.measure("arrange", () => arrange([...leading, ...topic.rows], roles, root.state.doc))
     const rows = editableRanges(blocks)
     const shape = JSON.stringify(blocks, (key, value) => ["title", "from", "to", "last"].includes(key) ? undefined : value)
     const key = shape
     if (key === signature && rows.length === leaves.length) {
-      for (const [index, row] of rows.entries()) {
-        const leaf = leaves[index]
-        leaf.from = row.from
-        leaf.to = row.to
-        if (!leaf.view.composing) {
-          const changed = syncLeaf(leaf, root.state.doc.sliceString(leaf.from, leaf.to))
-          if (!changed) refreshPreview(leaf.view)
+      perf.measure("leafSync", () => {
+        for (const [index, row] of rows.entries()) {
+          const leaf = leaves[index]
+          leaf.from = row.from
+          leaf.to = row.to
+          if (!leaf.view.composing) {
+            syncLeaf(leaf, root.state.doc.sliceString(leaf.from, leaf.to))
+            if (refreshLeavesAll) refreshPreview(leaf.view)
+          }
         }
-      }
+      })
+      refreshLeavesAll = false
     } else {
       if (active?.view.composing && !reset) { schedule(); return }
       const activeView = active?.view
@@ -447,16 +506,20 @@ export function createStructuredLecture({createEditor, edit, moved, highlight, r
       page.replaceChildren()
       appendBlocks(blocks, page)
       signature = key
+      refreshLeavesAll = false
       if (restoreFocus) focusLeaf(atOffset(offset), offset, true)
     }
-    if (picker.options.length !== sections.length || sections.some((section, index) =>
-      picker.options[index].textContent !== (section.title || "未命名"))) {
-      picker.replaceChildren(...sections.map((section, index) => {
-        const option = element("option", "", section.title || "未命名")
-        option.value = String(index)
-        return option
-      }))
-    }
+    perf.measure("picker", () => {
+      const titles = sections.map(section => section.title || "未命名")
+      if (pickerTitles.length !== titles.length || titles.some((title, index) => title !== pickerTitles[index])) {
+        picker.replaceChildren(...titles.map((title, index) => {
+          const option = element("option", "", title)
+          option.value = String(index)
+          return option
+        }))
+        pickerTitles = titles
+      }
+    })
     picker.value = String(topicIndex)
     panel.hidden = false
     root.dom.inert = true
@@ -468,6 +531,12 @@ export function createStructuredLecture({createEditor, edit, moved, highlight, r
   function hide() {
     if (!root || !panel) return
     clearEdge()
+    if (layoutTimer) {
+      clearTimeout(layoutTimer)
+      layoutTimer = 0
+    }
+    resetDocumentLayout()
+    refreshLeavesAll = false
     const wasVisible = visible()
     panel.hidden = true
     root.dom.inert = false
@@ -477,6 +546,17 @@ export function createStructuredLecture({createEditor, edit, moved, highlight, r
       page.replaceChildren()
       signature = undefined
     }
+  }
+
+  function scheduleLayoutRebuild() {
+    if (layoutTimer) clearTimeout(layoutTimer)
+    layoutTimer = setTimeout(() => {
+      layoutTimer = 0
+      if (!root || !visible()) return
+      perf.measureExternal("layoutRebuild", () => rebuildDocumentLayout(root.state))
+      refreshLeavesAll = true
+      schedule()
+    }, 90)
   }
 
   function schedule() {
@@ -512,6 +592,8 @@ export function createStructuredLecture({createEditor, edit, moved, highlight, r
       root = view
       mode = undefined
       signature = undefined
+      pickerTitles = []
+      resetDocumentLayout()
       panel = element("div", "md-structure-panel")
       panel.dataset.layout = document.documentElement.dataset.mosaicLayout || "standard"
       panel.hidden = true
@@ -602,14 +684,24 @@ export function createStructuredLecture({createEditor, edit, moved, highlight, r
     },
     update(update) {
       if (!visible() || !update.docChanged && syntaxTree(update.startState) === syntaxTree(update.state)) return
-      if (update.docChanged) {
-        clearEdge()
-        shiftLayoutIfSafe(update)
-      }
-      if (update.docChanged) for (const leaf of leaves) {
-        leaf.from = update.changes.mapPos(leaf.from, origin === leaf ? -1 : 1)
-        leaf.to = Math.max(leaf.from, update.changes.mapPos(leaf.to, origin === leaf ? 1 : -1))
-      }
+      perf.measure("structuredUpdate", () => {
+        if (update.docChanged) {
+          clearEdge()
+          let structural = false
+          try { structural = shiftDocumentLayout(update) } catch { structural = true }
+          if (structural) {
+            refreshLeavesAll = true
+            scheduleLayoutRebuild()
+          }
+          for (const leaf of leaves) {
+            leaf.from = update.changes.mapPos(leaf.from, origin === leaf ? -1 : 1)
+            leaf.to = Math.max(leaf.from, update.changes.mapPos(leaf.to, origin === leaf ? 1 : -1))
+          }
+        } else if (syntaxTree(update.startState) !== syntaxTree(update.state)) {
+          refreshLeavesAll = true
+          documentLayout(update.state)
+        }
+      })
       schedule()
     },
     reveal(offset, from, to) {

@@ -2600,6 +2600,68 @@ private nonisolated final class OrdinaryMarkdownSave: @unchecked Sendable {
     }
 }
 
+private struct LessonAutosaveOutput: @unchecked Sendable {
+    let document: TeachingMarkdownLabDocument
+    let session: TeachingMarkdownLabStorage.LessonPlanEditSession?
+    let digest: String?
+}
+
+// 上课与教案的空闲自动保存快照：文档解析、暂存写入与协调写盘全部在后台完成，
+// 主线程只负责提交当前正文快照和应用结果。
+private nonisolated final class LessonAutosaveJob: @unchecked Sendable {
+    let source: String
+    let documentURL: URL
+    let expectedDigest: String?
+    let lessonDocument: TeachingMarkdownLabDocument
+    let isLessonPlanMother: Bool
+    let session: TeachingMarkdownLabStorage.LessonPlanEditSession?
+    let startedAt = ProcessInfo.processInfo.systemUptime * 1000
+    private let lock = NSLock()
+    private var output: Result<LessonAutosaveOutput, Error>?
+
+    init(
+        source: String,
+        documentURL: URL,
+        expectedDigest: String?,
+        lessonDocument: TeachingMarkdownLabDocument,
+        isLessonPlanMother: Bool,
+        session: TeachingMarkdownLabStorage.LessonPlanEditSession?
+    ) {
+        self.source = source
+        self.documentURL = documentURL
+        self.expectedDigest = expectedDigest
+        self.lessonDocument = lessonDocument
+        self.isLessonPlanMother = isLessonPlanMother
+        self.session = session
+    }
+
+    func writeOnce() -> Result<LessonAutosaveOutput, Error> {
+        lock.withLock {
+            if let output { return output }
+            let saved = Result { () throws -> LessonAutosaveOutput in
+                let updated = try lessonDocument.storingEditorText(source)
+                let data = Data(updated.source.utf8)
+                if isLessonPlanMother, var session {
+                    try TeachingMarkdownLabStorage.saveStagedLessonPlan(data, session: &session)
+                    return LessonAutosaveOutput(document: updated, session: session, digest: nil)
+                }
+                let scoped = documentURL.startAccessingSecurityScopedResource()
+                defer { if scoped { documentURL.stopAccessingSecurityScopedResource() } }
+                let current = try TeachingCloudFileAccess.read(documentURL)
+                guard TeachingCloudFileAccess.digest(current) == expectedDigest else {
+                    throw TeachingCloudFileAccess.AccessError.changed(documentURL.lastPathComponent)
+                }
+                try TeachingMarkdownLabStorage.writeAssignedIDs(data, replacing: current, in: documentURL)
+                return LessonAutosaveOutput(
+                    document: updated, session: session, digest: TeachingCloudFileAccess.digest(data)
+                )
+            }
+            output = saved
+            return saved
+        }
+    }
+}
+
 struct TeachingMarkdownImagePolicy {
     let document: TeachingMarkdownLabDocument?
     let documentURL: URL
@@ -2714,6 +2776,7 @@ struct MarkdownEditorView: View {
     @State private var cloudFileError = ""
     @State private var saveState: MarkdownSaveState = .clean
     @State private var ordinarySave: OrdinaryMarkdownSave?
+    @State private var lessonSave: LessonAutosaveJob?
     @State private var pendingAutoSaveWorkItem: DispatchWorkItem?
     @State private var lastKnownFileModificationDate: Date?
     @State private var showExternalChangeDialog = false
@@ -3264,12 +3327,19 @@ struct MarkdownEditorView: View {
             let document = lessonDocument
             do {
                 try await Task.sleep(for: .milliseconds(180))
+                let updateStart = ImmersiveEditDiagnostics.uptimeMs()
                 let candidates = try await Task.detached(priority: .utility) {
                     guard let draft = try document?.storingEditorText(source) else {
                         return (linked: false, unlinked: false)
                     }
                     return TeachingMarkdownLabDocument.Update.pendingKinds(in: draft, baseline: context.baseline)
                 }.value
+                if isLessonLab {
+                    ImmersiveEditDiagnostics.shared.recordSwift(
+                        "swiftLessonUpdateCheck", ms: ImmersiveEditDiagnostics.uptimeMs() - updateStart,
+                        detail: "len=\(source.utf16.count)"
+                    )
+                }
                 try Task.checkCancellation()
                 switch (candidates.linked, candidates.unlinked) {
                 case (true, true): lessonUpdateState = .both
@@ -3358,6 +3428,15 @@ struct MarkdownEditorView: View {
             updateOutline(snapshot: snapshot, syntax: syntax)
         }
         .onChange(of: markdownSource) { previous, newSource in
+            let diagStart = ImmersiveEditDiagnostics.uptimeMs()
+            defer {
+                if isLessonLab {
+                    ImmersiveEditDiagnostics.shared.recordSwift(
+                        "swiftSourceChange", ms: ImmersiveEditDiagnostics.uptimeMs() - diagStart,
+                        detail: "len=\(newSource.text.utf16.count)"
+                    )
+                }
+            }
             if isLessonLab, let lessonDocument, lessonDocument.packages.contains(where: { $0.id != nil }),
                TeachingMarkdownLabDocument.possibleH3Count(in: newSource.text)
                 < TeachingMarkdownLabDocument.possibleH3Count(in: previous.text),
@@ -3964,7 +4043,7 @@ struct MarkdownEditorView: View {
     }
 
     private var hasUnsavedChanges: Bool {
-        ordinarySave != nil || textKit2CommitBridge.hasPendingChanges || markdownSource != lastSavedSource
+        ordinarySave != nil || lessonSave != nil || textKit2CommitBridge.hasPendingChanges || markdownSource != lastSavedSource
     }
 
     private var headings: [MarkdownHeading] {
@@ -4231,6 +4310,7 @@ struct MarkdownEditorView: View {
 
     private func loadFile() {
         finishOrdinarySave()
+        finishLessonSave()
         let traceStart = MarkdownInteractionTrace.now
         let profileStart = MarkdownEditorPerformanceProbe.start()
         let readStarted = ContinuousClock.now
@@ -4324,9 +4404,19 @@ struct MarkdownEditorView: View {
     }
 
     private func saveSilently() {
-        guard ordinarySave == nil, hasUnsavedChanges else { return }
+        guard pendingMotherH3Delete == nil, menuH3Deletion == nil else { return }
+        guard ordinarySave == nil, lessonSave == nil, hasUnsavedChanges else { return }
         guard !isLessonLab, renderMode == .immersive else {
-            performSave(allowExternalOverwrite: false, promptOnExternalChange: false)
+            if isLessonLab {
+                startLessonAutosave()
+            } else {
+                let diagStart = ImmersiveEditDiagnostics.uptimeMs()
+                performSave(allowExternalOverwrite: false, promptOnExternalChange: false)
+                ImmersiveEditDiagnostics.shared.recordSwift(
+                    "swiftAutoSave", ms: ImmersiveEditDiagnostics.uptimeMs() - diagStart,
+                    detail: "len=\(markdownText.utf16.count)"
+                )
+            }
             return
         }
         textKit2CommitBridge.commitPendingText()
@@ -4351,6 +4441,83 @@ struct MarkdownEditorView: View {
     private func finishOrdinarySave() {
         guard let job = ordinarySave else { return }
         applyOrdinarySave(job, result: job.writeOnce())
+    }
+
+    private func startLessonAutosave() {
+        let diagStart = ImmersiveEditDiagnostics.uptimeMs()
+        textKit2CommitBridge.commitPendingText()
+        guard lessonSave == nil, hasUnsavedChanges else { return }
+        let current = fileModificationDate()
+        if fileWasModifiedExternally(current: current) {
+            saveState = .failed
+            return
+        }
+        guard let lessonDocument else {
+            performSave(allowExternalOverwrite: false, promptOnExternalChange: false)
+            return
+        }
+        let job = LessonAutosaveJob(
+            source: markdownText, documentURL: fileURL, expectedDigest: markdownDiskDigest,
+            lessonDocument: lessonDocument, isLessonPlanMother: isLessonPlanMother,
+            session: lessonPlanEditSession
+        )
+        lessonSave = job
+        saveState = .saving
+        ImmersiveEditDiagnostics.shared.recordSwift(
+            "swiftAutoSaveMain", ms: ImmersiveEditDiagnostics.uptimeMs() - diagStart,
+            detail: "len=\(job.source.utf16.count)"
+        )
+        Task { @MainActor in
+            let result = await Task.detached(priority: .utility) { job.writeOnce() }.value
+            guard lessonSave === job else { return }
+            applyLessonSave(job, result: result, allowReschedule: true)
+        }
+    }
+
+    private func applyLessonSave(_ job: LessonAutosaveJob, result: Result<LessonAutosaveOutput, Error>, allowReschedule: Bool) {
+        let diagStart = ImmersiveEditDiagnostics.uptimeMs()
+        defer {
+            ImmersiveEditDiagnostics.shared.recordSwift(
+                "swiftLessonSaveApply", ms: ImmersiveEditDiagnostics.uptimeMs() - diagStart,
+                detail: "len=\(job.source.utf16.count)"
+            )
+        }
+        lessonSave = nil
+        switch result {
+        case .success(let output):
+            let previousSource = lastSavedSource.text
+            if let session = output.session { lessonPlanEditSession = session }
+            lessonDocument = output.document
+            if let digest = output.digest { markdownDiskDigest = digest }
+            cloudFileError = ""
+            if renderMode == .immersive {
+                scheduleImmersiveImageCleanup(previous: previousSource, current: job.source)
+            }
+            var snapshot = MarkdownEditorSource()
+            snapshot.text = job.source
+            lastSavedSource = snapshot
+            lastKnownFileModificationDate = fileModificationDate()
+            saveState = hasUnsavedChanges ? .dirty : .clean
+            ImmersiveEditDiagnostics.shared.recordSwift(
+                "swiftLessonSaveWall", ms: ImmersiveEditDiagnostics.uptimeMs() - job.startedAt,
+                detail: "len=\(job.source.utf16.count) background=1"
+            )
+            if allowReschedule, pendingMotherH3Delete == nil, menuH3Deletion == nil,
+               hasUnsavedChanges, saveState != .failed { scheduleAutoSave() }
+        case .failure(let error):
+            cloudFileError = error.localizedDescription
+            saveState = .failed
+            ImmersiveEditDiagnostics.shared.recordSwift(
+                "swiftLessonSaveFailed", ms: ImmersiveEditDiagnostics.uptimeMs() - job.startedAt,
+                detail: error.localizedDescription
+            )
+            TeachingRuntimeLog.record("后台保存失败 \(fileURL.lastPathComponent)：\(error.localizedDescription)", category: "保存")
+        }
+    }
+
+    private func finishLessonSave() {
+        guard let job = lessonSave else { return }
+        applyLessonSave(job, result: job.writeOnce(), allowReschedule: false)
     }
 
     private func applyOrdinarySave(_ job: OrdinaryMarkdownSave, result: Result<String, Error>) {
@@ -4402,12 +4569,26 @@ struct MarkdownEditorView: View {
     }
 
     private func writeCurrentMarkdownText(allowExternalOverwrite: Bool) throws {
+        let diagStart = ImmersiveEditDiagnostics.uptimeMs()
+        defer {
+            if isLessonLab {
+                ImmersiveEditDiagnostics.shared.recordSwift(
+                    "swiftWriteDocument", ms: ImmersiveEditDiagnostics.uptimeMs() - diagStart,
+                    detail: "len=\(markdownText.utf16.count)"
+                )
+            }
+        }
         try withFileAccess {
             let expected = allowExternalOverwrite
                 ? TeachingCloudFileAccess.digest(try TeachingCloudFileAccess.read(fileURL)) : markdownDiskDigest
             if isLessonLab {
                 guard let lessonDocument else { throw CocoaError(.fileReadUnknown) }
+                let storeStart = ImmersiveEditDiagnostics.uptimeMs()
                 let updated = try lessonDocument.storingEditorText(markdownText)
+                ImmersiveEditDiagnostics.shared.recordSwift(
+                    "swiftStoreEditorText", ms: ImmersiveEditDiagnostics.uptimeMs() - storeStart,
+                    detail: "packages=\(lessonDocument.packages.count)"
+                )
                 let data = Data(updated.source.utf8)
                 if isLessonPlanMother, var session = lessonPlanEditSession {
                     try TeachingMarkdownLabStorage.saveStagedLessonPlan(data, session: &session)
@@ -4435,6 +4616,7 @@ struct MarkdownEditorView: View {
 
     private func performSave(allowExternalOverwrite: Bool, promptOnExternalChange: Bool) {
         finishOrdinarySave()
+        finishLessonSave()
         let trace = textKit2CommitBridge.interactionTrace
         let saveStart = MarkdownInteractionTrace.now
         textKit2CommitBridge.commitPendingText()

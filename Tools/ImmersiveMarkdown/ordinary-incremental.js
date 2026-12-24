@@ -174,7 +174,7 @@ function resize(node, from, to, delta, tr, base) {
   const doc = tr.startState.doc
   if (!(node instanceof Tree)) return null
   const name = node.type.name
-  if (name === "Paragraph" || /^ATXHeading[1-6]$/.test(name)) {
+  if (name === "Paragraph" || name === "CommentBlock" || /^ATXHeading[1-6]$/.test(name)) {
     // Reparse a bounded, self-contained line. Preserve the parent context hash.
     if (node.length > 4096 || doc.lineAt(base).to !== base + node.length) return null
     const text = tr.newDoc.sliceString(base, base + node.length + delta)
@@ -183,6 +183,8 @@ function resize(node, from, to, delta, tr, base) {
       // Exclude pipes (GFM table boundary) and leading block-marker syntax.
       if (text.includes("|") || doc.sliceString(base, base + node.length).includes("|")) return null
       if (!/^[\p{L}*_`~$]/u.test(text)) return null
+    } else if (name === "CommentBlock") {
+      if (!/^\s*<!--/.test(text)) return null
     } else if (!/^#{1,6}(?: |$)/.test(text)) {
       return null
     }

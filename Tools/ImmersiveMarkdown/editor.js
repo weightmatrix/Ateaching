@@ -14,6 +14,8 @@ import "../../ATeaching/MarkdownAssets/markdown-shared.css"
 import "./editor.css"
 import {installScrollThumb} from "./scroll-thumb.js"
 import {lastOrdinaryReuseInfo, ordinaryReuse, trackOrdinaryEdit} from "./ordinary-incremental.js"
+import {perf, traceDispatch, flushPerfDiagnostics, exposePerfDiagnosticsForTesting} from "./perf-diagnostics.js"
+import {walkLectureBlocks} from "./lecture-sections.js"
 import {typingScroll} from "./typing-scroll.js"
 import {createStructuredLecture} from "./structured-lecture.js"
 import {createLessonInk} from "./lesson-ink.js"
@@ -748,35 +750,46 @@ function lectureRegionEnd(sections, index, endLevel) {
   return section.to
 }
 
-function lectureSections(tree, doc) {
-  let sections = lectureSectionsCache.get(tree)
-  if (sections) return sections
-  sections = []
+const lectureSectionsByDoc = new WeakMap()
+function computeLectureSections(tree, doc) {
+  const sections = []
   const headings = []
-  tree.iterate({enter(node) {
-    const level = headingLevel(node.name)
+  walkLectureBlocks(tree, (name, from, to, ancestors) => {
+    const level = headingLevel(name)
     if (level) {
-      const section = {from: node.from, to: node.to, headTo: node.to, level}
-      if (node.node.parent?.name === "Document") {
-        while (headings.length && headings.at(-1).level >= level) headings.pop().to = node.from
+      const section = {from, to, headTo: to, level}
+      if (ancestors[ancestors.length - 1] === "Document") {
+        while (headings.length && headings.at(-1).level >= level) headings.pop().to = from
         headings.push(section)
       }
       sections.push(section)
-      return false
+      return true
     }
-    if (node.name === "ListItem") {
+    if (name === "ListItem") {
       let depth = 0
-      for (let parent = node.node.parent; parent; parent = parent.parent) {
-        if (parent.name === "BulletList" || parent.name === "OrderedList") depth++
+      for (const parent of ancestors) {
+        if (parent === "BulletList" || parent === "OrderedList") depth++
       }
-      const prefix = classroomListPrefix(doc.lineAt(node.from).text)
-      sections.push({from: node.from, to: node.to, level: 6 + (prefix?.depth ?? Math.min(5, depth))})
-    } else if (node.name === "Blockquote") {
-      sections.push({from: node.from, to: node.to, level: 12})
+      const prefix = classroomListPrefix(doc.lineAt(from).text)
+      sections.push({from, to, level: 6 + (prefix?.depth ?? Math.min(5, depth))})
+    } else if (name === "Blockquote") {
+      sections.push({from, to, level: 12})
     }
-  }})
+    return false
+  })
   for (const section of headings) section.to = doc.length
-  lectureSectionsCache.set(tree, sections)
+  return sections
+}
+
+function lectureSections(tree, doc) {
+  const cachedDoc = lectureSectionsByDoc.get(doc)
+  if (cachedDoc) return cachedDoc
+  let sections = lectureSectionsCache.get(tree)
+  if (!sections) {
+    sections = computeLectureSections(tree, doc)
+    lectureSectionsCache.set(tree, sections)
+  }
+  lectureSectionsByDoc.set(doc, sections)
   return sections
 }
 
@@ -785,36 +798,106 @@ function lectureLayoutSections(source) {
   const tree = syntaxTree(source)
   if (lectureLayoutCache?.tree === tree && lectureLayoutCache.doc === source.doc &&
       lectureLayoutCache.levels === lectureDecorationLevels) return lectureLayoutCache
-  const sections = lectureSections(tree, source.doc)
-  const layoutSections = []
-  const enclosing = []
-  for (const [index, section] of sections.entries()) {
-    const layout = lectureDecorationLevels.get(section.level)
-    if (!layout) continue
-    while (enclosing.length && enclosing.at(-1).to <= section.from) enclosing.pop()
-    const to = Math.min(lectureRegionEnd(sections, index, layout.endLevel), enclosing.at(-1)?.to ?? Infinity)
-    let regionFrom = section.from
-    if (layout.region && layout.start === "next") {
-      const headLine = source.doc.lineAt(Math.min(section.headTo ?? section.from, source.doc.length))
-      let nextRow = headLine.number + 1
-      while (nextRow <= source.doc.lines && source.doc.line(nextRow).from < to &&
-             !source.doc.line(nextRow).text.trim()) {
-        nextRow++
+  return perf.measure("lectureLayout", () => {
+    const sections = perf.measure("lectureSections", () => lectureSections(tree, source.doc))
+    const layoutSections = []
+    const enclosing = []
+    for (const [index, section] of sections.entries()) {
+      const layout = lectureDecorationLevels.get(section.level)
+      if (!layout) continue
+      while (enclosing.length && enclosing.at(-1).to <= section.from) enclosing.pop()
+      const to = Math.min(lectureRegionEnd(sections, index, layout.endLevel), enclosing.at(-1)?.to ?? Infinity)
+      let regionFrom = section.from
+      if (layout.region && layout.start === "next") {
+        const headLine = source.doc.lineAt(Math.min(section.headTo ?? section.from, source.doc.length))
+        let nextRow = headLine.number + 1
+        while (nextRow <= source.doc.lines && source.doc.line(nextRow).from < to &&
+               !source.doc.line(nextRow).text.trim()) {
+          nextRow++
+        }
+        regionFrom = nextRow <= source.doc.lines ? source.doc.line(nextRow).from : to
       }
-      regionFrom = nextRow <= source.doc.lines ? source.doc.line(nextRow).from : to
+      if (layout.rule) layoutSections.push({from: section.from, to: section.from, level: section.level, rule: true})
+      if (layout.region && to > regionFrom) {
+        const bounded = {from: regionFrom, to, level: section.level, region: true}
+        layoutSections.push(bounded)
+        enclosing.push(bounded)
+      }
     }
-    if (layout.rule) layoutSections.push({from: section.from, to: section.from, level: section.level, rule: true})
-    if (layout.region && to > regionFrom) {
-      const bounded = {from: regionFrom, to, level: section.level, region: true}
-      layoutSections.push(bounded)
-      enclosing.push(bounded)
+    layoutSections.sort((a, b) => a.from - b.from)
+    let latestEnd = -1
+    const ends = layoutSections.map(section => latestEnd = Math.max(latestEnd, section.to))
+    lectureLayoutCache = {tree, doc: source.doc, levels: lectureDecorationLevels, sections: layoutSections, ends}
+    return lectureLayoutCache
+  })
+}
+
+// 单行内容编辑不改变块级结构时无需重建；其它改动先把已缓存分区位置映射到新文档，
+// 再在输入停顿后异步重建一次权威分区，打字的同步路径始终只做映射。
+function lectureEditStructural(update) {
+  const oldDoc = update.startState.doc
+  let count = 0, safe = true
+  update.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
+    if (!safe) return
+    count++
+    if (count > 1 || inserted.length > 128 || toA - fromA > 256) { safe = false; return }
+    const ins = inserted.toString()
+    const removed = fromA < toA ? oldDoc.sliceString(fromA, toA) : ""
+    if (/[\r\n]/.test(ins) || /[\r\n]/.test(removed)) { safe = false; return }
+    const line = oldDoc.lineAt(fromA)
+    if (toA > line.to) { safe = false; return }
+    const marker = /^[ \t]*(?:#{1,6}(?:[ \t]+|$)|(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)|(?:>[ \t]*)+)?/.exec(line.text)[0].length
+    const safeStart = Math.max(/^[ \t]*/.exec(line.text)[0].length, marker)
+    if (fromA < line.from + safeStart) { safe = false; return }
+    if (ins && (/^[#>|]/.test(ins) || /^[-*+]\s/.test(ins) || /^\d{1,9}[.)]\s/.test(ins))) safe = false
+  })
+  return !(safe && count === 1)
+}
+
+let lectureRebuildTimer = 0
+let lectureNeedsRebuild = false
+function shiftLectureCaches(update) {
+  if (!update.docChanged) return false
+  const structural = lectureEditStructural(update)
+  const oldDoc = update.startState.doc
+  const newDoc = update.state.doc
+  const changes = update.changes
+  if (lectureLayoutCache && lectureLayoutCache.doc === oldDoc &&
+      lectureLayoutCache.levels === lectureDecorationLevels) {
+    const mapped = lectureLayoutCache.sections.map(section => ({
+      ...section,
+      from: changes.mapPos(section.from, -1),
+      to: changes.mapPos(section.to, 1)
+    }))
+    let latestEnd = -1
+    const ends = mapped.map(section => latestEnd = Math.max(latestEnd, section.to))
+    lectureLayoutCache = {
+      tree: syntaxTree(update.state), doc: newDoc, levels: lectureDecorationLevels,
+      sections: mapped, ends
     }
   }
-  layoutSections.sort((a, b) => a.from - b.from)
-  let latestEnd = -1
-  const ends = layoutSections.map(section => latestEnd = Math.max(latestEnd, section.to))
-  lectureLayoutCache = {tree, doc: source.doc, levels: lectureDecorationLevels, sections: layoutSections, ends}
-  return lectureLayoutCache
+  return structural
+}
+
+function scheduleLectureRebuild(view, state) {
+  if (!lectureDecorationLevels.size) return
+  lectureNeedsRebuild = true
+  if (lectureRebuildTimer) clearTimeout(lectureRebuildTimer)
+  const doc = state.doc
+  lectureRebuildTimer = setTimeout(() => {
+    lectureRebuildTimer = 0
+    const target = editor
+    if (!lectureNeedsRebuild || !target || target.state.doc !== doc) return
+    perf.measureExternal("lectureRebuild", () => {
+      const tree = syntaxTree(target.state)
+      const sections = computeLectureSections(tree, target.state.doc)
+      lectureSectionsCache.set(tree, sections)
+      lectureSectionsByDoc.set(target.state.doc, sections)
+      lectureLayoutCache = undefined
+      lectureNeedsRebuild = false
+    })
+    target.dispatch({effects: refreshPreviewDecorations.of(null)})
+  }, 140)
 }
 
 function firstVisibleLectureDecoration(ends, offset) {
@@ -1022,24 +1105,33 @@ const preview = ViewPlugin.fromClass(class {
       }
     }
     if (update.docChanged) {
+      const mosaicLeaf = Boolean(update.state.facet(mosaicSource))
+      if (!mosaicLeaf) {
+        const structural = shiftLectureCaches(update)
+        if (structural || lectureNeedsRebuild) scheduleLectureRebuild(update.view, update.state)
+      }
       this.editingCursors = this.editingCursors.map(position => update.changes.mapPos(position))
       this.decorations = this.decorations.map(update.changes)
       this.tableCells = this.tableCells.map(update.changes)
       this.hierarchyAtoms = this.hierarchyAtoms.map(update.changes)
     }
-    if (update.docChanged || update.selectionSet || update.viewportChanged || update.focusChanged ||
+    const sourceHidden = update.view.dom.classList.contains("md-structure-source-hidden")
+    if (!sourceHidden && (update.docChanged || update.selectionSet || update.viewportChanged || update.focusChanged ||
         update.startState.readOnly !== update.state.readOnly ||
         syntaxTree(update.startState) !== syntaxTree(update.state) ||
         refreshed ||
-        update.view.composing !== this.composing) {
+        update.view.composing !== this.composing)) {
       this.decorations = this.compute(update.view)
     }
   }
   compute(view) {
+    return perf.measure("preview", () => this.computeInner(view))
+  }
+  computeInner(view) {
     const computeStarted = performance.now()
     this.composing = view.composing
     const {state} = view
-    const ensured = ensureSyntaxTree(state, view.viewport.to, 35)
+    const ensured = perf.measure("parse", () => ensureSyntaxTree(state, view.viewport.to, 35))
     const tree = ensured ?? syntaxTree(state)
     const keptStale = Boolean(!ensured && tree.length < view.viewport.to && this.decorations?.size)
     lastPreviewInfo = {
@@ -2040,12 +2132,16 @@ function createMosaicEditor(parent, doc, bridge) {
         compositionstart(_event, view) { view.dom.classList.add("md-ime-composing") },
         compositionend(_event, view) {
           view.dom.classList.remove("md-ime-composing")
-          finishQuickInputComposition(view)
-          structuredLecture.run(view, root => { normalizeClassroomParagraphs(root, false, true); return true })
+          perf.measureExternal("compositionEnd", () => {
+            finishQuickInputComposition(view)
+            structuredLecture.run(view, root => { normalizeClassroomParagraphs(root, false, true); return true })
+          })
         },
         blur(_event, view) {
           view.dom.classList.remove("md-ime-composing")
-          structuredLecture.run(view, root => { normalizeClassroomParagraphs(root, false, true); return true })
+          perf.measureExternal("blurNormalize", () => {
+            structuredLecture.run(view, root => { normalizeClassroomParagraphs(root, false, true); return true })
+          })
         }
       }),
       EditorView.domEventHandlers({
@@ -2072,7 +2168,7 @@ function createMosaicEditor(parent, doc, bridge) {
     ]
   })
   view.dom.addEventListener("paste", classroomClipboardPaste, true)
-  return view
+  return traceDispatch(view)
 }
 
 function classroomSingleLineCopy(state) {
@@ -2222,10 +2318,20 @@ window.immersive = {
   lessonInsertionLine() {
     return editor && hasLessonInsertionPosition ? editor.state.doc.lineAt(editor.state.selection.main.head).number : null
   },
-  open(text, nextEpoch, line, bundledDiagramURL, nativeMenu = false, requiresH3ForImages = false, lessonMode = false, protectedRows = [], inset = 0, singleListTableMode = false) {
+  open(text, nextEpoch, line, bundledDiagramURL, nativeMenu = false, requiresH3ForImages = false, lessonMode = false, protectedRows = [], inset = 0, singleListTableMode = false, modeName = "") {
     const wasOpen = Boolean(editor)
     classroomHierarchy = lessonMode
     singleListTableActive = singleListTableMode
+    perf.configure({
+      enabled: classroomHierarchy,
+      mode: modeName || (classroomHierarchy ? "上课/教案" : singleListTableMode ? "表格" : "沉浸"),
+      epoch: nextEpoch,
+      presentation: "linear",
+      sender: payload => send(payload),
+      rootState: () => editor?.state ?? null,
+      lastReuse: lastOrdinaryReuseInfo
+    })
+    exposePerfDiagnosticsForTesting()
     hasLessonInsertionPosition = false
     document.documentElement.classList.toggle("md-lecture-editor", lessonMode)
     document.documentElement.classList.toggle("md-singlelist-table", singleListTableMode)
@@ -2348,11 +2454,13 @@ window.immersive = {
             const revision = inputRevision
             setTimeout(() => {
               if (editor === view && !view.composing && inputRevision === revision) {
-                finishQuickInputComposition(view)
-                if (classroomHierarchy) normalizeClassroomParagraphs(view, false, true)
-                else if (singleListTableActive) {
-                  normalizeTableParagraphs(view, new Set(view.state.field(protectedTableHeaderOffsets, false) ?? []))
-                }
+                perf.measureExternal("compositionEnd", () => {
+                  finishQuickInputComposition(view)
+                  if (classroomHierarchy) normalizeClassroomParagraphs(view, false, true)
+                  else if (singleListTableActive) {
+                    normalizeTableParagraphs(view, new Set(view.state.field(protectedTableHeaderOffsets, false) ?? []))
+                  }
+                })
               }
             }, 60)
           }
@@ -2363,43 +2471,45 @@ window.immersive = {
           structuredLecture.update(update)
           if (classroomHierarchy && host) {
             const isHierarchy = update.transactions.some(tr => tr.isUserEvent("input.hierarchy"))
-            const unfolded = update.transactions.some(tr => tr.effects.some(effect => effect.is(unfoldEffect)))
-            const foldedBefore = countFoldedRanges(update.startState)
-            const foldedAfter = countFoldedRanges(update.state)
-            if (isHierarchy) {
-              lastHierarchyDiagTime = performance.now()
-              const row = update.state.doc.lineAt(update.state.selection.main.head)
-              const reuse = lastOrdinaryReuseInfo()
-              const gutter = countFoldGutterSpans(update.view)
-              const scrollTop = Math.round(update.view.scrollDOM.scrollTop)
-              send({
-                kind: "hierarchyDiag", epoch, event: "tab",
-                line: row.number, prefix: row.text.slice(0, 14),
-                docLen: update.state.doc.length,
-                foldedBefore, foldedAfter, unfolded, gutter, scrollTop,
-                reuseHit: reuse.hit, reuseBranch: reuse.branch, reuseReason: reuse.reason,
-                reuseMs: reuse.ms, reuseWin: reuse.windowLen,
-                ensured: lastPreviewInfo.ensured, treeLen: lastPreviewInfo.treeLen,
-                viewportTo: lastPreviewInfo.viewportTo, previewMs: lastPreviewInfo.ms,
-                keptStale: lastPreviewInfo.keptStale
-              })
-            } else if (performance.now() - lastHierarchyDiagTime < 1500 &&
-                (foldedBefore !== foldedAfter || unfolded ||
-                 (!update.docChanged && syntaxTree(update.startState) !== syntaxTree(update.state)))) {
-              send({
-                kind: "hierarchyDiag", epoch,
-                event: unfolded || foldedBefore !== foldedAfter ? "foldChange" : "bgTree",
-                line: update.state.doc.lineAt(update.state.selection.main.head).number,
-                prefix: "", docLen: update.state.doc.length,
-                foldedBefore, foldedAfter, unfolded,
-                gutter: countFoldGutterSpans(update.view),
-                scrollTop: Math.round(update.view.scrollDOM.scrollTop),
-                reuseHit: false, reuseBranch: "-", reuseReason: "-",
-                reuseMs: 0, reuseWin: 0,
-                ensured: lastPreviewInfo.ensured, treeLen: syntaxTree(update.state).length,
-                viewportTo: update.view.viewport.to, previewMs: lastPreviewInfo.ms,
-                keptStale: lastPreviewInfo.keptStale
-              })
+            const now = performance.now()
+            if (isHierarchy || now - lastHierarchyDiagTime < 1500) {
+              const unfolded = update.transactions.some(tr => tr.effects.some(effect => effect.is(unfoldEffect)))
+              const foldedBefore = countFoldedRanges(update.startState)
+              const foldedAfter = countFoldedRanges(update.state)
+              if (isHierarchy) {
+                lastHierarchyDiagTime = now
+                const row = update.state.doc.lineAt(update.state.selection.main.head)
+                const reuse = lastOrdinaryReuseInfo()
+                const gutter = countFoldGutterSpans(update.view)
+                const scrollTop = Math.round(update.view.scrollDOM.scrollTop)
+                send({
+                  kind: "hierarchyDiag", epoch, event: "tab",
+                  line: row.number, prefix: row.text.slice(0, 14),
+                  docLen: update.state.doc.length,
+                  foldedBefore, foldedAfter, unfolded, gutter, scrollTop,
+                  reuseHit: reuse.hit, reuseBranch: reuse.branch, reuseReason: reuse.reason,
+                  reuseMs: reuse.ms, reuseWin: reuse.windowLen,
+                  ensured: lastPreviewInfo.ensured, treeLen: lastPreviewInfo.treeLen,
+                  viewportTo: lastPreviewInfo.viewportTo, previewMs: lastPreviewInfo.ms,
+                  keptStale: lastPreviewInfo.keptStale
+                })
+              } else if (foldedBefore !== foldedAfter || unfolded ||
+                  (!update.docChanged && syntaxTree(update.startState) !== syntaxTree(update.state))) {
+                send({
+                  kind: "hierarchyDiag", epoch,
+                  event: unfolded || foldedBefore !== foldedAfter ? "foldChange" : "bgTree",
+                  line: update.state.doc.lineAt(update.state.selection.main.head).number,
+                  prefix: "", docLen: update.state.doc.length,
+                  foldedBefore, foldedAfter, unfolded,
+                  gutter: countFoldGutterSpans(update.view),
+                  scrollTop: Math.round(update.view.scrollDOM.scrollTop),
+                  reuseHit: false, reuseBranch: "-", reuseReason: "-",
+                  reuseMs: 0, reuseWin: 0,
+                  ensured: lastPreviewInfo.ensured, treeLen: syntaxTree(update.state).length,
+                  viewportTo: update.view.viewport.to, previewMs: lastPreviewInfo.ms,
+                  keptStale: lastPreviewInfo.keptStale
+                })
+              }
             }
           }
           if (activeReveal && (update.docChanged || update.selectionSet)) {
@@ -2415,12 +2525,13 @@ window.immersive = {
           if (update.docChanged && !update.transactions.some(tr => tr.annotation(remote))) {
             const changes = []
             update.changes.iterChanges((from, to, _a, _b, insert) => changes.push([from, to, insert.toString()]))
-            send({kind: "edit", epoch, changes})
+            perf.measure("sendEdit", () => send({kind: "edit", epoch, changes}))
           }
           if (update.viewportChanged) scheduleScroll()
         })
       ]
     })
+    traceDispatch(editor)
     if (wasOpen && lessonMode && host) {
       send({
         kind: "hierarchyDiag", epoch, event: "jsReopen",
@@ -2567,6 +2678,7 @@ window.immersive = {
     document.documentElement.dataset.kpShape = nextKPShape
     document.documentElement.classList.toggle("md-kp-hidden", !kpShowInEditor)
     lecturePresentation = properties["--lecture-presentation"]
+    perf.setPresentation(lecturePresentation || "linear")
     const wasMosaic = structuredLecture.isReading
     const willBeMosaic = classroomHierarchy && lecturePresentation === "mosaic" && !lessonInk.blocksEditing()
     const effects = anchor ? [anchor] : []

@@ -9,6 +9,278 @@ import ObjectiveC
 import UIKit
 #endif
 
+// MARK: - 上课 / 教案 Markdown 打字性能检测 - v1 - 汇总 JS 事务阶段与 Swift 主线程耗时并自动导出检测.md
+@MainActor
+final class ImmersiveEditDiagnostics {
+    static let shared = ImmersiveEditDiagnostics()
+
+    private struct Aggregate {
+        var count = 0
+        var sum = 0.0
+        var max = 0.0
+        var values: [Double] = []
+
+        mutating func add(_ value: Double) {
+            count += 1
+            sum += value
+            if value > max { max = value }
+            values.append(value)
+            if values.count > 512 { values.removeFirst(values.count - 512) }
+        }
+
+        var average: Double { count > 0 ? sum / Double(count) : 0 }
+
+        var p95: Double {
+            guard !values.isEmpty else { return 0 }
+            let sorted = values.sorted()
+            return sorted[Swift.min(sorted.count - 1, Swift.max(0, Int(ceil(Double(sorted.count) * 0.95)) - 1))]
+        }
+    }
+
+    private let writeQueue = DispatchQueue(label: "ATeaching.ImmersiveEditDiagnostics", qos: .utility)
+    private let isoFormatter: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
+    private var configured = false
+    private var documentURL: URL?
+    private var mode = "-"
+    private var build = "-"
+    private var startedAt = Date()
+    private var docLen = 0
+    private var jsSampleCount = 0
+    private var jsElapsedMs = 0.0
+    private var jsStages: [String: Any] = [:]
+    private var jsEvents: [String: Any] = [:]
+    private var jsBuckets: [String: Any] = [:]
+    private var jsSlow: [[String: Any]] = []
+    private var jsRecent: [[String: Any]] = []
+    private var swiftAggregates: [String: Aggregate] = [:]
+    private var swiftSlow: [String] = []
+    private var hierarchyEntries: [String] = []
+    private var pendingExport: Task<Void, Never>?
+
+    static func uptimeMs() -> Double {
+        ProcessInfo.processInfo.systemUptime * 1000
+    }
+
+    func configure(url: URL, mode: String, docLen: Int) {
+        if configured, documentURL == url, self.mode == mode {
+            self.docLen = docLen
+            return
+        }
+        configured = true
+        documentURL = url
+        self.mode = mode
+        build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "-"
+        startedAt = Date()
+        self.docLen = docLen
+        jsSampleCount = 0
+        jsElapsedMs = 0
+        jsStages = [:]
+        jsEvents = [:]
+        jsBuckets = [:]
+        jsSlow = []
+        jsRecent = []
+        swiftAggregates = [:]
+        swiftSlow = []
+        hierarchyEntries = []
+        pendingExport?.cancel()
+        pendingExport = nil
+    }
+
+    func recordJS(_ data: [String: Any]) {
+        guard configured else { return }
+        jsSampleCount = data["sampleCount"] as? Int ?? jsSampleCount
+        jsElapsedMs = data["elapsedMs"] as? Double ?? jsElapsedMs
+        if let length = data["docLen"] as? Int { docLen = max(docLen, length) }
+        if let stages = data["stages"] as? [String: Any] { jsStages = stages }
+        if let events = data["events"] as? [String: Any] { jsEvents = events }
+        if let buckets = data["buckets"] as? [String: Any] { jsBuckets = buckets }
+        if let slow = data["slow"] as? [[String: Any]] {
+            for entry in slow {
+                let key = "\(entry["atMs"] ?? "")|\(entry["event"] ?? "")|\(entry["line"] ?? "")|\(entry["totalMs"] ?? "")"
+                if !jsSlow.contains(where: { "\($0["atMs"] ?? "")|\($0["event"] ?? "")|\($0["line"] ?? "")|\($0["totalMs"] ?? "")" == key }) {
+                    jsSlow.append(entry)
+                }
+            }
+            jsSlow.sort { ($0["totalMs"] as? Double ?? 0) > ($1["totalMs"] as? Double ?? 0) }
+            if jsSlow.count > 28 { jsSlow.removeLast(jsSlow.count - 28) }
+        }
+        if let recent = data["recent"] as? [[String: Any]] { jsRecent = Array(recent.suffix(6)) }
+        markDirty()
+    }
+
+    func recordSwift(_ event: String, ms: Double, detail: String = "") {
+        guard configured else { return }
+        swiftAggregates[event, default: Aggregate()].add(ms)
+        if ms >= 6 || (event == "swiftAutoSave" && ms >= 4) {
+            let line = "- [\(isoFormatter.string(from: Date()))] \(event) \(String(format: "%.2f", ms))ms\(detail.isEmpty ? "" : " \(detail)")"
+            swiftSlow.append(line)
+            if swiftSlow.count > 24 { swiftSlow.removeFirst(swiftSlow.count - 24) }
+        }
+        markDirty()
+    }
+
+    func recordHierarchy(event: String, detail: String) {
+        guard configured else { return }
+        let line = "- [\(isoFormatter.string(from: Date()))] \(event) \(detail)"
+        hierarchyEntries.append(line)
+        if hierarchyEntries.count > 40 { hierarchyEntries.removeFirst(hierarchyEntries.count - 40) }
+        markDirty()
+    }
+
+    private func markDirty() {
+        guard configured, pendingExport == nil else { return }
+        pendingExport = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(1200))
+            guard !Task.isCancelled else { return }
+            self?.pendingExport = nil
+            self?.exportNow()
+        }
+    }
+
+    func forceExport() {
+        guard configured else { return }
+        pendingExport?.cancel()
+        pendingExport = nil
+        exportNow()
+    }
+
+    private func exportNow() {
+        guard configured, let documentURL else { return }
+        let report = buildReport(documentURL: documentURL)
+        writeQueue.async {
+            if let workspace = try? ArchiveStorage.ensureWorkspace(),
+               (try? report.write(to: workspace.appendingPathComponent("检测.md"), atomically: true, encoding: .utf8)) != nil {
+                return
+            }
+            guard let fallback = try? FileManager.default.url(
+                for: .applicationSupportDirectory, in: .userDomainMask,
+                appropriateFor: nil, create: true
+            ).appendingPathComponent("ATeaching", isDirectory: true) else { return }
+            try? FileManager.default.createDirectory(at: fallback, withIntermediateDirectories: true)
+            try? report.write(to: fallback.appendingPathComponent("检测.md"), atomically: true, encoding: .utf8)
+        }
+    }
+
+    private func formatNumber(_ value: Any?, digits: Int = 2) -> String {
+        let number = (value as? NSNumber)?.doubleValue ?? (value as? Double) ?? 0
+        return String(format: "%.\(digits)f", number)
+    }
+
+    private func statTable(_ raw: [String: Any]) -> [String] {
+        var rows = raw.compactMap { key, value -> (String, [String: Any])? in
+            guard let entry = value as? [String: Any] else { return nil }
+            return (key, entry)
+        }
+        rows.sort { ($0.1["max"] as? NSNumber)?.doubleValue ?? 0 > ($1.1["max"] as? NSNumber)?.doubleValue ?? 0 }
+        return rows.map { name, entry in
+            "| \(name) | \(entry["count"] as? Int ?? 0) | \(formatNumber(entry["avg"])) | \(formatNumber(entry["p95"])) | \(formatNumber(entry["max"])) |"
+        }
+    }
+
+    private func sampleLine(_ entry: [String: Any], prefix: String = "-") -> String {
+        let event = entry["event"] as? String ?? "-"
+        let total = formatNumber(entry["totalMs"])
+        let line = entry["line"] as? Int ?? 0
+        let lineLen = entry["lineLen"] as? Int ?? 0
+        let docLen = entry["docLen"] as? Int ?? 0
+        let reuse = entry["reuse"] as? String ?? ""
+        let presentation = entry["presentation"] as? String ?? "-"
+        let stages = entry["stages"] as? [String: Any] ?? [:]
+        let stageText = stages.keys.sorted().compactMap { key -> String? in
+            let value = (stages[key] as? NSNumber)?.doubleValue ?? 0
+            return value > 0 ? "\(key)=\(formatNumber(value))" : nil
+        }.joined(separator: " ")
+        return "\(prefix) [\(entry["atMs"] ?? 0)ms] \(event) total=\(total)ms line=\(line) lineLen=\(lineLen) docLen=\(docLen) presentation=\(presentation) reuse=\(reuse)\(stageText.isEmpty ? "" : " | \(stageText)")"
+    }
+
+    private func buildReport(documentURL: URL) -> String {
+        var lines: [String] = []
+        lines.append("# 检测·上课与教案 Markdown 编辑性能")
+        lines.append("")
+        lines.append("- 模式：\(mode)")
+        lines.append("- 文件：\(documentURL.lastPathComponent)")
+        lines.append("- 构建：\(build)")
+        lines.append("- 文档大小：\(docLen) 字符")
+        lines.append("- 更新时间：\(isoFormatter.string(from: Date()))")
+        lines.append("- 采样：JS \(jsSampleCount) 次 / \(formatNumber(jsElapsedMs, digits: 0)) ms")
+        lines.append("")
+        if !jsStages.isEmpty {
+            lines.append("## JS 事务阶段（ms）")
+            lines.append("")
+            lines.append("| 阶段 | 次数 | 平均 | P95 | 最大 |")
+            lines.append("|---|---:|---:|---:|---:|")
+            lines.append(contentsOf: statTable(jsStages))
+            lines.append("")
+        }
+        if !jsEvents.isEmpty {
+            lines.append("## JS 事件同步耗时（ms）")
+            lines.append("")
+            lines.append("| 事件 | 次数 | 平均 | P95 | 最大 |")
+            lines.append("|---|---:|---:|---:|---:|")
+            lines.append(contentsOf: statTable(jsEvents))
+            lines.append("")
+        }
+        if !jsBuckets.isEmpty {
+            lines.append("## 文档大小分档（ms）")
+            lines.append("")
+            lines.append("| 大小 | 次数 | 平均 | P95 | 最大 | 主要阶段平均 |")
+            lines.append("|---|---:|---:|---:|---:|---|")
+            for key in jsBuckets.keys.sorted() {
+                guard let bucket = jsBuckets[key] as? [String: Any] else { continue }
+                let stages = bucket["stages"] as? [String: Any] ?? [:]
+                let stageText = stages.keys.sorted().compactMap { stage -> String? in
+                    guard let entry = stages[stage] as? [String: Any] else { return nil }
+                    let count = entry["count"] as? Int ?? 0
+                    guard count > 0 else { return nil }
+                    return "\(stage)=\(formatNumber(entry["avg"]))"
+                }.joined(separator: " ")
+                lines.append("| \(key) | \(bucket["count"] as? Int ?? 0) | \(formatNumber(bucket["avg"])) | \(formatNumber(bucket["p95"])) | \(formatNumber(bucket["max"])) | \(stageText) |")
+            }
+            lines.append("")
+        }
+        if !swiftAggregates.isEmpty {
+            lines.append("## Swift 事件耗时（ms；Main 为主线程，Wall 为后台总墙钟）")
+            lines.append("")
+            lines.append("| 事件 | 次数 | 平均 | P95 | 最大 |")
+            lines.append("|---|---:|---:|---:|---:|")
+            for name in swiftAggregates.keys.sorted(by: { swiftAggregates[$0]!.max > swiftAggregates[$1]!.max }) {
+                guard let entry = swiftAggregates[name] else { continue }
+                lines.append("| \(name) | \(entry.count) | \(String(format: "%.2f", entry.average)) | \(String(format: "%.2f", entry.p95)) | \(String(format: "%.2f", entry.max)) |")
+            }
+            lines.append("")
+        }
+        if !jsSlow.isEmpty {
+            lines.append("## 慢事件（JS，按总耗时降序，最多 28 条）")
+            lines.append("")
+            lines.append(contentsOf: jsSlow.map { sampleLine($0) })
+            lines.append("")
+        }
+        if !jsRecent.isEmpty {
+            lines.append("## 最近事件（JS）")
+            lines.append("")
+            lines.append(contentsOf: jsRecent.map { sampleLine($0) })
+            lines.append("")
+        }
+        if !swiftSlow.isEmpty {
+            lines.append("## Swift 慢事件")
+            lines.append("")
+            lines.append(contentsOf: swiftSlow)
+            lines.append("")
+        }
+        if !hierarchyEntries.isEmpty {
+            lines.append("## Tab 层级与折叠（最近 40 条）")
+            lines.append("")
+            lines.append(contentsOf: hierarchyEntries)
+            lines.append("")
+        }
+        return lines.joined(separator: "\n") + "\n"
+    }
+}
+
 struct MarkdownLessonInk: Equatable {
     var tool: TeachingAnnotationTool?
     var whiteboard: Bool
@@ -321,6 +593,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
         }
 
         func close() {
+            if parent.isLessonLab { ImmersiveEditDiagnostics.shared.forceExport() }
             recordOpen(openedSource ? "关闭教案编辑器" : "关闭尚未打开的教案编辑器", since: pageStarted)
             timeout?.cancel()
             openReportTimeout?.cancel()
@@ -370,6 +643,13 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 #endif
                 recordOpen("提交教案给 WebKit",
                            detail: "教案模式，轮次 \(epoch)，受保护 H3 \(protectedRows.count)，编号 \(parent.style.showsLevelPrefixes ? "开启" : "关闭")")
+                let modeName = parent.isLessonPlanMother ? "教案" : parent.isLessonLab ? "上课"
+                    : parent.isSingleListTable ? "表格" : "沉浸"
+                if parent.isLessonLab {
+                    ImmersiveEditDiagnostics.shared.configure(
+                        url: parent.documentURL, mode: modeName, docLen: parent.source.text.utf16.count
+                    )
+                }
                 let sourceArguments: [String: Any] = [
                     "nativeMenu": nativeMenu,
                     "lessonMode": parent.isLessonLab,
@@ -377,13 +657,14 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                     "protectedRows": Array(protectedRows),
                     "requiresH3ForImages": parent.imageInsertionPolicy != nil,
                     "text": parent.source.text, "epoch": epoch, "line": viewport.line, "inset": viewport.inset,
+                    "modeName": modeName,
                     "diagramURL": markdownWebAssetURL(fileName: "mermaid.min.js")?.absoluteString ?? ""
                 ]
                 if parent.isLessonLab {
                     TeachingClassStartDiagnostic.recordActive("12.WebView 发送 immersive.open（len=\(parent.source.text.utf16.count)，protectedRows=\(protectedRows.count)）")
                 }
                 send("""
-                     window.immersive.open(text, epoch, line, diagramURL, nativeMenu, requiresH3ForImages, lessonMode, protectedRows, inset, singleListTableMode);
+                     window.immersive.open(text, epoch, line, diagramURL, nativeMenu, requiresH3ForImages, lessonMode, protectedRows, inset, singleListTableMode, modeName);
                      window.immersive.style(properties, dark, lineNumbers, prefixes);
                      """, sourceArguments.merging(styleArguments) { source, _ in source }, opening: true)
                 didOpen = true
@@ -492,12 +773,16 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
         }
 
         private func publishSource() {
+            let diagStart = ImmersiveEditDiagnostics.uptimeMs()
             var snapshot = MarkdownEditorSource()
             // Freeze UTF-16 storage before bridging so a later keystroke cannot mutate the snapshot.
             let immutable = editableSource.copy() as! NSString
             snapshot.text = immutable as String
             lastPublished = snapshot
             parent.source = snapshot
+            ImmersiveEditDiagnostics.shared.recordSwift(
+                "swiftPublishSource", ms: ImmersiveEditDiagnostics.uptimeMs() - diagStart, detail: "len=\(immutable.length)"
+            )
         }
 
         private func fail(_ stage: String, error: Error? = nil) {
@@ -557,6 +842,10 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                     || allowsImageInsertion(at: target, with: text) {
                     insertAtTarget(text, image: false, target: target)
                 }
+            }
+            if kind == "perfDiag" {
+                ImmersiveEditDiagnostics.shared.recordJS(data)
+                return
             }
             if kind == "hierarchyDiag", parent.isLessonLab {
                 let event = data["event"] as? String ?? "tab"
@@ -634,6 +923,15 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 #endif
             }
             if kind == "edit", let changes = data["changes"] as? [[Any]], !changes.isEmpty {
+                let diagStart = ImmersiveEditDiagnostics.uptimeMs()
+                var willPublish = false
+                defer {
+                    ImmersiveEditDiagnostics.shared.recordSwift(
+                        "swiftEditMessage",
+                        ms: ImmersiveEditDiagnostics.uptimeMs() - diagStart,
+                        detail: "changes=\(changes.count) publish=\(willPublish ? 1 : 0)"
+                    )
+                }
                 var edits: [(NSRange, String)] = []
                 var previousEnd = 0
                 for change in changes {
@@ -663,6 +961,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 textRevision += 1
                 parent.commitBridge.markDirty()
                 if parent.commitBridge.isOutlineVisible || parent.commitBridge.publishesChangesImmediately {
+                    willPublish = true
                     parent.commitBridge.commitPendingText()
                 }
             }
@@ -967,36 +1266,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
         }
 
         private func recordHierarchyDiagnostic(event: String, detail: String) {
-            let formatter = ISO8601DateFormatter()
-            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            let ts = formatter.string(from: Date())
-            hierarchyDiagEntries.append("- [\(ts)] \(event) \(detail)")
-            if hierarchyDiagEntries.count > 40 {
-                hierarchyDiagEntries.removeFirst(hierarchyDiagEntries.count - 40)
-            }
-            let mode = parent.isLessonPlanMother ? "教案模式" : "上课模式"
-            let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "-"
-            let report = ([
-                "# 检测·Tab层级与折叠",
-                "",
-                "- 模式：\(mode)",
-                "- 文件：\(parent.documentURL.lastPathComponent)",
-                "- 构建：\(build)",
-                "- 记录数：\(hierarchyDiagEntries.count)",
-                ""
-            ] + hierarchyDiagEntries).joined(separator: "\n") + "\n"
-            Task.detached(priority: .utility) {
-                if let workspace = try? ArchiveStorage.ensureWorkspace(),
-                   (try? report.write(to: workspace.appendingPathComponent("检测.md"), atomically: true, encoding: .utf8)) != nil {
-                    return
-                }
-                guard let fallback = try? FileManager.default.url(
-                    for: .applicationSupportDirectory, in: .userDomainMask,
-                    appropriateFor: nil, create: true
-                ).appendingPathComponent("ATeaching", isDirectory: true) else { return }
-                try? FileManager.default.createDirectory(at: fallback, withIntermediateDirectories: true)
-                try? report.write(to: fallback.appendingPathComponent("检测.md"), atomically: true, encoding: .utf8)
-            }
+            ImmersiveEditDiagnostics.shared.recordHierarchy(event: event, detail: detail)
         }
 
         private func recordSourceDiagnostic(reason: String, detail: String) {
