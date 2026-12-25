@@ -2834,6 +2834,15 @@ struct MarkdownEditorView: View {
     @State private var showsImageInsertionNotice = false
     @State private var imageInsertionNoticeTask: Task<Void, Never>?
     @State private var protectedH3ToastTask: Task<Void, Never>?
+    @State private var protectedEmptyAlert: ProtectedEmptyAlertContext?
+
+    private struct ProtectedEmptyAlertContext: Identifiable {
+        let id = UUID()
+        let nodeKind: String
+        let row: Int
+        let enteredBody: String
+        let resolve: (String) -> Void
+    }
     private struct ClassroomMotherDeletion {
         let url: URL
         let id: UUID
@@ -3105,6 +3114,12 @@ struct MarkdownEditorView: View {
             lessonPlanSourceReady: !isLessonPlanMother || lessonDocument != nil,
             lessonDocument: isLessonLab ? lessonDocument : nil,
             onProtectedH3EditBlocked: showProtectedH3EditBlockedToast,
+            onProtectedKPDeleteBlocked: showProtectedKPDeleteBlockedToast,
+            onProtectedEmptyBlocked: { nodeKind, row, enteredBody, resolve in
+                protectedEmptyAlert = ProtectedEmptyAlertContext(
+                    nodeKind: nodeKind, row: row, enteredBody: enteredBody, resolve: resolve
+                )
+            },
             onRequestPackageDelete: isLessonLab ? { requestMenuH3Deletion(at: $0) } : nil,
             onRequestMotherDeleteLine: allowsClassroomMotherDeletion ? { requestClassroomMotherDeletion(at: $0) } : nil,
             onScroll: onScroll
@@ -3151,6 +3166,29 @@ struct MarkdownEditorView: View {
                 }
             }
             .padding(.top, 12)
+        }
+        .alert(
+            protectedEmptyAlert?.nodeKind == "kp" ? "知识点行内容不能为空" : "H3 题目内容不能为空",
+            isPresented: Binding(
+                get: { protectedEmptyAlert != nil },
+                set: { if !$0 { protectedEmptyAlert = nil } }
+            ),
+            presenting: protectedEmptyAlert
+        ) { context in
+            Button("继续编辑") {
+                protectedEmptyAlert = nil
+                context.resolve("keep")
+            }
+            if !context.enteredBody.isEmpty {
+                Button("恢复原文字") {
+                    protectedEmptyAlert = nil
+                    context.resolve("restore")
+                }
+            }
+        } message: { context in
+            Text(context.nodeKind == "kp"
+                 ? "带有知识点层级的行受保护且不能为空。请继续输入内容，或恢复焦点进入前的原文字。"
+                 : "已登记的 H3 题目节点受保护且不能为空。请继续输入内容，或恢复焦点进入前的原文字。")
         }
     }
 
@@ -4001,10 +4039,18 @@ struct MarkdownEditorView: View {
     }
 
     private func showProtectedH3EditBlockedToast(isDeletion: Bool) {
+        showProtectedToast(isDeletion ? "已登记的 H3 题目受保护，无法删除或替换"
+            : "选区包含受保护的 H3 题目节点，无法批量调整层级")
+    }
+
+    private func showProtectedKPDeleteBlockedToast() {
+        showProtectedToast("带有知识点层级的行受保护，无法删除或替换（请先清除知识点层级）")
+    }
+
+    private func showProtectedToast(_ message: String) {
         protectedH3ToastTask?.cancel()
         withAnimation(.easeOut(duration: 0.18)) {
-            protectedH3ToastMessage = isDeletion ? "已登记的 H3 题目受保护，无法删除或替换"
-                : "选区包含受保护的 H3 题目节点，无法批量调整层级"
+            protectedH3ToastMessage = message
         }
         protectedH3ToastTask = Task {
             try? await Task.sleep(nanoseconds: 2_500_000_000)

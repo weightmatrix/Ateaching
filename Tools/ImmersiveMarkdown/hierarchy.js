@@ -193,7 +193,13 @@ const blockMarkerPattern = /^([ \t]*)(?:#{1,6}(?:[ \t]+|$)|(?:[-+*]|\d{1,9}[.)])
 export function classroomMarker(state, line, includeQuotes = true, tree = syntaxTree(state)) {
   const marker = /^([ \t]*)(?:#{1,6}(?:[ \t]+|$)|(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)|(?:>[ \t]*)+)/.exec(line.text)
   if (!marker || !includeQuotes && marker[0].trimStart().startsWith(">")) return null
-  return classroomLiteral(state, line.from + marker[1].length, tree) ? null : marker[0]
+  if (classroomLiteral(state, line.from + marker[1].length, tree)) return null
+  let prefix = marker[0]
+  if (line.text.includes("<!--")) {
+    const kp = parseKPTag(line.text)
+    if (kp && prefix.length > kp.from) prefix = line.text.slice(0, kp.from)
+  }
+  return prefix || null
 }
 
 export const classroomPlainMarker = "<!-- ateaching:plain -->"
@@ -321,19 +327,23 @@ export function normalizeTableParagraphs(view, protectedOffsets = null) {
   })
 }
 
-function selectionTouchesProtectedHeading(state, range, isProtected) {
-  if (range.empty) return false
+function touchedProtectedRow(state, range, isProtected) {
+  if (range.empty) return 0
   const {doc} = state
   const first = doc.lineAt(range.from), last = doc.lineAt(range.to)
   if (first.number === last.number) {
-    if (!isProtected(state, first.number)) return false
+    if (!isProtected(state, first.number)) return 0
     const prefix = classroomMarker(state, first)
-    return range.from < first.from + (prefix?.length ?? 0)
+    return range.from < first.from + (prefix?.length ?? 0) ? first.number : 0
   }
   for (let row = first.number; row <= last.number; row++) {
-    if (range.to > doc.line(row).from && isProtected(state, row)) return true
+    if (range.to > doc.line(row).from && isProtected(state, row)) return row
   }
-  return false
+  return 0
+}
+
+function selectionTouchesProtectedHeading(state, range, isProtected) {
+  return touchedProtectedRow(state, range, isProtected) > 0
 }
 
 export const protectClassroomHierarchy = (isProtected, notifyProtected) => EditorState.transactionFilter.of(tr => perf.measure("filterClassroom", () => {
@@ -351,16 +361,19 @@ export const protectClassroomHierarchy = (isProtected, notifyProtected) => Edito
   }
   if (tr.annotation(Transaction.remote) || tr.isUserEvent("undo") ||
       tr.isUserEvent("redo") || tr.isUserEvent("input.hierarchy") ||
-      tr.isUserEvent("input.kp") ||
+      tr.isUserEvent("input.kp") || tr.isUserEvent("input.protected.restore") ||
       tr.isUserEvent("input.package") || tr.isUserEvent("input.classroom.normalize") ||
       tr.isUserEvent("delete.classroom.line")) return tr
 
   perf.measure("filterReuse", () => prepareOrdinaryReuse(tr))
   const {startState} = tr
   const {doc, selection} = startState
-  if (selection.ranges.some(range => selectionTouchesProtectedHeading(startState, range, isProtected))) {
-    notifyProtected()
-    return []
+  for (const range of selection.ranges) {
+    const protectedRow = touchedProtectedRow(startState, range, isProtected)
+    if (protectedRow > 0) {
+      notifyProtected(protectedRow)
+      return []
+    }
   }
   const changed = []
   const markerRepairs = []
@@ -395,7 +408,7 @@ export const protectClassroomHierarchy = (isProtected, notifyProtected) => Edito
           const remainingPrefix = last.from + (lastPrefix?.length ?? 0) - to
           if (remainingPrefix > 0) {
             if (isProtected(startState, last.number)) {
-              notifyProtected()
+              notifyProtected(last.number)
               blocked = true
               return
             }
@@ -419,6 +432,11 @@ export const protectClassroomHierarchy = (isProtected, notifyProtected) => Edito
       }
       const wholeLine = from <= line.from && to > line.to
       const consumesLineBreak = from < line.from && to === line.from
+      if (isProtected(startState, number) && (wholeLine || consumesLineBreak || (from < line.from + prefix.length && to >= line.from))) {
+        notifyProtected(number)
+        blocked = true
+        return
+      }
       if (!wholeLine && (consumesLineBreak || from < line.from + prefix.length && to >= line.from)) {
         blocked = true
         return
@@ -524,7 +542,7 @@ export function classroomBackspace(view, isProtected, notifyProtected) {
   const prefix = classroomMarker(state, line)
   if (!prefix || main.head > line.from + prefix.length) return false
   if (isProtected(state, line.number)) {
-    notifyProtected()
+    notifyProtected(line.number)
     return true
   }
 
@@ -659,17 +677,26 @@ export function classroomContinuationPrefix(state, line, isProtected) {
     : ""
 }
 
-export function classroomEnter(view, isProtected = () => false) {
+export function classroomEnter(view, isProtectedH3 = () => false, isProtectedDeletion = isProtectedH3, onEmptyProtected = null) {
   if (view.composing || view.state.readOnly || view.state.selection.ranges.length !== 1) return false
   const {state} = view
-  if (selectionTouchesProtectedHeading(state, state.selection.main, isProtected)) return true
+  if (selectionTouchesProtectedHeading(state, state.selection.main, isProtectedDeletion)) return true
   const {from, to} = state.selection.main
   const first = state.doc.lineAt(from)
   const last = state.doc.lineAt(to)
   const tree = ensureSyntaxTree(state, last.to, 20) ?? syntaxTree(state)
   if (classroomLiteral(state, from, tree) && classroomLiteral(state, to, tree)) return false
   const prefix = classroomMarker(state, first, true, tree)
-  const nextPrefix = prefix ? classroomContinuationPrefix(state, first, isProtected) : "- "
+  if (first.number === last.number && isProtectedDeletion(state, first.number)) {
+    const tag = parseKPTag(first.text)
+    const bodyStart = prefix ? prefix.length : 0
+    const bodyEnd = tag ? Math.max(bodyStart, tag.from) : first.text.length
+    if (!first.text.slice(bodyStart, bodyEnd).trim()) {
+      onEmptyProtected?.(first.number)
+      return true
+    }
+  }
+  const nextPrefix = prefix ? classroomContinuationPrefix(state, first, isProtectedH3) : "- "
   const changes = []
   const trimmedFirst = first.text.trim()
   let prefixAdded = 0

@@ -242,6 +242,310 @@ const protectedH3Offsets = StateField.define({
   }
 })
 const isProtectedH3 = (state, row) => state.field(protectedH3Offsets, false)?.has(state.doc.line(row).from) ?? false
+const hasKPTag = (state, row) => {
+  if (!state || row < 1 || row > state.doc.lines) return false
+  const text = state.doc.line(row).text
+  return text.includes("<!--") && parseKPTag(text) !== null
+}
+const isProtectedDeletionRow = (state, row) => isProtectedH3(state, row) || hasKPTag(state, row)
+
+let lastKPBadgeDiagKey = ""
+let protectedFocusState = {
+  row: 0, h3: false, kp: "-", kind: "",
+  enteredBody: "", enteredText: "",
+  isEmpty: false, alertOpen: false, suppressingLeave: false
+}
+let lastHostEmptyKey = ""
+
+function clipDiagText(text, maxLen = 96) {
+  const s = text.length > maxLen ? text.slice(0, maxLen) + "…" : text
+  return JSON.stringify(s)
+}
+
+function inspectProtectedLine(state, row) {
+  if (!state || row < 1 || row > state.doc.lines) return null
+  const line = state.doc.line(row)
+  const h3 = isProtectedH3(state, row)
+  const kp = line.text.includes("<!--") ? parseKPTag(line.text) : null
+  const prefix = classroomMarker(state, line)
+  const prefixLen = prefix ? prefix.length : 0
+  const kpFrom = kp ? kp.from : -1
+  const visualEnd = kp ? kp.from : line.text.length
+  const bodyEnd = kp ? Math.max(prefixLen, kp.from) : line.text.length
+  const body = line.text.slice(Math.min(prefixLen, bodyEnd), bodyEnd)
+  return {
+    row,
+    h3,
+    kp: kp ? `L${kp.level}` : "-",
+    kind: h3 ? "h3" : (kp ? "kp" : ""),
+    isProtected: h3 || Boolean(kp),
+    prefixLen,
+    kpFrom,
+    visualEnd,
+    overlap: kp ? kp.from < prefixLen : false,
+    body,
+    bodyLen: body.trim().length,
+    emptyBody: body.trim().length === 0,
+    text: line.text
+  }
+}
+
+function sendProtectedDiag(event, detail) {
+  send({kind: "protectedDiag", epoch, event, detail})
+}
+
+function syncProtectedEmptyHostState() {
+  const active = protectedFocusState.isEmpty && protectedFocusState.row > 0 && Boolean(protectedFocusState.enteredText)
+  const key = active ? `${protectedFocusState.row}|${protectedFocusState.kind}|${protectedFocusState.enteredText}` : "none"
+  if (key === lastHostEmptyKey) return
+  lastHostEmptyKey = key
+  send({
+    kind: "protectedEmptyState",
+    epoch,
+    isEmpty: active,
+    row: active ? protectedFocusState.row : 0,
+    nodeKind: active ? protectedFocusState.kind : "",
+    enteredText: active ? protectedFocusState.enteredText : ""
+  })
+}
+
+function notifyProtectedDeletionBlocked(row = 0) {
+  const state = editor?.state
+  const resolvedRow = row || (state ? state.doc.lineAt(Math.max(0, Math.min(state.selection.main.head, state.doc.length))).number : 0)
+  const info = state && resolvedRow ? inspectProtectedLine(state, resolvedRow) : null
+  const isKPOnly = info ? (!info.h3 && info.kp !== "-") : false
+  sendProtectedDiag("deleteBlocked",
+    `kind=${isKPOnly ? "kp" : "h3"} row=${resolvedRow} h3=${info?.h3 ? 1 : 0} kp=${info?.kp ?? "-"} text=${clipDiagText(info?.text ?? "")}`)
+  send({kind: isKPOnly ? "protectedKPBackspaceBlocked" : "protectedH3BackspaceBlocked", epoch})
+}
+
+function focusProtectedRow(view, row) {
+  if (!view || row < 1 || row > view.state.doc.lines) return
+  const line = view.state.doc.line(row)
+  const info = inspectProtectedLine(view.state, row)
+  const caret = line.from + (info ? Math.min(info.prefixLen, info.visualEnd) : 0)
+  protectedFocusState.suppressingLeave = true
+  try {
+    view.dispatch({
+      selection: EditorSelection.cursor(caret),
+      userEvent: "select.protected.lock",
+      scrollIntoView: true
+    })
+    view.focus()
+  } finally {
+    protectedFocusState.suppressingLeave = false
+  }
+}
+
+function triggerProtectedEmptyAlert(view, row, kind) {
+  if (!view || row < 1 || row > view.state.doc.lines) return
+  const alreadyOpen = protectedFocusState.alertOpen
+  protectedFocusState.alertOpen = true
+  protectedFocusState.isEmpty = true
+  syncProtectedEmptyHostState()
+  focusProtectedRow(view, row)
+  if (alreadyOpen) return
+  sendProtectedDiag("emptyBlocked",
+    `kind=${kind} row=${row} enteredBody=${clipDiagText(protectedFocusState.enteredBody, 48)}`)
+  send({
+    kind: "protectedEmptyBlocked",
+    epoch,
+    row,
+    nodeKind: kind,
+    enteredBody: protectedFocusState.enteredBody,
+    enteredText: protectedFocusState.enteredText
+  })
+}
+
+function restoreProtectedEmptyRow(view, reason) {
+  if (!view) return false
+  const {row, enteredText, kind} = protectedFocusState
+  if (!enteredText || row < 1 || row > view.state.doc.lines) {
+    protectedFocusState.isEmpty = false
+    protectedFocusState.alertOpen = false
+    syncProtectedEmptyHostState()
+    return false
+  }
+  const info = inspectProtectedLine(view.state, row)
+  if (!info?.isProtected || !info.emptyBody) {
+    protectedFocusState.isEmpty = false
+    protectedFocusState.alertOpen = false
+    syncProtectedEmptyHostState()
+    return false
+  }
+  const line = view.state.doc.line(row)
+  const restoredKP = enteredText.includes("<!--") ? parseKPTag(enteredText) : null
+  const caretOffset = restoredKP ? restoredKP.from : enteredText.length
+  protectedFocusState.suppressingLeave = true
+  try {
+    view.dispatch({
+      changes: {from: line.from, to: line.to, insert: enteredText},
+      selection: EditorSelection.cursor(line.from + caretOffset),
+      userEvent: "input.protected.restore",
+      scrollIntoView: false
+    })
+  } finally {
+    protectedFocusState.suppressingLeave = false
+  }
+  protectedFocusState.isEmpty = false
+  protectedFocusState.alertOpen = false
+  syncProtectedEmptyHostState()
+  sendProtectedDiag("emptyRestored",
+    `reason=${reason} kind=${kind} row=${row} text=${clipDiagText(enteredText)}`)
+  return true
+}
+
+const protectedDiagExtension = [
+  EditorView.updateListener.of(update => {
+    if (!classroomHierarchy || protectedFocusState.suppressingLeave) return
+    const {startState, state, view} = update
+    const prevHead = startState.selection.main.head
+    const curHead = state.selection.main.head
+    const prevLine = startState.doc.lineAt(Math.max(0, Math.min(prevHead, startState.doc.length)))
+    const curLine = state.doc.lineAt(Math.max(0, Math.min(curHead, state.doc.length)))
+    const prevCol = prevHead - prevLine.from
+    const curCol = curHead - curLine.from
+    const prevInfo = inspectProtectedLine(startState, prevLine.number)
+    const curInfo = inspectProtectedLine(state, curLine.number)
+
+    if (update.docChanged) {
+      const userEvent = update.transactions.map(tr => tr.annotation(Transaction.userEvent)).filter(Boolean).join("+") || "edit"
+      const composing = view.composing ? 1 : 0
+      if (prevInfo?.isProtected || curInfo?.isProtected) {
+        const mappedPrevRow = startState.doc.lines >= prevLine.number
+          ? state.doc.lineAt(Math.max(0, Math.min(update.changes.mapPos(prevLine.from, 1), state.doc.length))).number
+          : curLine.number
+        const targetAfter = mappedPrevRow === curLine.number ? curInfo : inspectProtectedLine(state, mappedPrevRow)
+        const a = prevInfo
+        const b = targetAfter ?? curInfo
+        sendProtectedDiag("edit",
+          `ev=${userEvent} comp=${composing} row=${a.row}->${b.row} h3=${a.h3 ? 1 : 0}->${b.h3 ? 1 : 0} kp=${a.kp}->${b.kp}` +
+          ` col=${prevCol}->${curCol} pfx=${a.prefixLen}->${b.prefixLen} kpFrom=${a.kpFrom}->${b.kpFrom}` +
+          ` vEnd=${a.visualEnd}->${b.visualEnd} bodyLen=${a.bodyLen}->${b.bodyLen}` +
+          ` empty=${b.emptyBody ? 1 : 0} ovlp=${b.overlap ? 1 : 0}` +
+          ` before=${clipDiagText(a.text)} after=${clipDiagText(b.text)}`)
+      }
+      if (curInfo?.isProtected) {
+        if (protectedFocusState.row !== curLine.number || (!protectedFocusState.enteredText && !aEmpty(prevInfo))) {
+          const snapshotSource = (prevInfo?.isProtected && prevInfo.row === curLine.number && !prevInfo.emptyBody)
+            ? prevInfo : (!curInfo.emptyBody ? curInfo : null)
+          protectedFocusState.row = curLine.number
+          protectedFocusState.h3 = curInfo.h3
+          protectedFocusState.kp = curInfo.kp
+          protectedFocusState.kind = curInfo.kind
+          if (snapshotSource) {
+            protectedFocusState.enteredBody = snapshotSource.body
+            protectedFocusState.enteredText = snapshotSource.text
+          }
+        } else {
+          protectedFocusState.h3 = curInfo.h3
+          protectedFocusState.kp = curInfo.kp
+          protectedFocusState.kind = curInfo.kind
+          if (userEvent.includes("input.kp") && !curInfo.emptyBody) {
+            protectedFocusState.enteredBody = curInfo.body
+            protectedFocusState.enteredText = curInfo.text
+          }
+        }
+        protectedFocusState.isEmpty = curInfo.emptyBody
+        if (!curInfo.emptyBody) protectedFocusState.alertOpen = false
+        syncProtectedEmptyHostState()
+      } else if (protectedFocusState.row === curLine.number) {
+        protectedFocusState = {
+          row: curLine.number, h3: false, kp: "-", kind: "",
+          enteredBody: "", enteredText: "",
+          isEmpty: false, alertOpen: false, suppressingLeave: false
+        }
+        syncProtectedEmptyHostState()
+      }
+    }
+
+    if (prevLine.number !== curLine.number) {
+      if (protectedFocusState.row === prevLine.number && (protectedFocusState.h3 || protectedFocusState.kp !== "-")) {
+        const leaveRow = Math.min(prevLine.number, state.doc.lines)
+        const leaveInfo = inspectProtectedLine(state, leaveRow)
+        if (leaveInfo?.isProtected && leaveInfo.emptyBody && !update.docChanged) {
+          sendProtectedDiag("focusLeaveBlocked",
+            `fromRow=${prevLine.number} toRow=${curLine.number} kind=${leaveInfo.kind}` +
+            ` enteredBody=${clipDiagText(protectedFocusState.enteredBody, 48)} text=${clipDiagText(leaveInfo.text)}`)
+          queueMicrotask(() => {
+            if (editor === view) triggerProtectedEmptyAlert(view, leaveRow, leaveInfo.kind)
+          })
+          return
+        }
+        sendProtectedDiag("focusLeave",
+          `fromRow=${prevLine.number} toRow=${curLine.number} h3=${leaveInfo?.h3 ? 1 : 0} kp=${leaveInfo?.kp ?? "-"}` +
+          ` empty=${leaveInfo?.emptyBody ? 1 : 0} enteredBody=${clipDiagText(protectedFocusState.enteredBody, 48)}` +
+          ` leaveBody=${clipDiagText(leaveInfo?.body ?? "", 48)} text=${clipDiagText(leaveInfo?.text ?? "")}`)
+      }
+      if (curInfo?.isProtected) {
+        protectedFocusState = {
+          row: curLine.number,
+          h3: curInfo.h3,
+          kp: curInfo.kp,
+          kind: curInfo.kind,
+          enteredBody: curInfo.emptyBody ? "" : curInfo.body,
+          enteredText: curInfo.emptyBody ? "" : curInfo.text,
+          isEmpty: curInfo.emptyBody,
+          alertOpen: false,
+          suppressingLeave: false
+        }
+        syncProtectedEmptyHostState()
+        sendProtectedDiag("focusEnter",
+          `row=${curLine.number} h3=${curInfo.h3 ? 1 : 0} kp=${curInfo.kp} col=${curCol}` +
+          ` pfx=${curInfo.prefixLen} kpFrom=${curInfo.kpFrom} empty=${curInfo.emptyBody ? 1 : 0}` +
+          ` enteredBody=${clipDiagText(curInfo.body, 48)} text=${clipDiagText(curInfo.text)}`)
+      } else {
+        protectedFocusState = {
+          row: curLine.number, h3: false, kp: "-", kind: "",
+          enteredBody: "", enteredText: "",
+          isEmpty: false, alertOpen: false, suppressingLeave: false
+        }
+        syncProtectedEmptyHostState()
+      }
+    } else if (update.selectionSet && !update.docChanged && curInfo?.isProtected) {
+      if (protectedFocusState.row !== curLine.number) {
+        protectedFocusState = {
+          row: curLine.number,
+          h3: curInfo.h3,
+          kp: curInfo.kp,
+          kind: curInfo.kind,
+          enteredBody: curInfo.emptyBody ? "" : curInfo.body,
+          enteredText: curInfo.emptyBody ? "" : curInfo.text,
+          isEmpty: curInfo.emptyBody,
+          alertOpen: false,
+          suppressingLeave: false
+        }
+        syncProtectedEmptyHostState()
+      }
+      if (curCol < curInfo.prefixLen || curInfo.overlap || curInfo.emptyBody) {
+        sendProtectedDiag("selAnomaly",
+          `row=${curLine.number} h3=${curInfo.h3 ? 1 : 0} kp=${curInfo.kp} col=${prevCol}->${curCol}` +
+          ` pfx=${curInfo.prefixLen} kpFrom=${curInfo.kpFrom} vEnd=${curInfo.visualEnd}` +
+          ` empty=${curInfo.emptyBody ? 1 : 0} ovlp=${curInfo.overlap ? 1 : 0} text=${clipDiagText(curInfo.text)}`)
+      }
+    }
+  }),
+  EditorView.domEventObservers({
+    blur(_event, view) {
+      if (!classroomHierarchy) return
+      const curLine = view.state.doc.lineAt(view.state.selection.main.head)
+      const info = inspectProtectedLine(view.state, curLine.number)
+      if (!info?.isProtected) return
+      sendProtectedDiag("editorBlur",
+        `row=${curLine.number} h3=${info.h3 ? 1 : 0} kp=${info.kp} comp=${view.composing ? 1 : 0}` +
+        ` empty=${info.emptyBody ? 1 : 0} alertOpen=${protectedFocusState.alertOpen ? 1 : 0}` +
+        ` enteredBody=${clipDiagText(protectedFocusState.enteredBody, 48)}` +
+        ` curBody=${clipDiagText(info.body, 48)} text=${clipDiagText(info.text)}`)
+      if (info.emptyBody && !protectedFocusState.alertOpen && protectedFocusState.enteredText) {
+        restoreProtectedEmptyRow(view, "blur")
+      }
+    }
+  })
+]
+
+function aEmpty(info) {
+  return !info || info.emptyBody
+}
 const protectedTableHeaderOffsets = StateField.define({
   create: () => [],
   update(offsets, tr) {
@@ -352,7 +656,7 @@ const singleListTableHeaderOffsets = doc => {
   return offsets
 }
 const deleteClassroomLine = view => classroomBackspace(
-  view, isProtectedH3, () => send({kind: "protectedH3BackspaceBlocked", epoch})
+  view, isProtectedDeletionRow, row => notifyProtectedDeletionBlocked(row)
 )
 const deleteTableLine = view => tableBackspace(view, isProtectedTableHeader)
 let classroomHierarchy = false
@@ -1877,6 +2181,19 @@ const preview = ViewPlugin.fromClass(class {
           if (kpShowInEditor) {
             const prefixLen = classroomMarker(state, line)?.length ?? 0
             const badgePos = Math.min(line.from + prefixLen, line.from + kp.from)
+            const bodyEnd = Math.max(prefixLen, kp.from)
+            const emptyBody = line.text.slice(Math.min(prefixLen, bodyEnd), bodyEnd).trim().length === 0
+            const overlap = kp.from < prefixLen
+            if (overlap || emptyBody) {
+              const diagKey = `${line.number}|${prefixLen}|${kp.from}|${badgePos - line.from}|${line.text}`
+              if (diagKey !== lastKPBadgeDiagKey) {
+                lastKPBadgeDiagKey = diagKey
+                sendProtectedDiag("kpBadgeState",
+                  `row=${line.number} kp=L${kp.level} pfx=${prefixLen} kpFrom=${kp.from}` +
+                  ` badgeCol=${badgePos - line.from} ovlp=${overlap ? 1 : 0} empty=${emptyBody ? 1 : 0}` +
+                  ` text=${clipDiagText(line.text)}`)
+              }
+            }
             const label = kpLabels[kp.level] || (kp.level + "级")
             result.push(Decoration.widget({
               widget: new KnowledgePointBadgeWidget(kp.level, label, kp.uuid),
@@ -2126,9 +2443,18 @@ function createMosaicEditor(parent, doc, bridge) {
     extensions: [
       mosaicSource.of(bridge),
       Prec.highest(keymap.of([
-        {key: "Enter", run: onRoot(view => classroomEnter(view, isProtectedH3), true),
-         shift: onRoot(view => classroomEnter(view, isProtectedH3), true)},
-        {key: "Mod-Enter", run: onRoot(view => classroomEnter(view, isProtectedH3), true)},
+        {key: "Enter", run: onRoot(view => classroomEnter(view, isProtectedH3, isProtectedDeletionRow, row => {
+          const info = inspectProtectedLine(view.state, row)
+          if (info) triggerProtectedEmptyAlert(view, row, info.kind)
+        }), true),
+         shift: onRoot(view => classroomEnter(view, isProtectedH3, isProtectedDeletionRow, row => {
+          const info = inspectProtectedLine(view.state, row)
+          if (info) triggerProtectedEmptyAlert(view, row, info.kind)
+        }), true)},
+        {key: "Mod-Enter", run: onRoot(view => classroomEnter(view, isProtectedH3, isProtectedDeletionRow, row => {
+          const info = inspectProtectedLine(view.state, row)
+          if (info) triggerProtectedEmptyAlert(view, row, info.kind)
+        }), true)},
         {key: "ArrowLeft", run: onRoot(classroomLeft)},
         {key: "Backspace", run: onRoot(deleteClassroomLine)},
         {key: "Mod-z", run: onRoot(undo), shift: onRoot(redo)},
@@ -2361,6 +2687,13 @@ window.immersive = {
     epoch = nextEpoch
     lastScrollLine = undefined
     lastScrollInset = undefined
+    lastKPBadgeDiagKey = ""
+    lastHostEmptyKey = ""
+    protectedFocusState = {
+      row: 0, h3: false, kp: "-", kind: "",
+      enteredBody: "", enteredText: "",
+      isEmpty: false, alertOpen: false, suppressingLeave: false
+    }
     menuSelection = undefined
     openingViewport = {line, inset}
     clearActiveReveal()
@@ -2397,11 +2730,21 @@ window.immersive = {
         classroomHierarchy ? [
           protectedH3Offsets.init(state => offsetsForProtectedH3Rows(state.doc, protectedRows)),
           protectKnowledgePoints(),
-          protectClassroomHierarchy(isProtectedH3, () => send({kind: "protectedH3BackspaceBlocked", epoch})),
+          protectClassroomHierarchy(isProtectedDeletionRow, row => notifyProtectedDeletionBlocked(row)),
+          protectedDiagExtension,
           Prec.highest(keymap.of([
-            {key: "Enter", run: view => classroomEnter(view, isProtectedH3),
-             shift: view => classroomEnter(view, isProtectedH3)},
-            {key: "Mod-Enter", run: view => classroomEnter(view, isProtectedH3)},
+            {key: "Enter", run: view => classroomEnter(view, isProtectedH3, isProtectedDeletionRow, row => {
+              const info = inspectProtectedLine(view.state, row)
+              if (info) triggerProtectedEmptyAlert(view, row, info.kind)
+            }),
+             shift: view => classroomEnter(view, isProtectedH3, isProtectedDeletionRow, row => {
+              const info = inspectProtectedLine(view.state, row)
+              if (info) triggerProtectedEmptyAlert(view, row, info.kind)
+            })},
+            {key: "Mod-Enter", run: view => classroomEnter(view, isProtectedH3, isProtectedDeletionRow, row => {
+              const info = inspectProtectedLine(view.state, row)
+              if (info) triggerProtectedEmptyAlert(view, row, info.kind)
+            })},
             {key: "ArrowLeft", run: classroomLeft}
           ])),
           Prec.highest(keymap.of([{key: "Backspace", run: deleteClassroomLine}])),
@@ -2830,6 +3173,20 @@ window.immersive = {
         editor.dispatch({effects: setProtectedH3Rows.of(lines)})
       }
     })
+  },
+  resolveProtectedEmpty(action, sourceEpoch) {
+    if (!classroomHierarchy || !editor || sourceEpoch !== epoch) return
+    protectedFocusState.alertOpen = false
+    if (action === "restore") {
+      restoreProtectedEmptyRow(editor, "alertRestore")
+      editor.focus()
+      return
+    }
+    if (protectedFocusState.row >= 1 && protectedFocusState.row <= editor.state.doc.lines) {
+      focusProtectedRow(editor, protectedFocusState.row)
+    } else {
+      editor.focus()
+    }
   },
   flushPerf() {
     return flushPerfDiagnostics(true)

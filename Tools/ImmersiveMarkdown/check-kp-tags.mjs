@@ -6,13 +6,15 @@ import {GFM} from "@lezer/markdown"
 import {
   classroomBackspace,
   classroomEnter,
+  classroomMarker,
   protectClassroomHierarchy
 } from "./hierarchy.js"
 import {
   parseKPTag,
   protectKnowledgePoints,
   setKnowledgePointLevel,
-  stripKPTags
+  stripKPTags,
+  visualLineEnd
 } from "./kp-tags.js"
 import {lastOrdinaryReuseInfo, ordinaryReuse, trackOrdinaryEdit} from "./ordinary-incremental.js"
 
@@ -176,6 +178,70 @@ function makeView(doc, extra = []) {
   const nodes = t => { const out = []; t.iterate({enter(n) { out.push([n.name, n.from, n.to]) }}); return out }
   assert.deepEqual(nodes(actual), nodes(parser.parse(v.state.doc.toString())))
   assert.equal(lastOrdinaryReuseInfo().hit, true)
+}
+
+// 7. Deleting KP heading body to empty keeps prefix/KP boundary disjoint and retyping stays H5
+{
+  const id = "FB6CD24E-ED2F-46D6-BBBA-FABBCD5A7287"
+  const v = makeView(`##### 方 <!-- kp:${id}:L3 -->`)
+  v.dispatch({changes: {from: 6, to: 7, insert: ""}, selection: EditorSelection.cursor(6), userEvent: "delete.backward"})
+  const line = v.state.doc.line(1)
+  const prefix = classroomMarker(v.state, line)
+  const tag = parseKPTag(line.text)
+  assert.equal(prefix, "##### ")
+  assert.equal(tag.from, 6)
+  assert.equal(visualLineEnd(line), 6)
+  assert.ok(tag.from >= prefix.length)
+  v.dispatch({changes: {from: 6, to: 6, insert: "s"}, selection: EditorSelection.cursor(7), userEvent: "input.type"})
+  v.dispatch({changes: {from: 7, to: 7, insert: "d"}, selection: EditorSelection.cursor(8), userEvent: "input.type"})
+  assert.equal(v.state.doc.line(1).text, `##### sd <!-- kp:${id}:L3 -->`)
+}
+
+// 8. KP rows are deletion-protected and empty KP rows block Enter while non-empty H5 KP keeps H5 on Enter
+{
+  const id = "AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE"
+  let blockedDeletes = 0
+  let blockedEmptyEnters = 0
+  const isKPProtected = (state, row) => parseKPTag(state.doc.line(row).text) !== null
+  const view = {
+    composing: false,
+    state: EditorState.create({
+      doc: `##### 上一行\n##### 方程 <!-- kp:${id}:L3 -->\n- 下一行`,
+      extensions: [
+        EditorState.lineSeparator.of("\n"),
+        protectKnowledgePoints(),
+        protectClassroomHierarchy(isKPProtected, () => { blockedDeletes += 1 }),
+        markdown({extensions: [GFM, {remove: ["IndentedCode"]}]})
+      ]
+    }),
+    dispatch(spec) { this.state = this.state.update(spec).state }
+  }
+  const line2 = view.state.doc.line(2)
+  view.dispatch({selection: EditorSelection.cursor(line2.from + 6)})
+  assert.equal(classroomBackspace(view, isKPProtected, () => { blockedDeletes += 1 }), true)
+  assert.equal(blockedDeletes, 1)
+  assert.equal(view.state.doc.lines, 3)
+
+  // Cross-line selection delete covering KP row is blocked
+  view.dispatch({selection: EditorSelection.range(view.state.doc.line(1).from + 6, view.state.doc.line(3).to)})
+  view.dispatch({changes: {from: view.state.selection.main.from, to: view.state.selection.main.to, insert: ""}, userEvent: "delete.backward"})
+  assert.equal(blockedDeletes, 2)
+  assert.equal(view.state.doc.lines, 3)
+
+  // Empty KP row blocks Enter
+  const l2Now = view.state.doc.line(2)
+  view.dispatch({selection: EditorSelection.cursor(l2Now.from + 8)})
+  view.dispatch({changes: {from: l2Now.from + 6, to: l2Now.from + 8, insert: ""}, selection: EditorSelection.cursor(l2Now.from + 6), userEvent: "delete.backward"})
+  assert.equal(classroomEnter(view, () => false, isKPProtected, () => { blockedEmptyEnters += 1 }), true)
+  assert.equal(blockedEmptyEnters, 1)
+  assert.equal(view.state.doc.lines, 3)
+
+  // Non-empty H5 KP row continues as H5 (not H4) on Enter
+  const l2Empty = view.state.doc.line(2)
+  view.dispatch({changes: {from: l2Empty.from + 6, to: l2Empty.from + 6, insert: "新题"}, selection: EditorSelection.cursor(l2Empty.from + 8), userEvent: "input.type"})
+  assert.equal(classroomEnter(view, () => false, isKPProtected, () => { blockedEmptyEnters += 1 }), true)
+  assert.equal(view.state.doc.lines, 4)
+  assert.equal(view.state.doc.line(3).text, "##### ")
 }
 
 console.log("PASS: all 0-4 knowledge point protocol, editing protection, and incremental reuse checks passed")

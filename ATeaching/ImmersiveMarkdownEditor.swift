@@ -112,6 +112,7 @@ final class ImmersiveEditDiagnostics {
     private var swiftAggregates: [String: Aggregate] = [:]
     private var swiftSlow: [String] = []
     private var hierarchyEntries: [String] = []
+    private var protectedDiagEntries: [String] = []
     private var pendingExport: Task<Void, Never>?
     private var hangTimer: DispatchSourceTimer?
     private var historyLoaded = false
@@ -197,6 +198,7 @@ final class ImmersiveEditDiagnostics {
         swiftAggregates = [:]
         swiftSlow = []
         hierarchyEntries = []
+        protectedDiagEntries = []
         sessionMergedCounts = [:]
         pendingExport?.cancel()
         pendingExport = nil
@@ -262,6 +264,14 @@ final class ImmersiveEditDiagnostics {
         let line = "- [\(isoFormatter.string(from: Date()))] \(event) \(detail)"
         hierarchyEntries.append(line)
         if hierarchyEntries.count > 40 { hierarchyEntries.removeFirst(hierarchyEntries.count - 40) }
+        markDirty()
+    }
+
+    func recordProtected(event: String, detail: String) {
+        guard configured else { return }
+        let line = "- [\(isoFormatter.string(from: Date()))] \(event) \(detail)"
+        protectedDiagEntries.append(line)
+        if protectedDiagEntries.count > 80 { protectedDiagEntries.removeFirst(protectedDiagEntries.count - 80) }
         markDirty()
     }
 
@@ -606,6 +616,12 @@ final class ImmersiveEditDiagnostics {
             lines.append(contentsOf: hierarchyEntries)
             lines.append("")
         }
+        if !protectedDiagEntries.isEmpty {
+            lines.append("## 知识点与受保护节点编辑诊断（最近 80 条）")
+            lines.append("")
+            lines.append(contentsOf: protectedDiagEntries)
+            lines.append("")
+        }
         return lines.joined(separator: "\n") + "\n"
     }
 }
@@ -646,6 +662,8 @@ struct ImmersiveMarkdownEditor: View {
     var lessonPlanSourceReady = true
     var lessonDocument: TeachingMarkdownLabDocument? = nil
     var onProtectedH3EditBlocked: ((Bool) -> Void)? = nil
+    var onProtectedKPDeleteBlocked: (() -> Void)? = nil
+    var onProtectedEmptyBlocked: ((String, Int, String, @escaping (String) -> Void) -> Void)? = nil
     var onRequestPackageDelete: ((Int) -> Bool)? = nil
     var onRequestMotherDeleteLine: ((Int) -> Void)? = nil
     var onScroll: (Int) -> Void
@@ -669,6 +687,8 @@ struct ImmersiveMarkdownEditor: View {
                 isLessonLab: isLessonLab, isLessonPlanMother: isLessonPlanMother, isSingleListTable: isSingleListTable,
                 lessonPlanOpenID: lessonPlanOpenID, lessonPlanSourceReady: lessonPlanSourceReady,
                 lessonDocument: lessonDocument, onProtectedH3EditBlocked: onProtectedH3EditBlocked,
+                onProtectedKPDeleteBlocked: onProtectedKPDeleteBlocked,
+                onProtectedEmptyBlocked: onProtectedEmptyBlocked,
                 onRequestPackageDelete: onRequestPackageDelete,
                 onRequestMotherDeleteLine: onRequestMotherDeleteLine,
                 onScroll: onScroll, onFailure: { failed = true }
@@ -758,6 +778,8 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
     let lessonPlanSourceReady: Bool
     let lessonDocument: TeachingMarkdownLabDocument?
     let onProtectedH3EditBlocked: ((Bool) -> Void)?
+    let onProtectedKPDeleteBlocked: (() -> Void)?
+    let onProtectedEmptyBlocked: ((String, Int, String, @escaping (String) -> Void) -> Void)?
     let onRequestPackageDelete: ((Int) -> Bool)?
     let onRequestMotherDeleteLine: ((Int) -> Void)?
     let onScroll: (Int) -> Void
@@ -834,6 +856,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
         private var openedSource = false
         private var openReportTimeout: Task<Void, Never>?
         private var hierarchyDiagEntries: [String] = []
+        private var pendingEmptyProtectedRow: (row: Int, nodeKind: String, enteredText: String)?
 
         init(_ parent: ImmersiveMarkdownSurface) {
             self.parent = parent
@@ -856,7 +879,56 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
         }
 
         @objc private func saveViewportOnExit(_ notification: Notification) {
+            if restoreEmptyProtectedRowIfNeeded(reason: "appExit") {
+                parent.commitBridge.commitPendingText()
+            }
             if viewportSaveTask != nil { saveViewport() }
+        }
+
+        private func lineRange(forOneBasedRow targetRow: Int, in text: NSString) -> NSRange? {
+            guard targetRow >= 1 else { return nil }
+            var currentRow = 1
+            var location = 0
+            let length = text.length
+            while location <= length {
+                var lineEnd = 0
+                var contentsEnd = 0
+                text.getLineStart(nil, end: &lineEnd, contentsEnd: &contentsEnd, for: NSRange(location: min(location, length), length: 0))
+                if currentRow == targetRow {
+                    return NSRange(location: location, length: max(0, contentsEnd - location))
+                }
+                if lineEnd <= location || lineEnd >= length { break }
+                location = lineEnd
+                currentRow += 1
+            }
+            return nil
+        }
+
+        private func isEmptyProtectedLineText(_ line: String) -> Bool {
+            var body = line
+            if let kpRange = body.range(of: #"[ \t]*<!--\s*kp:[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}:L[0-4]\s*-->[ \t]*$"#, options: .regularExpression) {
+                body.removeSubrange(kpRange)
+            }
+            if let prefixRange = body.range(of: #"^[ \t]*(?:#{1,6}(?:[ \t]+|$)|(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)|(?:>[ \t]*)+)"#, options: .regularExpression) {
+                body.removeSubrange(prefixRange)
+            }
+            return body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+
+        @discardableResult
+        private func restoreEmptyProtectedRowIfNeeded(reason: String) -> Bool {
+            guard let pending = pendingEmptyProtectedRow, !pending.enteredText.isEmpty else { return false }
+            pendingEmptyProtectedRow = nil
+            guard let range = lineRange(forOneBasedRow: pending.row, in: editableSource) else { return false }
+            let currentLine = editableSource.substring(with: range)
+            guard isEmptyProtectedLineText(currentLine) else { return false }
+            editableSource.replaceCharacters(in: range, with: pending.enteredText)
+            parent.commitBridge.markDirty()
+            ImmersiveEditDiagnostics.shared.recordProtected(
+                event: "swiftRestore",
+                detail: "reason=\(reason) kind=\(pending.nodeKind) row=\(pending.row)"
+            )
+            return true
         }
 
         private func saveViewport() {
@@ -931,6 +1003,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
             if !openedSource, let id = parent.lessonPlanOpenID {
                 LessonPlanOpenDiagnostics.exportAutomatically(id)
             }
+            _ = restoreEmptyProtectedRowIfNeeded(reason: "close")
             parent.commitBridge.commitPendingText()
             webView?.configuration.userContentController.removeScriptMessageHandler(forName: "immersive")
             webView?.navigationDelegate = nil
@@ -1176,6 +1249,41 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 parent.onProtectedH3EditBlocked?(kind == "protectedH3BackspaceBlocked")
                 return
             }
+            if kind == "protectedKPBackspaceBlocked" {
+                parent.onProtectedKPDeleteBlocked?()
+                return
+            }
+            if kind == "protectedEmptyState" {
+                let isEmpty = data["isEmpty"] as? Bool ?? false
+                let row = data["row"] as? Int ?? 0
+                let nodeKind = data["nodeKind"] as? String ?? ""
+                let enteredText = data["enteredText"] as? String ?? ""
+                if isEmpty, row > 0, !enteredText.isEmpty {
+                    pendingEmptyProtectedRow = (row: row, nodeKind: nodeKind, enteredText: enteredText)
+                } else {
+                    pendingEmptyProtectedRow = nil
+                }
+                return
+            }
+            if kind == "protectedEmptyBlocked" {
+                let nodeKind = data["nodeKind"] as? String ?? "h3"
+                let row = data["row"] as? Int ?? 0
+                let enteredBody = data["enteredBody"] as? String ?? ""
+                let enteredText = data["enteredText"] as? String ?? ""
+                if row > 0, !enteredText.isEmpty {
+                    pendingEmptyProtectedRow = (row: row, nodeKind: nodeKind, enteredText: enteredText)
+                }
+                let alertEpoch = epoch
+                parent.onProtectedEmptyBlocked?(nodeKind, row, enteredBody) { [weak self] action in
+                    guard let self, self.epoch == alertEpoch else { return }
+                    if action == "restore" {
+                        self.pendingEmptyProtectedRow = nil
+                    }
+                    self.send("window.immersive.resolveProtectedEmpty(action, epoch)",
+                              ["action": action, "epoch": alertEpoch])
+                }
+                return
+            }
             #if os(macOS)
             if kind == "menu" { showMenu(data, target: insertionTarget(from: data)) }
             if kind == "pasteImage", let target = insertionTarget(from: data) {
@@ -1196,6 +1304,12 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
             }
             if kind == "perfDiag" {
                 ImmersiveEditDiagnostics.shared.recordJS(data)
+                return
+            }
+            if kind == "protectedDiag" {
+                let event = data["event"] as? String ?? "event"
+                let detail = data["detail"] as? String ?? ""
+                ImmersiveEditDiagnostics.shared.recordProtected(event: event, detail: detail)
                 return
             }
             if kind == "hierarchyDiag", parent.isLessonLab {

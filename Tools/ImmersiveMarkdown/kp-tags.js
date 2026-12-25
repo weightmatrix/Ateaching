@@ -5,6 +5,13 @@ import {perf} from "./perf-diagnostics.js"
 export const kpTrailingPattern = /[ \t]*<!--\s*kp:([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}):L([0-4])\s*-->[ \t]*$/
 export const kpInlinePattern = /[ \t]*<!--\s*kp:([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}):L([0-4])\s*-->/g
 const ateachingH3Pattern = /^[ \t]*<!--[\t ]*ateaching-h3\b[^\r\n]*-->[ \t]*$/
+const minimalBlockPrefixPattern = /^[ \t]*(?:#{1,6}[ \t]|(?:[-+*]|\d{1,9}[.)])[ \t]|(?:>[ \t]?)+)/
+const bareBlockPrefixPattern = /^[ \t]*(?:#{1,6}|[-+*]|\d{1,9}[.)]|>+)$/
+
+export function minimalBlockPrefixLength(lineText) {
+  const m = minimalBlockPrefixPattern.exec(lineText)
+  return m ? m[0].length : 0
+}
 
 export function generateKPUUID() {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -25,10 +32,14 @@ export function generateKPUUID() {
 export function parseKPTag(lineText) {
   const match = kpTrailingPattern.exec(lineText)
   if (!match) return null
+  const minPrefix = minimalBlockPrefixLength(lineText)
+  const commentIndex = lineText.indexOf("<!--", match.index)
+  // Keep at least the mandatory space of a leading block prefix (e.g. "##### ") outside the KP tag range.
+  const from = Math.min(commentIndex >= 0 ? commentIndex : match.index, Math.max(match.index, minPrefix))
   return {
     uuid: match[1].toUpperCase(),
     level: Number(match[2]),
-    from: match.index,
+    from,
     to: lineText.length,
     raw: ` <!-- kp:${match[1].toUpperCase()}:L${match[2]} -->`
   }
@@ -180,6 +191,7 @@ export const protectKnowledgePoints = () => EditorState.transactionFilter.of(tr 
   if (tr.annotation(Transaction.remote) || tr.isUserEvent("undo") || tr.isUserEvent("redo") ||
       tr.isUserEvent("input.kp") || tr.isUserEvent("input.classroom.normalize") ||
       tr.isUserEvent("delete.classroom.line") || tr.isUserEvent("input.classroom.enter") ||
+      tr.isUserEvent("input.protected.restore") ||
       tr.isUserEvent("input.image") || tr.isUserEvent("input.package")) {
     return tr
   }
@@ -285,7 +297,8 @@ export const protectKnowledgePoints = () => EditorState.transactionFilter.of(tr 
       const firstMatch = matches[0]
       const kept = ` <!-- kp:${firstMatch[1].toUpperCase()}:L${firstMatch[2]} -->`
       const cleaned = line.text.replace(kpInlinePattern, "").replace(/[ \t]+$/, "")
-      const replacement = cleaned ? cleaned + kept : ""
+      const padded = bareBlockPrefixPattern.test(cleaned) ? cleaned + " " : cleaned
+      const replacement = padded ? padded + kept : ""
       if (replacement !== line.text) {
         lineFixes.push({from: line.from, to: line.to, insert: replacement})
       }
