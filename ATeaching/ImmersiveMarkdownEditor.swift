@@ -9,7 +9,7 @@ import ObjectiveC
 import UIKit
 #endif
 
-// MARK: - 上课 / 教案 Markdown 打字性能检测 - v1 - 汇总 JS 事务阶段与 Swift 主线程耗时并自动导出检测.md
+// MARK: - 上课 / 教案 Markdown 打字性能检测 - v2 - 端到端帧耗时、主线程卡顿看门狗、长期跨文档 O(1) 分档汇总并自动导出检测.md
 @MainActor
 final class ImmersiveEditDiagnostics {
     static let shared = ImmersiveEditDiagnostics()
@@ -37,7 +37,53 @@ final class ImmersiveEditDiagnostics {
         }
     }
 
+    private struct PersistedBucket: Codable {
+        var mode: String
+        var bucket: String
+        var samples: Int = 0
+        var dispatchSum: Double = 0
+        var dispatchMax: Double = 0
+        var dispatchP95Max: Double = 0
+        var frameSamples: Int = 0
+        var frameSum: Double = 0
+        var frameMax: Double = 0
+        var frameP95Max: Double = 0
+        var k2pSamples: Int = 0
+        var k2pSum: Double = 0
+        var k2pMax: Double = 0
+        var k2pP95Max: Double = 0
+        var droppedFrames: Int = 0
+        var reuseHits: Int = 0
+        var reuseMisses: Int = 0
+        var updatedAt: String = ""
+    }
+
+    private struct PersistedSession: Codable {
+        var key: String
+        var mode: String
+        var file: String
+        var build: String
+        var docLen: Int
+        var docLines: Int
+        var samples: Int
+        var dispatchAvg: Double
+        var dispatchP95: Double
+        var frameAvg: Double
+        var frameP95: Double
+        var k2pP95: Double
+        var droppedFrames: Int
+        var mainHangs: Int
+        var updatedAt: String
+    }
+
+    private struct PersistedHistory: Codable {
+        var version: Int = 1
+        var buckets: [String: PersistedBucket] = [:]
+        var sessions: [PersistedSession] = []
+    }
+
     private let writeQueue = DispatchQueue(label: "ATeaching.ImmersiveEditDiagnostics", qos: .utility)
+    private let hangQueue = DispatchQueue(label: "ATeaching.ImmersiveMainHangMonitor", qos: .utility)
     private let isoFormatter: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -49,26 +95,84 @@ final class ImmersiveEditDiagnostics {
     private var build = "-"
     private var startedAt = Date()
     private var docLen = 0
+    private var docLines = 0
     private var jsSampleCount = 0
+    private var jsDroppedFrames = 0
+    private var jsSevereFrames = 0
     private var jsElapsedMs = 0.0
     private var jsStages: [String: Any] = [:]
     private var jsEvents: [String: Any] = [:]
+    private var jsNonEditEvents: [String: Any] = [:]
+    private var jsFrameMetrics: [String: Any] = [:]
+    private var jsReuse: [String: Any] = [:]
     private var jsBuckets: [String: Any] = [:]
     private var jsSlow: [[String: Any]] = []
+    private var jsStutters: [[String: Any]] = []
     private var jsRecent: [[String: Any]] = []
     private var swiftAggregates: [String: Aggregate] = [:]
     private var swiftSlow: [String] = []
     private var hierarchyEntries: [String] = []
     private var pendingExport: Task<Void, Never>?
+    private var hangTimer: DispatchSourceTimer?
+    private var historyLoaded = false
+    private var history = PersistedHistory()
+    // 记录当前会话已合入历史的分档增量，避免重复累加
+    private var sessionMergedCounts: [String: (samples: Int, frameSamples: Int, k2pSamples: Int, dropped: Int, hits: Int, misses: Int)] = [:]
 
     static func uptimeMs() -> Double {
         ProcessInfo.processInfo.systemUptime * 1000
     }
 
+    private nonisolated static func historyFileURL() -> URL? {
+        guard let dir = try? FileManager.default.url(
+            for: .applicationSupportDirectory, in: .userDomainMask,
+            appropriateFor: nil, create: true
+        ).appendingPathComponent("ATeaching", isDirectory: true) else { return nil }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("immersive-perf-history.json")
+    }
+
+    private func loadHistoryIfNeeded() {
+        guard !historyLoaded else { return }
+        historyLoaded = true
+        guard let url = Self.historyFileURL(),
+              let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode(PersistedHistory.self, from: data) else { return }
+        history = decoded
+    }
+
+    private func startHangMonitor() {
+        guard hangTimer == nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: hangQueue)
+        timer.schedule(deadline: .now() + .milliseconds(250), repeating: .milliseconds(120), leeway: .milliseconds(20))
+        timer.setEventHandler { [weak self] in
+            let sentAt = ProcessInfo.processInfo.systemUptime * 1000
+            DispatchQueue.main.async {
+                guard let self, self.configured else { return }
+                let lag = ProcessInfo.processInfo.systemUptime * 1000 - sentAt
+                if lag >= 32 {
+                    self.recordSwift("swiftMainHang", ms: lag, detail: "mainThreadBlocked=1")
+                }
+            }
+        }
+        hangTimer = timer
+        timer.resume()
+    }
+
+    private func stopHangMonitor() {
+        hangTimer?.cancel()
+        hangTimer = nil
+    }
+
     func configure(url: URL, mode: String, docLen: Int) {
+        loadHistoryIfNeeded()
         if configured, documentURL == url, self.mode == mode {
             self.docLen = docLen
+            startHangMonitor()
             return
+        }
+        if configured {
+            updateHistorySnapshot()
         }
         configured = true
         documentURL = url
@@ -76,27 +180,47 @@ final class ImmersiveEditDiagnostics {
         build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "-"
         startedAt = Date()
         self.docLen = docLen
+        docLines = 0
         jsSampleCount = 0
+        jsDroppedFrames = 0
+        jsSevereFrames = 0
         jsElapsedMs = 0
         jsStages = [:]
         jsEvents = [:]
+        jsNonEditEvents = [:]
+        jsFrameMetrics = [:]
+        jsReuse = [:]
         jsBuckets = [:]
         jsSlow = []
+        jsStutters = []
         jsRecent = []
         swiftAggregates = [:]
         swiftSlow = []
         hierarchyEntries = []
+        sessionMergedCounts = [:]
         pendingExport?.cancel()
         pendingExport = nil
+        startHangMonitor()
+    }
+
+    func endSession() {
+        stopHangMonitor()
+        forceExport()
     }
 
     func recordJS(_ data: [String: Any]) {
         guard configured else { return }
         jsSampleCount = data["sampleCount"] as? Int ?? jsSampleCount
+        jsDroppedFrames = data["droppedFrames"] as? Int ?? jsDroppedFrames
+        jsSevereFrames = data["severeFrames"] as? Int ?? jsSevereFrames
         jsElapsedMs = data["elapsedMs"] as? Double ?? jsElapsedMs
         if let length = data["docLen"] as? Int { docLen = max(docLen, length) }
+        if let lines = data["docLines"] as? Int { docLines = max(docLines, lines) }
         if let stages = data["stages"] as? [String: Any] { jsStages = stages }
         if let events = data["events"] as? [String: Any] { jsEvents = events }
+        if let nonEdit = data["nonEditEvents"] as? [String: Any] { jsNonEditEvents = nonEdit }
+        if let frames = data["frameMetrics"] as? [String: Any] { jsFrameMetrics = frames }
+        if let reuse = data["reuse"] as? [String: Any] { jsReuse = reuse }
         if let buckets = data["buckets"] as? [String: Any] { jsBuckets = buckets }
         if let slow = data["slow"] as? [[String: Any]] {
             for entry in slow {
@@ -108,6 +232,16 @@ final class ImmersiveEditDiagnostics {
             jsSlow.sort { ($0["totalMs"] as? Double ?? 0) > ($1["totalMs"] as? Double ?? 0) }
             if jsSlow.count > 28 { jsSlow.removeLast(jsSlow.count - 28) }
         }
+        if let stutters = data["stutters"] as? [[String: Any]] {
+            for entry in stutters {
+                let key = "\(entry["atMs"] ?? "")|\(entry["kind"] ?? "")|\(entry["ms"] ?? "")"
+                if !jsStutters.contains(where: { "\($0["atMs"] ?? "")|\($0["kind"] ?? "")|\($0["ms"] ?? "")" == key }) {
+                    jsStutters.append(entry)
+                }
+            }
+            jsStutters.sort { ($0["ms"] as? Double ?? 0) > ($1["ms"] as? Double ?? 0) }
+            if jsStutters.count > 28 { jsStutters.removeLast(jsStutters.count - 28) }
+        }
         if let recent = data["recent"] as? [[String: Any]] { jsRecent = Array(recent.suffix(6)) }
         markDirty()
     }
@@ -115,10 +249,10 @@ final class ImmersiveEditDiagnostics {
     func recordSwift(_ event: String, ms: Double, detail: String = "") {
         guard configured else { return }
         swiftAggregates[event, default: Aggregate()].add(ms)
-        if ms >= 6 || (event == "swiftAutoSave" && ms >= 4) {
+        if ms >= 6 || (event == "swiftAutoSave" && ms >= 4) || event == "swiftMainHang" {
             let line = "- [\(isoFormatter.string(from: Date()))] \(event) \(String(format: "%.2f", ms))ms\(detail.isEmpty ? "" : " \(detail)")"
             swiftSlow.append(line)
-            if swiftSlow.count > 24 { swiftSlow.removeFirst(swiftSlow.count - 24) }
+            if swiftSlow.count > 28 { swiftSlow.removeFirst(swiftSlow.count - 28) }
         }
         markDirty()
     }
@@ -148,10 +282,121 @@ final class ImmersiveEditDiagnostics {
         exportNow()
     }
 
+    private func doubleValue(_ value: Any?) -> Double {
+        (value as? NSNumber)?.doubleValue ?? (value as? Double) ?? 0
+    }
+
+    private func updateHistorySnapshot() {
+        guard configured, let documentURL else { return }
+        let timestamp = isoFormatter.string(from: Date())
+        for (bucketName, rawValue) in jsBuckets {
+            guard let bucket = rawValue as? [String: Any] else { continue }
+            let count = bucket["count"] as? Int ?? 0
+            let avg = doubleValue(bucket["avg"])
+            let p95 = doubleValue(bucket["p95"])
+            let maxVal = doubleValue(bucket["max"])
+            let metrics = bucket["metrics"] as? [String: Any] ?? [:]
+            let frameEntry = metrics["frameMs"] as? [String: Any]
+            let frameCount = frameEntry?["count"] as? Int ?? 0
+            let frameAvg = doubleValue(frameEntry?["avg"])
+            let frameP95 = doubleValue(frameEntry?["p95"])
+            let frameMax = doubleValue(frameEntry?["max"])
+            let k2pEntry = metrics["keyToPaintMs"] as? [String: Any]
+            let k2pCount = k2pEntry?["count"] as? Int ?? 0
+            let k2pAvg = doubleValue(k2pEntry?["avg"])
+            let k2pP95 = doubleValue(k2pEntry?["p95"])
+            let k2pMax = doubleValue(k2pEntry?["max"])
+            let dropped = (metrics["droppedFrames"] as? [String: Any])?["count"] as? Int ?? 0
+            let hits = (metrics["reuseHit"] as? [String: Any])?["count"] as? Int ?? 0
+            let misses = (metrics["reuseMiss"] as? [String: Any])?["count"] as? Int ?? 0
+
+            let key = "\(mode)|\(bucketName)"
+            let prev = sessionMergedCounts[key] ?? (0, 0, 0, 0, 0, 0)
+            let deltaSamples = max(0, count - prev.samples)
+            let deltaFrames = max(0, frameCount - prev.frameSamples)
+            let deltaK2p = max(0, k2pCount - prev.k2pSamples)
+            let deltaDropped = max(0, dropped - prev.dropped)
+            let deltaHits = max(0, hits - prev.hits)
+            let deltaMisses = max(0, misses - prev.misses)
+
+            var entry = history.buckets[key] ?? PersistedBucket(mode: mode, bucket: bucketName)
+            if deltaSamples > 0 {
+                entry.samples += deltaSamples
+                entry.dispatchSum += avg * Double(deltaSamples)
+            }
+            entry.dispatchMax = max(entry.dispatchMax, maxVal)
+            entry.dispatchP95Max = max(entry.dispatchP95Max, p95)
+            if deltaFrames > 0 {
+                entry.frameSamples += deltaFrames
+                entry.frameSum += frameAvg * Double(deltaFrames)
+            }
+            entry.frameMax = max(entry.frameMax, frameMax)
+            entry.frameP95Max = max(entry.frameP95Max, frameP95)
+            if deltaK2p > 0 {
+                entry.k2pSamples += deltaK2p
+                entry.k2pSum += k2pAvg * Double(deltaK2p)
+            }
+            entry.k2pMax = max(entry.k2pMax, k2pMax)
+            entry.k2pP95Max = max(entry.k2pP95Max, k2pP95)
+            entry.droppedFrames += deltaDropped
+            entry.reuseHits += deltaHits
+            entry.reuseMisses += deltaMisses
+            entry.updatedAt = timestamp
+            history.buckets[key] = entry
+            sessionMergedCounts[key] = (count, frameCount, k2pCount, dropped, hits, misses)
+        }
+
+        if jsSampleCount > 0 || !swiftAggregates.isEmpty {
+            let dispatchOverall = weightedAverageAndMaxP95(from: jsBuckets)
+            let frameEntry = jsFrameMetrics["frameMs"] as? [String: Any]
+            let k2pEntry = jsFrameMetrics["keyToPaintMs"] as? [String: Any]
+            let sessionKey = "\(mode)|\(documentURL.lastPathComponent)|\(build)"
+            let session = PersistedSession(
+                key: sessionKey,
+                mode: mode,
+                file: documentURL.lastPathComponent,
+                build: build,
+                docLen: docLen,
+                docLines: docLines,
+                samples: jsSampleCount,
+                dispatchAvg: dispatchOverall.avg,
+                dispatchP95: dispatchOverall.p95,
+                frameAvg: doubleValue(frameEntry?["avg"]),
+                frameP95: doubleValue(frameEntry?["p95"]),
+                k2pP95: doubleValue(k2pEntry?["p95"]),
+                droppedFrames: jsDroppedFrames,
+                mainHangs: swiftAggregates["swiftMainHang"]?.count ?? 0,
+                updatedAt: timestamp
+            )
+            history.sessions.removeAll { $0.key == sessionKey }
+            history.sessions.insert(session, at: 0)
+            if history.sessions.count > 12 { history.sessions = Array(history.sessions.prefix(12)) }
+        }
+    }
+
+    private func weightedAverageAndMaxP95(from buckets: [String: Any]) -> (avg: Double, p95: Double) {
+        var totalCount = 0
+        var totalSum = 0.0
+        var maxP95 = 0.0
+        for value in buckets.values {
+            guard let entry = value as? [String: Any] else { continue }
+            let count = entry["count"] as? Int ?? 0
+            totalCount += count
+            totalSum += doubleValue(entry["avg"]) * Double(count)
+            maxP95 = max(maxP95, doubleValue(entry["p95"]))
+        }
+        return (totalCount > 0 ? totalSum / Double(totalCount) : 0, maxP95)
+    }
+
     private func exportNow() {
         guard configured, let documentURL else { return }
+        updateHistorySnapshot()
         let report = buildReport(documentURL: documentURL)
+        let historyData = try? JSONEncoder().encode(history)
         writeQueue.async {
+            if let historyData, let historyURL = Self.historyFileURL() {
+                try? historyData.write(to: historyURL, options: .atomic)
+            }
             if let workspace = try? ArchiveStorage.ensureWorkspace(),
                (try? report.write(to: workspace.appendingPathComponent("检测.md"), atomically: true, encoding: .utf8)) != nil {
                 return
@@ -187,6 +432,10 @@ final class ImmersiveEditDiagnostics {
         let line = entry["line"] as? Int ?? 0
         let lineLen = entry["lineLen"] as? Int ?? 0
         let docLen = entry["docLen"] as? Int ?? 0
+        let docLines = entry["docLines"] as? Int ?? 0
+        let vpLen = entry["vpLen"] as? Int ?? 0
+        let treeLen = entry["treeLen"] as? Int ?? 0
+        let domLines = entry["domLines"] as? Int ?? 0
         let reuse = entry["reuse"] as? String ?? ""
         let presentation = entry["presentation"] as? String ?? "-"
         let stages = entry["stages"] as? [String: Any] ?? [:]
@@ -194,7 +443,26 @@ final class ImmersiveEditDiagnostics {
             let value = (stages[key] as? NSNumber)?.doubleValue ?? 0
             return value > 0 ? "\(key)=\(formatNumber(value))" : nil
         }.joined(separator: " ")
-        return "\(prefix) [\(entry["atMs"] ?? 0)ms] \(event) total=\(total)ms line=\(line) lineLen=\(lineLen) docLen=\(docLen) presentation=\(presentation) reuse=\(reuse)\(stageText.isEmpty ? "" : " | \(stageText)")"
+        return "\(prefix) [\(entry["atMs"] ?? 0)ms] \(event) total=\(total)ms line=\(line)/\(docLines) lineLen=\(lineLen) docLen=\(docLen) vp=\(vpLen) tree=\(treeLen) dom=\(domLines) pres=\(presentation) reuse=\(reuse)\(stageText.isEmpty ? "" : " | \(stageText)")"
+    }
+
+    private func stutterLine(_ entry: [String: Any]) -> String {
+        let kind = entry["kind"] as? String ?? "-"
+        let ms = formatNumber(entry["ms"])
+        let docLen = entry["docLen"] as? Int ?? 0
+        let docLines = entry["docLines"] as? Int ?? 0
+        let pres = entry["presentation"] as? String ?? "-"
+        let detail = entry["detail"] as? String ?? ""
+        return "- [\(entry["atMs"] ?? 0)ms] \(kind) \(ms)ms docLen=\(docLen) lines=\(docLines) pres=\(pres)\(detail.isEmpty ? "" : " \(detail)")"
+    }
+
+    private func bucketOrder(_ name: String) -> Int {
+        switch name {
+        case "≤50K": return 0
+        case "50–150K": return 1
+        case "150–300K": return 2
+        default: return 3
+        }
     }
 
     private func buildReport(documentURL: URL) -> String {
@@ -204,10 +472,39 @@ final class ImmersiveEditDiagnostics {
         lines.append("- 模式：\(mode)")
         lines.append("- 文件：\(documentURL.lastPathComponent)")
         lines.append("- 构建：\(build)")
-        lines.append("- 文档大小：\(docLen) 字符")
+        lines.append("- 文档规模：\(docLen) 字符 / \(docLines) 行")
         lines.append("- 更新时间：\(isoFormatter.string(from: Date()))")
-        lines.append("- 采样：JS \(jsSampleCount) 次 / \(formatNumber(jsElapsedMs, digits: 0)) ms")
+        lines.append("- 采样：JS \(jsSampleCount) 次 / \(formatNumber(jsElapsedMs, digits: 0)) ms｜掉帧(≥20ms) \(jsDroppedFrames) 次｜重度掉帧(≥50ms) \(jsSevereFrames) 次｜Swift 主线程卡顿(≥32ms) \(swiftAggregates["swiftMainHang"]?.count ?? 0) 次")
         lines.append("")
+
+        if !history.buckets.isEmpty {
+            lines.append("## 长期跨文档体积分档对比（O(1) 检验，跨文件累计）")
+            lines.append("")
+            lines.append("| 模式 | 体积档 | 采样数 | JS同步均/P95/最大(ms) | 帧耗时均/P95/最大(ms) | 按键上屏均/P95(ms) | 掉帧 | 复用命中率 |")
+            lines.append("|---|---|---:|---|---|---|---:|---:|")
+            let sortedBuckets = history.buckets.values.sorted {
+                if $0.mode != $1.mode { return $0.mode < $1.mode }
+                return bucketOrder($0.bucket) < bucketOrder($1.bucket)
+            }
+            for b in sortedBuckets where b.samples > 0 {
+                let dAvg = b.dispatchSum / Double(b.samples)
+                let fAvg = b.frameSamples > 0 ? b.frameSum / Double(b.frameSamples) : 0
+                let kAvg = b.k2pSamples > 0 ? b.k2pSum / Double(b.k2pSamples) : 0
+                let totalReuse = b.reuseHits + b.reuseMisses
+                let hitRate = totalReuse > 0 ? String(format: "%.1f%%", Double(b.reuseHits) * 100 / Double(totalReuse)) : "-"
+                lines.append("| \(b.mode) | \(b.bucket) | \(b.samples) | \(String(format: "%.2f / %.2f / %.2f", dAvg, b.dispatchP95Max, b.dispatchMax)) | \(String(format: "%.2f / %.2f / %.2f", fAvg, b.frameP95Max, b.frameMax)) | \(String(format: "%.2f / %.2f", kAvg, b.k2pP95Max)) | \(b.droppedFrames) | \(hitRate) |")
+            }
+            lines.append("")
+        }
+
+        if !jsFrameMetrics.isEmpty {
+            lines.append("## 端到端帧耗时与 WebContent 卡顿（ms）")
+            lines.append("")
+            lines.append("| 指标 | 次数 | 平均 | P95 | 最大 |")
+            lines.append("|---|---:|---:|---:|---:|")
+            lines.append(contentsOf: statTable(jsFrameMetrics))
+            lines.append("")
+        }
         if !jsStages.isEmpty {
             lines.append("## JS 事务阶段（ms）")
             lines.append("")
@@ -217,19 +514,35 @@ final class ImmersiveEditDiagnostics {
             lines.append("")
         }
         if !jsEvents.isEmpty {
-            lines.append("## JS 事件同步耗时（ms）")
+            lines.append("## JS 编辑事件同步耗时（ms）")
             lines.append("")
             lines.append("| 事件 | 次数 | 平均 | P95 | 最大 |")
             lines.append("|---|---:|---:|---:|---:|")
             lines.append(contentsOf: statTable(jsEvents))
             lines.append("")
         }
+        if !jsNonEditEvents.isEmpty {
+            lines.append("## JS 非编辑重事务（≥4ms，如选区/后台树/预览刷新）")
+            lines.append("")
+            lines.append("| 事件 | 次数 | 平均 | P95 | 最大 |")
+            lines.append("|---|---:|---:|---:|---:|")
+            lines.append(contentsOf: statTable(jsNonEditEvents))
+            lines.append("")
+        }
+        if !jsReuse.isEmpty {
+            lines.append("## 增量语法树复用命中与 Miss 原因分布（ms）")
+            lines.append("")
+            lines.append("| 分支与原因 | 次数 | 平均 | P95 | 最大 |")
+            lines.append("|---|---:|---:|---:|---:|")
+            lines.append(contentsOf: statTable(jsReuse))
+            lines.append("")
+        }
         if !jsBuckets.isEmpty {
-            lines.append("## 文档大小分档（ms）")
+            lines.append("## 当前会话文档大小分档（ms）")
             lines.append("")
             lines.append("| 大小 | 次数 | 平均 | P95 | 最大 | 主要阶段平均 |")
             lines.append("|---|---:|---:|---:|---:|---|")
-            for key in jsBuckets.keys.sorted() {
+            for key in jsBuckets.keys.sorted(by: { bucketOrder($0) < bucketOrder($1) }) {
                 guard let bucket = jsBuckets[key] as? [String: Any] else { continue }
                 let stages = bucket["stages"] as? [String: Any] ?? [:]
                 let stageText = stages.keys.sorted().compactMap { stage -> String? in
@@ -243,7 +556,7 @@ final class ImmersiveEditDiagnostics {
             lines.append("")
         }
         if !swiftAggregates.isEmpty {
-            lines.append("## Swift 事件耗时（ms；Main 为主线程，Wall 为后台总墙钟）")
+            lines.append("## Swift 事件耗时（ms；Main/Hang 为主线程，Wall 为后台总墙钟）")
             lines.append("")
             lines.append("| 事件 | 次数 | 平均 | P95 | 最大 |")
             lines.append("|---|---:|---:|---:|---:|")
@@ -251,6 +564,12 @@ final class ImmersiveEditDiagnostics {
                 guard let entry = swiftAggregates[name] else { continue }
                 lines.append("| \(name) | \(entry.count) | \(String(format: "%.2f", entry.average)) | \(String(format: "%.2f", entry.p95)) | \(String(format: "%.2f", entry.max)) |")
             }
+            lines.append("")
+        }
+        if !jsStutters.isEmpty {
+            lines.append("## WebContent 掉帧 / 长任务明细（≥32ms，最多 28 条）")
+            lines.append("")
+            lines.append(contentsOf: jsStutters.map { stutterLine($0) })
             lines.append("")
         }
         if !jsSlow.isEmpty {
@@ -266,9 +585,19 @@ final class ImmersiveEditDiagnostics {
             lines.append("")
         }
         if !swiftSlow.isEmpty {
-            lines.append("## Swift 慢事件")
+            lines.append("## Swift 慢事件与主线程卡顿")
             lines.append("")
             lines.append(contentsOf: swiftSlow)
+            lines.append("")
+        }
+        if !history.sessions.isEmpty {
+            lines.append("## 最近编辑会话对比（跨文件长期记录，最多 12 条）")
+            lines.append("")
+            lines.append("| 模式 | 文件 | 构建 | 大小(字/行) | 采样 | JS均/P95 | 帧均/P95 | 上屏P95 | 掉帧 | 主线程卡顿 |")
+            lines.append("|---|---|---|---:|---:|---|---|---|---:|---:|")
+            for s in history.sessions {
+                lines.append("| \(s.mode) | \(s.file) | \(s.build) | \(s.docLen)/\(s.docLines) | \(s.samples) | \(String(format: "%.2f/%.2f", s.dispatchAvg, s.dispatchP95)) | \(String(format: "%.2f/%.2f", s.frameAvg, s.frameP95)) | \(String(format: "%.2f", s.k2pP95)) | \(s.droppedFrames) | \(s.mainHangs) |")
+            }
             lines.append("")
         }
         if !hierarchyEntries.isEmpty {
@@ -593,7 +922,7 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
         }
 
         func close() {
-            if parent.isLessonLab { ImmersiveEditDiagnostics.shared.forceExport() }
+            if parent.isLessonLab { ImmersiveEditDiagnostics.shared.endSession() }
             recordOpen(openedSource ? "关闭教案编辑器" : "关闭尚未打开的教案编辑器", since: pageStarted)
             timeout?.cancel()
             openReportTimeout?.cancel()
@@ -616,11 +945,25 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
 
         private func sync() {
             guard ready, parent.lessonPlanSourceReady else { return }
+            let syncStart = ImmersiveEditDiagnostics.uptimeMs()
+            var syncTag = ""
+            defer {
+                if parent.isLessonLab {
+                    let elapsed = ImmersiveEditDiagnostics.uptimeMs() - syncStart
+                    if elapsed >= 2 || !syncTag.isEmpty {
+                        ImmersiveEditDiagnostics.shared.recordSwift(
+                            "swiftSync", ms: elapsed,
+                            detail: "\(syncTag.isEmpty ? "idle" : syncTag) len=\(parent.source.text.utf16.count)"
+                        )
+                    }
+                }
+            }
             let opensSource = parent.source != lastPublished
             let updatesStyle = parent.style != lastStyle || parent.dark != lastDark
             let styleArguments = opensSource || updatesStyle ? documentStyleArguments() : [:]
             let lessonDocumentChanged = parent.lessonDocument?.source != lastProtectedH3DocumentSource
             if opensSource {
+                syncTag = "open"
                 if didOpen && parent.isLessonLab {
                     recordHierarchyDiagnostic(
                         event: "swiftReopen",
@@ -703,10 +1046,18 @@ private struct ImmersiveMarkdownSurface: ImmersiveMarkdownRepresentable {
                 lastLessonInk = parent.lessonInk
             }
             if !opensSource && lessonDocumentChanged {
+                let h3Start = ImmersiveEditDiagnostics.uptimeMs()
                 let protectedRows = parent.lessonDocument?.protectedH3EditorLines(in: parent.source.text) ?? []
                 send("window.immersive.setProtectedH3Lines(lines, source, epoch)", [
                     "lines": Array(protectedRows), "source": parent.source.text, "epoch": epoch
                 ])
+                if parent.isLessonLab {
+                    syncTag = syncTag.isEmpty ? "protectedH3" : "\(syncTag)+protectedH3"
+                    ImmersiveEditDiagnostics.shared.recordSwift(
+                        "swiftSetProtectedH3", ms: ImmersiveEditDiagnostics.uptimeMs() - h3Start,
+                        detail: "rows=\(protectedRows.count) len=\(parent.source.text.utf16.count)"
+                    )
+                }
             }
             lastProtectedH3DocumentSource = parent.lessonDocument?.source
             let range = parent.activeSearchRange

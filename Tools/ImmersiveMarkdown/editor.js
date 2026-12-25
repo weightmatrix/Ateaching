@@ -2397,7 +2397,11 @@ window.immersive = {
               clearTimeout(restoreSelectionBackground)
               restoreSelectionBackground = setTimeout(() => {
                 view.dom.classList.remove("md-ime-composing")
-                if (view === editor) view.dispatch({effects: refreshPreviewDecorations.of(null)})
+                if (view === editor) {
+                  perf.measureExternal("imeRefreshPreview", () => {
+                    view.dispatch({effects: refreshPreviewDecorations.of(null)})
+                  })
+                }
               }, 60)
             },
             blur(_event, view) {
@@ -2798,10 +2802,15 @@ window.immersive = {
   },
   shortcuts(keys) { markdownShortcuts = keys },
   setProtectedH3Lines(lines, source, sourceEpoch) {
-    if (classroomHierarchy && editor && sourceEpoch === epoch &&
-        editor.state.doc.toString() === source.replace(/\r\n?/g, "\n")) {
-      editor.dispatch({effects: setProtectedH3Rows.of(lines)})
-    }
+    perf.measureExternal("setProtectedH3Lines", () => {
+      if (classroomHierarchy && editor && sourceEpoch === epoch &&
+          editor.state.doc.toString() === source.replace(/\r\n?/g, "\n")) {
+        editor.dispatch({effects: setProtectedH3Rows.of(lines)})
+      }
+    })
+  },
+  flushPerf() {
+    return flushPerfDiagnostics(true)
   },
   prepareExport() {
     document.documentElement.classList.add("md-export-mode")

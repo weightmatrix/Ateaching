@@ -3423,9 +3423,23 @@ struct MarkdownEditorView: View {
             let source = snapshot.text
             try? await Task.sleep(nanoseconds: 250_000_000)
             guard !Task.isCancelled else { return }
+            let parseStart = ImmersiveEditDiagnostics.uptimeMs()
             let syntax = await Task.detached(priority: .utility) { NormalMarkdownSyntax.parse(source) }.value
             guard !Task.isCancelled, markdownSource == snapshot else { return }
+            if isLessonLab {
+                ImmersiveEditDiagnostics.shared.recordSwift(
+                    "swiftOutlineParseWall", ms: ImmersiveEditDiagnostics.uptimeMs() - parseStart,
+                    detail: "len=\(source.utf16.count) background=1"
+                )
+            }
+            let applyStart = ImmersiveEditDiagnostics.uptimeMs()
             updateOutline(snapshot: snapshot, syntax: syntax)
+            if isLessonLab {
+                ImmersiveEditDiagnostics.shared.recordSwift(
+                    "swiftUpdateOutline", ms: ImmersiveEditDiagnostics.uptimeMs() - applyStart,
+                    detail: "len=\(source.utf16.count)"
+                )
+            }
         }
         .onChange(of: markdownSource) { previous, newSource in
             let diagStart = ImmersiveEditDiagnostics.uptimeMs()
