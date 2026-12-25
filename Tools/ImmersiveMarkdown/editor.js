@@ -27,6 +27,26 @@ import {classroomBackspace, classroomContinuationPrefix, classroomEnter, classro
 import {parseKPTag, protectKnowledgePoints, resolveShortcutToken, setKnowledgePointLevel, stripKPTags} from "./kp-tags.js"
 import {configureQuickInput, quickInput, finishQuickInputComposition} from "./quick-input.js"
 
+const displayFormulaMaxBytes = 8192
+
+function hasClosedDisplayFormula(cx, close) {
+  const start = cx.absoluteLineEnd + 1
+  if (start >= cx.to) return false
+  const limit = Math.min(cx.to, start + displayFormulaMaxBytes)
+  const chunk = cx.input.read(start, limit)
+  let offset = 0
+  while (offset <= chunk.length) {
+    const nl = chunk.indexOf("\n", offset)
+    const raw = nl < 0 ? chunk.slice(offset) : chunk.slice(offset, nl)
+    const stripped = raw.replace(/^(?:[ \t]*>[ \t]?)+/, "").trim()
+    if (stripped === close) return true
+    if (/^#{1,6}(?:[ \t]|$)/.test(stripped) || stripped.startsWith("<!--")) return false
+    if (nl < 0) break
+    offset = nl + 1
+  }
+  return false
+}
+
 const formula = {
   defineNodes: ["InlineFormula", {name: "DisplayFormula", block: true}],
   parseInline: [{
@@ -47,6 +67,7 @@ const formula = {
       const environment = /^\\begin\{(equation\*?|align\*?|alignat\*?|gather\*?|CD)\}$/.exec(open)
       if (open !== "$$" && open !== "\\[" && !environment) return false
       const close = environment ? "\\end{" + environment[1] + "}" : open === "$$" ? "$$" : "\\]"
+      if (!hasClosedDisplayFormula(cx, close)) return false
       const from = cx.lineStart + line.pos
       let to = from + open.length
       while (cx.nextLine()) {
@@ -55,6 +76,7 @@ const formula = {
           cx.nextLine()
           break
         }
+        if (to - from > displayFormulaMaxBytes) break
       }
       cx.addElement(cx.elt("DisplayFormula", from, to))
       return true
