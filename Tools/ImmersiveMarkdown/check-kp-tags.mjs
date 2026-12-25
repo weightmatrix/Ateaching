@@ -244,4 +244,23 @@ function makeView(doc, extra = []) {
   assert.equal(view.state.doc.line(3).text, "##### ")
 }
 
+// 9. IME/DOM insertion after trailing KP comment on an empty-body heading/list/quote preserves mandatory prefix space
+{
+  const id = "0EEC9768-D250-4029-9BA6-10AC14834A36"
+  for (const [prefix, expected] of [
+    ["##### ", `##### dd <!-- kp:${id}:L3 -->`],
+    ["- ", `- dd <!-- kp:${id}:L3 -->`],
+    ["> ", `> dd <!-- kp:${id}:L3 -->`]
+  ]) {
+    const v = makeView(`${prefix} <!-- kp:${id}:L3 -->`)
+    // Simulate WebKit IME inserting after the concealed KP comment at physical EOL
+    const eol = v.state.doc.line(1).to
+    v.dispatch({changes: {from: eol, to: eol, insert: "d"}, selection: EditorSelection.cursor(eol + 1), userEvent: "input.type.compose.start"})
+    assert.equal(v.state.doc.line(1).text, `${prefix}d <!-- kp:${id}:L3 -->`)
+    const pos = v.state.selection.main.head
+    v.dispatch({changes: {from: pos, to: pos, insert: "d"}, selection: EditorSelection.cursor(pos + 1), userEvent: "input.type"})
+    assert.equal(v.state.doc.line(1).text, expected)
+  }
+}
+
 console.log("PASS: all 0-4 knowledge point protocol, editing protection, and incremental reuse checks passed")

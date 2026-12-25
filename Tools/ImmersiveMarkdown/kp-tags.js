@@ -296,8 +296,11 @@ export const protectKnowledgePoints = () => EditorState.transactionFilter.of(tr 
       if (onlyTrailing) continue
       const firstMatch = matches[0]
       const kept = ` <!-- kp:${firstMatch[1].toUpperCase()}:L${firstMatch[2]} -->`
-      const cleaned = line.text.replace(kpInlinePattern, "").replace(/[ \t]+$/, "")
-      const padded = bareBlockPrefixPattern.test(cleaned) ? cleaned + " " : cleaned
+      const minPrefix = minimalBlockPrefixLength(line.text)
+      const head = line.text.slice(0, minPrefix)
+      const tail = line.text.slice(minPrefix).replace(kpInlinePattern, "").replace(/[ \t]+$/, "")
+      const cleaned = head ? head + tail : tail
+      const padded = !head && bareBlockPrefixPattern.test(cleaned) ? cleaned + " " : cleaned
       const replacement = padded ? padded + kept : ""
       if (replacement !== line.text) {
         lineFixes.push({from: line.from, to: line.to, insert: replacement})

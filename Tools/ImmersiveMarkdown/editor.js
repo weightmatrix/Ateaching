@@ -441,7 +441,7 @@ const protectedDiagExtension = [
           protectedFocusState.h3 = curInfo.h3
           protectedFocusState.kp = curInfo.kp
           protectedFocusState.kind = curInfo.kind
-          if (userEvent.includes("input.kp") && !curInfo.emptyBody) {
+          if ((userEvent.includes("input.kp") || userEvent.includes("undo") || userEvent.includes("redo")) && !curInfo.emptyBody) {
             protectedFocusState.enteredBody = curInfo.body
             protectedFocusState.enteredText = curInfo.text
           }
@@ -1515,6 +1515,11 @@ const preview = ViewPlugin.fromClass(class {
       result.push(replacement)
       hierarchyAtoms.push(replacement)
     }
+    const clampPrefixConcealEnd = (line, end) => {
+      if (!line.text.includes("<!--")) return end
+      const kp = parseKPTag(line.text)
+      return kp ? Math.min(end, line.from + kp.from) : end
+    }
     const decorateRow = (row, from, to) => {
       const table = row.parent
       if (!table) return
@@ -1623,7 +1628,7 @@ const preview = ViewPlugin.fromClass(class {
         const widget = new LevelPrefixWidget(label, "md-classroom-list-label")
         result.push(Decoration.widget({widget, side: -20}).range(line.from))
       }
-      concealHierarchy(line.from, end)
+      concealHierarchy(line.from, clampPrefixConcealEnd(line, end))
     }
     const headingLabel = (level, from) => {
       const template = levelPrefixes[level - 1]
@@ -1868,7 +1873,7 @@ const preview = ViewPlugin.fromClass(class {
           const line = state.doc.lineAt(from)
           let end = to
           while (end < line.to && /[ \t]/.test(state.sliceDoc(end, end + 1))) end++
-          concealHierarchy(line.from, end)
+          concealHierarchy(line.from, clampPrefixConcealEnd(line, end))
           return false
         }
         if (name === "ListMark" && from >= visible.from && to <= visible.to) {
@@ -1876,6 +1881,7 @@ const preview = ViewPlugin.fromClass(class {
           const line = state.doc.lineAt(from)
           let end = to
           while (end < line.to && /[ \t]/.test(state.sliceDoc(end, end + 1))) end++
+          end = clampPrefixConcealEnd(line, end)
           const active = editing(from, to)
           const item = node.node.parent
           const task = item?.getChild("Task")
@@ -2072,6 +2078,7 @@ const preview = ViewPlugin.fromClass(class {
           const line = state.doc.lineAt(from)
           let end = to
           while (end < line.to && /[ \t]/.test(state.sliceDoc(end, end + 1))) end++
+          end = clampPrefixConcealEnd(line, end)
           const first = /^[ \t]*$/.test(state.sliceDoc(line.from, from))
           const label = first ? levelPrefixLabel(levelPrefixes[11], 1) : ""
           if (label) hangPrefix(line.from, label, 12)
